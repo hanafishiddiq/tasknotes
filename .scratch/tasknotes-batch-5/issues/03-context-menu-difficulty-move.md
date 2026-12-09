@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-**Implementation:** not started
+**Implementation:** Draft PR #67 (`feat/batch5-context-menu`), awaiting the owner's merge approval
 
 ## Acceptance criteria
 

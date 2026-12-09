@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-**Implementation:** not started
+**Implementation:** Draft PR #69 (`feat/batch5-new-task-notes`), awaiting the owner's merge approval
 
 ## Acceptance criteria
 

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-**Implementation:** not started
+**Implementation:** Draft PR #68 (`feat/batch5-window-state`), awaiting the owner's merge approval
 
 ## Acceptance criteria
 
