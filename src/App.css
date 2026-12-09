@@ -938,17 +938,15 @@ button.folder-disclosure:hover:not(:disabled) {
 .capture-extra {
   padding: 0 10px 10px 38px;
 }
+/* A new Task's notes are the open Task's notes editor (batch 5), in the composer's quieter text. */
 .capture-description {
   display: block;
   width: 100%;
-  padding: 0;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: transparent;
+}
+.capture-description .note-content {
   color: var(--text-2);
 }
-.capture-description::placeholder {
+.capture-description .note-placeholder {
   color: var(--text-3);
 }
 .capture-actions {

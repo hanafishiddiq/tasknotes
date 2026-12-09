@@ -89,8 +89,9 @@ const TEXT: Record<string, Placement> = {
   ".page-title span": { on: ["bg"] },
   ".capture-title": { on: ROW },
   ".capture-title::placeholder": { on: ROW },
-  ".capture-description": { on: ["hover"] },
-  ".capture-description::placeholder": { on: ["hover"] },
+  // A new Task's notes are the notes editor (batch 5), in the composer's quieter text.
+  ".capture-description .note-content": { on: ["hover"] },
+  ".capture-description .note-placeholder": { on: ["hover"] },
   ".capture-actions": { on: ["hover"] },
   // Buttons and banners
   ".button": { on: ["bg", "hover"] },
@@ -413,7 +414,7 @@ const SELECTED_TEXT: Record<string, Surface[]> = {
   ".note-quote": ["bg"],
   ".note-link": ["bg"],
   ".note-check--done": ["bg"],
-  ".capture-description": ["hover"],
+  ".capture-description .note-content": ["hover"],
 };
 
 interface Pair { id: string; foreground: Color; surface: Color; need: number }

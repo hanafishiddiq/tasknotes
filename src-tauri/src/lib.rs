@@ -24,6 +24,7 @@ use tasknotes_core::tasks::{
 use tauri::{Manager, State};
 
 mod data;
+mod draft_images;
 #[cfg(desktop)]
 mod macos_notifications;
 #[cfg(desktop)]
@@ -117,11 +118,44 @@ fn filtered_query(
 #[tauri::command]
 fn create_task(
     store: State<'_, TaskStore>,
+    drafts: State<'_, draft_images::DraftImages>,
     input: CreateTask,
     list_id: Option<String>,
+    draft_images: Option<Vec<String>>,
 ) -> Result<Task, String> {
-    store
-        .create_task_in_list(input, list_id.as_deref())
+    let keys = draft_images.unwrap_or_default();
+    if keys.is_empty() {
+        return store
+            .create_task_in_list(input, list_id.as_deref())
+            .map_err(|error| error.to_string());
+    }
+    // Images pasted into a new Task's notes (batch 5): written with the Task.
+    let images = drafts.take(&keys).map_err(|error| error.to_string())?;
+    let task = store
+        .create_task_with_images(input, list_id.as_deref(), images)
+        .map_err(|error| error.to_string())?;
+    drafts.forget(&keys);
+    Ok(task)
+}
+
+/// Keeps an image pasted into the notes of a Task not yet added (batch 5):
+/// raw bytes, the type in the `media-type` header. Answers the key the notes
+/// name it by until Add task.
+#[tauri::command]
+fn stage_task_image(
+    drafts: State<'_, draft_images::DraftImages>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("The image must be sent as raw bytes".into());
+    };
+    let media_type = request
+        .headers()
+        .get("media-type")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("Missing media-type")?;
+    drafts
+        .stage(media_type.to_owned(), bytes.clone())
         .map_err(|error| error.to_string())
 }
 
@@ -634,6 +668,7 @@ pub fn run() {
     let builder = builder.plugin(shell::shortcut_plugin());
     builder
         .manage(quit::QuitState::default())
+        .manage(draft_images::DraftImages::default())
         .menu(quit::menu)
         .on_menu_event(quit::on_menu_event)
         .on_window_event(|window, event| {
@@ -665,6 +700,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_tasks,
             create_task,
+            stage_task_image,
             update_task,
             change_task,
             record_progress,

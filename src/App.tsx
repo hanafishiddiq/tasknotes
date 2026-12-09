@@ -18,6 +18,8 @@ import {
   CHECK_PAUSE_MS, shownOrder, statusChoiceLabel,
 } from "./lib/task-visuals";
 import TaskRow from "./components/TaskRow";
+import NoteEditor, { type NoteEditorHandle } from "./components/NoteEditor";
+import { draftImages } from "./lib/task-image-api";
 import TaskSidebar from "./components/TaskSidebar";
 import SidebarResizer from "./components/SidebarResizer";
 import { useSidebarWidth } from "./lib/use-sidebar-width";
@@ -219,6 +221,12 @@ export default function App() {
   const drafts = useTaskDrafts();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  // A new Task's notes are the open Task's notes editor (batch 5): images
+  // pasted there wait in the app until Add task writes them with the Task.
+  const composerNotes = useRef<NoteEditorHandle>(null);
+  const [composerImages] = useState(draftImages);
+  const [composerVersion, setComposerVersion] = useState(0);
+  const [composerImagesPending, setComposerImagesPending] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const appearance = useTheme();
   const [countPlacement, setCountPlacement] = useCountPlacement();
@@ -893,7 +901,7 @@ export default function App() {
 
   async function createTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!title.trim() || creating || savingId || loading || loadError) return;
+    if (!title.trim() || creating || savingId || loading || loadError || composerImagesPending > 0) return;
     const form = event.currentTarget;
     setCreating(true);
     setError(null);
@@ -901,6 +909,7 @@ export default function App() {
       const created = await taskApi.create(
         { title, description },
         view.kind === "list" ? view.listId : undefined,
+        composerImages.keys(),
       );
       sound.play("create");
       newTaskToast.added(created.id);
@@ -911,6 +920,8 @@ export default function App() {
       // duplicate if the subsequent read fails.
       setTitle("");
       setDescription("");
+      setComposerVersion((version) => version + 1);
+      composerImages.clear();
       try {
         const page = await taskApi.list(null, latestSort, latestView, latestFilters);
         if (generation !== requestGeneration.current) return;
@@ -1539,7 +1550,14 @@ export default function App() {
               )}
             </div>
 
-            <form className={`capture ${captureOpen ? "capture--open" : ""}`} aria-label="Create a task" onSubmit={createTask}>
+            <form className={`capture ${captureOpen ? "capture--open" : ""}`} aria-label="Create a task" onSubmit={createTask}
+              // ⌘↩ (Ctrl+Return) anywhere in the composer adds the Task; ↩ in the notes is a new line.
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey
+                  || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                if (title.trim()) event.currentTarget.requestSubmit();
+              }}>
               <div className="capture-row">
                 <span className="capture-ring" aria-hidden="true" />
                 <input
@@ -1557,20 +1575,17 @@ export default function App() {
               </div>
               {captureOpen && (
                 <div className="capture-extra">
-                  <textarea
-                    id="new-task-desc"
-                    className="capture-description"
-                    aria-label="Description (optional)"
-                    placeholder="Notes (optional)"
-                    value={description}
-                    onChange={(event) => setDescription(event.target.value)}
-                    rows={2}
-                    maxLength={20000}
-                    disabled={captureDisabled}
-                  />
+                  <div id="new-task-desc" className="capture-description">
+                    <NoteEditor key={composerVersion} variant="task" label="Description (optional)"
+                      placeholder="Notes (optional)" initialMarkdown="" editorRef={composerNotes}
+                      images={composerImages.source} editable={!captureDisabled}
+                      onImagesPending={setComposerImagesPending}
+                      onEdit={() => setDescription(composerNotes.current?.markdown() ?? "")} />
+                  </div>
                   <div className="capture-actions">
                     <span>Starts as Ready</span>
-                    <button className="button button-primary" type="submit" disabled={!title.trim() || captureDisabled}>
+                    <button className="button button-primary" type="submit"
+                      disabled={!title.trim() || captureDisabled || composerImagesPending > 0}>
                       {creating && <LoaderCircle className="spin" size={14} aria-hidden="true" />}
                       {creating ? "Adding..." : "Add task"}
                     </button>

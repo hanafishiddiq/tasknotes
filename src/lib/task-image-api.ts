@@ -39,3 +39,41 @@ export function taskImageSource(taskId: string): ImageSource {
     },
   };
 }
+
+/**
+ * Images pasted into the notes of a Task not yet added (batch 5): each waits
+ * in the app under a key until Add task writes the Task and its images
+ * together, and is drawn from the pasted file meanwhile.
+ */
+export interface DraftImages {
+  source: ImageSource;
+  /** Every image staged for this draft, for Add task to send. */
+  keys: () => string[];
+  /** Lets go of the drawn files once the Task is added. */
+  clear: () => void;
+}
+
+export function draftImages(): DraftImages {
+  const drawn = new Map<string, string>();
+  return {
+    source: {
+      url: async (key) => {
+        const url = drawn.get(key);
+        if (!url) throw new Error("Image not found");
+        return url;
+      },
+      add: async (file) => {
+        if (!IMAGE_TYPES.includes(file.type)) throw new Error("Images must be PNG, JPEG, GIF or WebP, up to 10 MB");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const key = await invoke<string>("stage_task_image", bytes, { headers: { "media-type": file.type } });
+        drawn.set(key, URL.createObjectURL(file));
+        return key;
+      },
+    },
+    keys: () => [...drawn.keys()],
+    clear: () => {
+      for (const url of drawn.values()) URL.revokeObjectURL(url);
+      drawn.clear();
+    },
+  };
+}
