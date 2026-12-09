@@ -23,7 +23,7 @@ import SidebarResizer from "./components/SidebarResizer";
 import { useSidebarWidth } from "./lib/use-sidebar-width";
 import VirtualTaskList, { type CheckedTask } from "./components/VirtualTaskList";
 import NewTaskToast from "./components/NewTaskToast";
-import TaskContextMenu, { type MenuPoint } from "./components/TaskContextMenu";
+import TaskContextMenu, { type MenuPoint, type MovePlace } from "./components/TaskContextMenu";
 import { useLocalCalendarDay } from "./lib/use-local-calendar-day";
 import { useTheme } from "./lib/use-theme";
 import { useSound } from "./lib/sound/use-sound";
@@ -1374,6 +1374,14 @@ export default function App() {
 
   // Names repeat in different parents (owner decision Q33): a picker shows each List's path.
   const taskListOptions = useMemo(() => listOptions(lists), [lists]);
+  // Move to in the Task menu (batch 5): Inbox, then every List not in Removed as a tree.
+  const movePlaces = useMemo((): MovePlace[] => {
+    const tree = listTree(lists);
+    return [
+      { id: null, label: "Inbox", path: "Inbox", depth: 0 },
+      ...tree.shown.map((list) => ({ id: list.id, label: list.name, path: tree.path(list.id), depth: tree.depth(list.id) })),
+    ];
+  }, [lists]);
   const commands = buildCommands({
     lists, undoTitle: undo.next?.title ?? null, appearance: appearance.preference,
     navigate, openNotes: () => openNotes(), openRemoved, openPomodoroPage, openSettings, focusInTasks,
@@ -1800,6 +1808,9 @@ export default function App() {
             onOpenToggle={() => toggleTask(menuTask.id)}
             onStatus={(choice) => chooseStatusFromMenu(menuTask, choice)}
             onPriority={(priority) => void changeTask(menuTask, { priority }, menuTask.revision)}
+            onDifficulty={(difficulty) => void changeTask(menuTask, { difficulty }, menuTask.revision)}
+            movePlaces={movePlaces}
+            onMove={(listId) => void moveTask(menuTask, listId)}
             showInChoices={showInChoicesFor(menuTask)}
             onShowIn={(listId) => void showTaskIn(menuTask, listId)}
             onRemove={() => void removeTask(menuTask)}

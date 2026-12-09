@@ -1,8 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronRight, Trash2 } from "lucide-react";
-import type { Priority, StatusChoice, Task } from "../lib/task-api";
+import type { Difficulty, Priority, StatusChoice, Task } from "../lib/task-api";
 import { statusChoiceOf } from "../lib/task-api";
-import { PRIORITY_ORDER, PRIORITY_VIEW, statusChoiceLabel, statusChoiceState } from "../lib/task-visuals";
+import {
+  DIFFICULTY_ORDER, DIFFICULTY_VIEW, PRIORITY_ORDER, PRIORITY_VIEW, statusChoiceLabel, statusChoiceState,
+} from "../lib/task-visuals";
 import { fitInWindow } from "../lib/fit-in-window";
 
 /** Where the Task menu opens: the pointer, or under the row for the keyboard. */
@@ -20,6 +22,18 @@ const SUBMENU_GAP = 2;
 const SUBMENU_LIFT = 5;
 /** Pointing at another item closes Priority only after this, so a diagonal move toward it keeps it open. */
 const SUBMENU_CLOSE_MS = 250;
+/** Move to: each level of a nested List sits this much further in, past the item's own 6px. */
+const LIST_INDENT = 16;
+
+/** A place Move to offers (batch 5): Inbox (id null) or a List, shown as a tree. */
+export interface MovePlace {
+  id: string | null;
+  /** Its own name, shown. */
+  label: string;
+  /** Its path, "Work › Reports", read: names repeat across parents. */
+  path: string;
+  depth: number;
+}
 
 interface TaskContextMenuProps {
   task: Task;
@@ -30,6 +44,11 @@ interface TaskContextMenuProps {
   onOpenToggle: () => void;
   onStatus: (choice: StatusChoice) => void;
   onPriority: (priority: Priority) => void;
+  /** Batch 5: the open Task's Difficulty control's change; null is No difficulty. */
+  onDifficulty: (difficulty: Difficulty | null) => void;
+  /** Batch 5: Inbox and every List not in Removed, in tree order; the Task's own is ticked. */
+  movePlaces: MovePlace[];
+  onMove: (listId: string | null) => void;
   /** Lists the Task may also be shown in (batch 4): not its own, nor one it is in already. */
   showInChoices: { id: string; label: string }[];
   onShowIn: (listId: string) => void;
@@ -51,13 +70,19 @@ type Entry =
     reason?: string;
     icon?: ReactNode;
     className?: string;
+    /** Read in place of the label (a List's path). */
+    ariaLabel?: string;
+    /** Levels in, for a nested List in Move to. */
+    depth?: number;
     /** Priority or Also show in: it opens a second sheet instead of choosing. */
     submenu?: Submenu;
     run: () => void;
   };
 type Choice = Extract<Entry, { kind: "choice" }>;
-type Submenu = "priority" | "lists";
-const SUBMENU_LABEL: Record<Submenu, string> = { priority: "Priority", lists: "Also show in" };
+type Submenu = "priority" | "difficulty" | "move" | "lists";
+const SUBMENU_LABEL: Record<Submenu, string> = {
+  priority: "Priority", difficulty: "Difficulty", move: "Move to", lists: "Also show in",
+};
 
 /** Where a sheet of this size fits in the window, as near the asked point as it can. */
 const fitted = (x: number, y: number, width: number, height: number) => fitInWindow(x, y, width, height, EDGE);
@@ -88,7 +113,8 @@ function moveFocus(sheet: HTMLElement | null, event: KeyboardEvent<HTMLElement>)
  * any ⌘ shortcut, which then goes on to do its own work.
  */
 export default function TaskContextMenu({
-  task, at, expanded, changesHeld, onOpenToggle, onStatus, onPriority, showInChoices, onShowIn, onRemove, onClose,
+  task, at, expanded, changesHeld, onOpenToggle, onStatus, onPriority, onDifficulty, movePlaces, onMove,
+  showInChoices, onShowIn, onRemove, onClose,
 }: TaskContextMenuProps) {
   const sheet = useRef<HTMLDivElement>(null);
   const levelsSheet = useRef<HTMLDivElement>(null);
@@ -120,6 +146,9 @@ export default function TaskContextMenu({
     }),
     { kind: "separator" },
     { kind: "choice", key: "priority", label: "Priority", role: "menuitem", disabled: changesHeld, submenu: "priority", run: () => openLevels("priority", true) },
+    // Batch 5 (owner, 2026-12-09): Difficulty and Move to, as the open Task's controls change them.
+    { kind: "choice", key: "difficulty", label: "Difficulty", role: "menuitem", disabled: changesHeld, submenu: "difficulty", run: () => openLevels("difficulty", true) },
+    { kind: "choice", key: "move", label: "Move to", role: "menuitem", disabled: changesHeld, submenu: "move", run: () => openLevels("move", true) },
     {
       kind: "choice", key: "lists", label: "Also show in", role: "menuitem",
       disabled: changesHeld || showInChoices.length === 0, submenu: "lists", run: () => openLevels("lists", true),
@@ -130,12 +159,36 @@ export default function TaskContextMenu({
       icon: <Trash2 size={13} aria-hidden="true" />, className: "task-menu-item--remove", run: choose(onRemove),
     },
   ];
-  // The same order as the open Task's Priority control.
+  // The same orders as the open Task's controls.
   const levelEntries: Choice[] = levels?.which === "lists"
     ? showInChoices.map((list) => ({
       kind: "choice", key: `list-${list.id}`, label: list.label, role: "menuitem", disabled: false,
       run: choose(() => onShowIn(list.id)),
     }))
+    : levels?.which === "difficulty"
+    ? [null, ...DIFFICULTY_ORDER].map((difficulty): Choice => ({
+      kind: "choice", key: `difficulty-${difficulty ?? "none"}`,
+      label: difficulty ? DIFFICULTY_VIEW[difficulty].label : "No difficulty", role: "menuitemradio",
+      checked: difficulty === (task.difficulty ?? null), disabled: false,
+      run: choose(() => { if (difficulty !== (task.difficulty ?? null)) onDifficulty(difficulty); }),
+    }))
+    : levels?.which === "move"
+    ? [
+      // A Task whose List is not loaded yet keeps its place ticked, as the List control does.
+      ...(task.listId && !movePlaces.some((place) => place.id === task.listId)
+        ? [{
+          kind: "choice", key: "move-current", label: "Current List (not loaded)", role: "menuitemradio",
+          checked: true, disabled: true, run: () => {},
+        } satisfies Choice]
+        : []),
+      ...movePlaces.map((place): Choice => ({
+        kind: "choice", key: `move-${place.id ?? "inbox"}`, label: place.label,
+        // A nested List is read, and shows on hover, by its path; a top-level one needs no more.
+        ariaLabel: place.path === place.label ? undefined : place.path,
+        depth: place.depth, role: "menuitemradio", checked: place.id === (task.listId ?? null), disabled: false,
+        run: choose(() => { if (place.id !== (task.listId ?? null)) onMove(place.id); }),
+      })),
+    ]
     : PRIORITY_ORDER.map((priority) => ({
       kind: "choice", key: `priority-${priority}`, label: PRIORITY_VIEW[priority].label, role: "menuitemradio",
       checked: priority === task.priority, disabled: false,
@@ -154,14 +207,16 @@ export default function TaskContextMenu({
       target instanceof Node && (sheet.current?.contains(target) || levelsSheet.current?.contains(target));
     const away = (event: Event) => { if (!inside(event.target)) latestClose.current(false); };
     const leave = () => latestClose.current(false);
+    // A long Move to scrolls inside itself; only scrolling elsewhere closes the menu.
+    const scrolled = (event: Event) => { if (!inside(event.target)) leave(); };
     document.addEventListener("pointerdown", away, true);
-    document.addEventListener("scroll", leave, true);
+    document.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", leave);
     window.addEventListener("blur", leave);
     return () => {
       clearTimeout(closeLevelsTimer.current);
       document.removeEventListener("pointerdown", away, true);
-      document.removeEventListener("scroll", leave, true);
+      document.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", leave);
       window.removeEventListener("blur", leave);
     };
@@ -242,15 +297,18 @@ export default function TaskContextMenu({
       role={choice.role}
       tabIndex={-1}
       className={`task-menu-item ${choice.className ?? ""}`}
+      aria-label={choice.ariaLabel}
+      style={choice.depth ? { paddingLeft: 6 + LIST_INDENT * choice.depth } : undefined}
       aria-checked={choice.role === "menuitemradio" ? Boolean(choice.checked) : undefined}
       aria-disabled={choice.disabled || undefined}
       aria-haspopup={choice.submenu ? "menu" : undefined}
       aria-expanded={choice.submenu ? levels?.which === choice.submenu : undefined}
       aria-describedby={choice.reason ? `${reasonId}-${choice.key}` : undefined}
-      title={choice.reason}
+      title={choice.reason ?? choice.ariaLabel}
       onMouseEnter={(event) => {
         if (choice.disabled) return;
-        event.currentTarget.focus();
+        // The pointer is already over it: focusing must not scroll a long sheet.
+        event.currentTarget.focus({ preventScroll: true });
         if (choice.submenu) openLevels(choice.submenu, false);
         else if (!inLevels && levels) {
           clearTimeout(closeLevelsTimer.current);

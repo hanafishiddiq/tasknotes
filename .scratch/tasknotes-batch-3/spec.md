@@ -46,7 +46,7 @@ Owner answers, 2026-11-11 (Q5–Q8):
 
 Owner answers, 2026-11-11 (Q20–Q24, after a sketch):
 
-- Q20: the menu holds Open (Close on the open Task); Ready, In Progress, Completed, Won't Do with the current one ticked and the ones the status control refuses dimmed; a Priority submenu with the five levels; Move to Removed. Lists, Difficulty, Tags and Deadline stay in the open Task.
+- Q20: the menu holds Open (Close on the open Task); Ready, In Progress, Completed, Won't Do with the current one ticked and the ones the status control refuses dimmed; a Priority submenu with the five levels; Move to Removed. Lists, Difficulty, Tags and Deadline stay in the open Task. *(Replaced for Difficulty and Lists in batch 5, 2026-12-09: the menu gains Difficulty and Move to; Tags and Deadline stay in the open Task.)*
 - Q21 (changed from the recommendation): a custom menu in the app's own look, not the macOS one, so it matches the design (and Move to Removed can be red).
 - Q22: each choice is the existing control's change: Completed on a Ready or In Progress Task is the round check (completion sound and Undo bar); Move to Removed is the red button (Undo, restorable); choices that change the Task are dimmed while it has unsaved edits, like the check.
 - Q23: only on Task rows in the Task view; not in Removed, Pomodoro history, Notes or the sidebar.
