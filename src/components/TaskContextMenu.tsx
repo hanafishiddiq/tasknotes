@@ -173,11 +173,22 @@ export default function TaskContextMenu({
       run: choose(() => { if (difficulty !== (task.difficulty ?? null)) onDifficulty(difficulty); }),
     }))
     : levels?.which === "move"
-    ? movePlaces.map((place): Choice => ({
-      kind: "choice", key: `move-${place.id ?? "inbox"}`, label: place.label, ariaLabel: place.path,
-      depth: place.depth, role: "menuitemradio", checked: place.id === (task.listId ?? null), disabled: false,
-      run: choose(() => { if (place.id !== (task.listId ?? null)) onMove(place.id); }),
-    }))
+    ? [
+      // A Task whose List is not loaded yet keeps its place ticked, as the List control does.
+      ...(task.listId && !movePlaces.some((place) => place.id === task.listId)
+        ? [{
+          kind: "choice", key: "move-current", label: "Current List (not loaded)", role: "menuitemradio",
+          checked: true, disabled: true, run: () => {},
+        } satisfies Choice]
+        : []),
+      ...movePlaces.map((place): Choice => ({
+        kind: "choice", key: `move-${place.id ?? "inbox"}`, label: place.label,
+        // A nested List is read, and shows on hover, by its path; a top-level one needs no more.
+        ariaLabel: place.path === place.label ? undefined : place.path,
+        depth: place.depth, role: "menuitemradio", checked: place.id === (task.listId ?? null), disabled: false,
+        run: choose(() => { if (place.id !== (task.listId ?? null)) onMove(place.id); }),
+      })),
+    ]
     : PRIORITY_ORDER.map((priority) => ({
       kind: "choice", key: `priority-${priority}`, label: PRIORITY_VIEW[priority].label, role: "menuitemradio",
       checked: priority === task.priority, disabled: false,
@@ -296,7 +307,8 @@ export default function TaskContextMenu({
       title={choice.reason ?? choice.ariaLabel}
       onMouseEnter={(event) => {
         if (choice.disabled) return;
-        event.currentTarget.focus();
+        // The pointer is already over it: focusing must not scroll a long sheet.
+        event.currentTarget.focus({ preventScroll: true });
         if (choice.submenu) openLevels(choice.submenu, false);
         else if (!inLevels && levels) {
           clearTimeout(closeLevelsTimer.current);

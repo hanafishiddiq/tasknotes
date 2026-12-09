@@ -311,8 +311,11 @@ describe("choosing from the menu", () => {
     await user.keyboard("{ArrowRight}");
     const places = screen.getByRole("menu", { name: "Move to" });
     const choices = within(places).getAllByRole("menuitemradio");
-    expect(choices.map((element) => element.getAttribute("aria-label")))
+    expect(choices.map((element) => element.getAttribute("aria-label") ?? element.textContent))
       .toEqual(["Inbox", "Synthetic Work", "Synthetic Work › Synthetic Reports", "Synthetic Home"]);
+    // Only a nested List carries its path as a tooltip; a top-level one would just repeat itself.
+    expect(choices.map((element) => element.getAttribute("title")))
+      .toEqual([null, null, "Synthetic Work › Synthetic Reports", null]);
     // Shown as a tree: the nested List indented under its parent, by its own name.
     expect(choices[2]).toHaveTextContent(/^Synthetic Reports$/);
     expect(choices[2]).toHaveStyle({ paddingLeft: "22px" });
@@ -336,6 +339,42 @@ describe("choosing from the menu", () => {
       .toHaveAttribute("aria-checked", "true");
     await user.click(within(back).getByRole("menuitemradio", { name: "Inbox" }));
     await waitFor(() => expect(moves[1]).toEqual({ id: "idea", expectedRevision: 2, listId: null }));
+  });
+
+  it("leaves out a List under a Removed parent, and ticks a Task's List that is not loaded (batch 5)", async () => {
+    lists = [...lists, { id: "orphan", name: "Synthetic Orphan", parentId: "gone", removed: false, revision: 1, createdAt: 1, updatedAt: 1 }];
+    saved = saved.map((entry) => entry.id === "idea" ? { ...entry, listId: "elsewhere" } : entry);
+    const user = userEvent.setup();
+    render(<App />);
+    await rightClick("Synthetic idea");
+    item("Move to").focus();
+    await user.keyboard("{ArrowRight}");
+    const places = screen.getByRole("menu", { name: "Move to" });
+    const choices = within(places).getAllByRole("menuitemradio");
+    expect(choices.map((element) => element.getAttribute("aria-label") ?? element.textContent)).toEqual([
+      "Current List (not loaded)", "Inbox", "Synthetic Work", "Synthetic Work › Synthetic Reports", "Synthetic Home",
+    ]);
+    expect(choices[0]).toHaveAttribute("aria-checked", "true");
+    expect(choices[0]).toHaveAttribute("aria-disabled", "true");
+    expect(choices.filter((element) => element.getAttribute("aria-checked") === "true")).toHaveLength(1);
+    // Inert: choosing it moves nothing, and the menu stays.
+    await user.click(choices[0]);
+    expect(moves).toEqual([]);
+    expect(screen.getByRole("menu", { name: "Move to" })).toBeInTheDocument();
+  });
+
+  it("stays open while a long Move to scrolls inside itself (batch 5)", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await rightClick("Synthetic idea");
+    item("Move to").focus();
+    await user.keyboard("{ArrowRight}");
+    const places = screen.getByRole("menu", { name: "Move to" });
+    fireEvent.scroll(places);
+    fireEvent.scroll(menu());
+    expect(screen.getByRole("menu", { name: "Move to" })).toBeInTheDocument();
+    fireEvent.scroll(document);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("moves a Task to Removed as the red button does, with Undo", async () => {

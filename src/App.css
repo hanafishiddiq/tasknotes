@@ -1321,6 +1321,7 @@ kbd {
   /* Move to can list many Lists (batch 5): it scrolls inside the window. */
   max-height: calc(100vh - 8px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--sep);
   border-radius: 8px;
