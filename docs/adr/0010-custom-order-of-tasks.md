@@ -24,3 +24,5 @@ A move that would change nothing is refused and changes nothing, not even the so
 - Exports carry each Task's `position`; the format version stays.
 
 **Known limits.** A move happens within the page on screen; a Task cannot be dragged to another page of the same List in one step. Switching to Custom from a later page shows the first page again, since the earlier sort's cursor means nothing in the new order. A move rewrites the positions of the Tasks it passes, and starting a Custom Order rewrites every Task of the List, in one transaction. Measured on a synthetic List of 5,000 Tasks (`switching_a_list_of_5000_tasks_to_custom_is_quick`): 30 ms by choosing Custom and 40 ms by a drag in a debug build, 16 and 20 ms in a release build, so it needs no index or batching of its own.
+
+**Amended (2026-12-09, batch 6, not built yet):** in a Shared List the Custom Order is one order for the Owner and every Member, while each person's sort stays their own; see ADR 0019, "Custom Order in a Shared List".

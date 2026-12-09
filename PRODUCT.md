@@ -6,11 +6,11 @@
 
 web
 
-Rendered in a Tauri v2 WebView. MVP ships on macOS; the owner intends later use on other devices (which platforms, and whether data moves between them, is undecided). Design must not depend on macOS-only chrome to make sense.
+Rendered in a Tauri v2 WebView. MVP ships on macOS. Batch 6 (designed 2026-12-09, not built yet; ADR 0015–0020) adds Google-signed Accounts held online, a website that must work on a phone, and a Windows app, all showing the same Account. Design must not depend on macOS-only chrome to make sense.
 
 ## Users
 
-One person (the owner) in the MVP: a developer who keeps Tasknotes open all day beside an editor and terminal, while local AI agents read and write the same Tasks through CLI/MCP.
+One person (the owner) in the MVP; from batch 6, anyone who signs up (at most 10 Accounts at first), sharing Lists with each other: a developer who keeps Tasknotes open all day beside an editor and terminal, while local AI agents read and write the same Tasks through CLI/MCP.
 
 ## Product Purpose
 
@@ -24,7 +24,7 @@ Progress is first-class (percentage, dated Progress Entries, Next Step), and hum
 
 - Window stays open for the whole working day, usually not full-screen, next to developer tools.
 - AI agents edit concurrently; the UI must show current state and surface revision conflicts plainly.
-- Offline, no account, no cloud in v1.
+- Offline, no account, no cloud in v1. Batch 6 makes it online-first with Accounts, answering from a Device Copy so it never feels slower (ADR 0016).
 
 ## Capabilities and Constraints
 

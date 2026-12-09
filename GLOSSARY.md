@@ -124,3 +124,71 @@ _Avoid_: Restore alone where restoring an item from Removed is meant.
 
 **Export**:
 A copy of Tasks and Notes written as JSON or Markdown for the person to keep or move elsewhere. An export made through an AI interface never contains Notes marked Exclude from AI.
+
+## Online (batch 6)
+
+Designed with the owner on 2026-12-09 (ADR 0015–0020, `.scratch/tasknotes-batch-6/`) and **not built yet**. Until its tickets land, the entries above describe the code as it is; where an entry here changes one above, it says so.
+
+**Account**:
+One person's place in Tasknotes online, signed in with their Google account; it holds that person's own database of Tasks, Lists, Notes, Pomodoro Sessions and history, which no other Account reads except through a Shared List (ADR 0015, ADR 0017). Tasknotes always works inside an Account; there is no local-only mode.
+_Avoid_: User (in prose for people), Workspace, Profile, Tenant.
+
+**Operator**:
+The person who runs Tasknotes online (the owner). The Operator sets the Sign-up Limit and quotas and sees each Account's email, sign-up date and usage, never its content (ADR 0017).
+_Avoid_: Admin (the page is Admin; the person is the Operator), Superuser.
+
+**Sign-up Limit**:
+The most Accounts Tasknotes online accepts, 10 at first; the Operator can raise or remove it. A Google sign-in beyond it creates no Account and joins the Waitlist.
+
+**Waitlist**:
+The emails of people who signed in with Google while the Sign-up Limit was reached, kept for the Operator in order.
+
+**Account Deletion**:
+Permanently erasing one Account and all its data, done by the Operator only when the Account's owner asks. It is the one permanent deletion in Tasknotes; inside an Account nothing is ever purged (ADR 0002, ADR 0017).
+_Avoid_: Removed (Removed is reversible), Delete alone.
+
+**Device Copy**:
+The copy of an Account's data (and the Shared Lists it belongs to) that each signed-in Mac, Windows PC or browser keeps so screens answer at once (ADR 0016). It is never the record: the Account's database online is. The local database used before Accounts is never reused as a Device Copy.
+_Avoid_: Cache (in UI text), Replica, Offline copy, Local database.
+
+**Pending Change**:
+A change already shown from the Device Copy that the Account's database online has not yet confirmed. Confirmed, it stays; refused (a revision conflict or a permission), it is taken back and the person is told.
+_Avoid_: Unsaved (that is an edit not yet submitted), Queued, Draft.
+
+**Offline**:
+A device that has lost its connection for longer than a short grace (about 30 seconds). It keeps showing its Device Copy, read only, except that a Task added through Quick Capture and a finished Pomodoro Session are still taken; it sends its Pending Changes once it is back.
+
+**Agent Key**:
+A secret an Account creates in Settings for one AI agent or the CLI, shown once, named, revocable, with its last use shown. Every AI request names one; it replaces the local grant of the CLI and MCP (ADR 0018).
+_Avoid_: API key, Token (in UI text), Password.
+
+**Shared List**:
+A List its Owner has shared with Members. It and its Tasks stay in the Owner's Account; Members see and work on them from theirs (ADR 0019). Its Sub-Lists are not shared, its Tasks cannot be Also In another List, and Notes linked to its Tasks stay visible only to their own Account.
+_Avoid_: Team, Project, Shared folder, Workspace.
+
+**Owner**:
+The Account a Shared List belongs to. Only the Owner renames, styles, moves or removes it and decides who its Members are.
+_Avoid_: Admin, Creator.
+
+**Member**:
+An Account a Shared List is shared with. A Member adds, edits, completes, reopens, assigns and reorders its Tasks, moves them to Removed and restores them, writes their Progress and edits their Subtasks, and may leave the Shared List.
+_Avoid_: Collaborator, Guest, Participant.
+
+**Assignee**:
+The one Account, the Owner or a Member, responsible for a Task in a Shared List; a Task has at most one. Removing a Member leaves their Tasks with no Assignee.
+_Avoid_: Owner (that is the Shared List's), Responsible, Delegate.
+
+**Assigned to me**:
+The view of every active Task, in any List the Account can see, whose Assignee is that Account; it carries a count of the unfinished ones.
+
+**Snapshot**:
+A Backup taken online: a consistent copy of one Account's database and the list of its images, kept in R2 under the Backup retention (ADR 0020). Once the Account is in use, Backup and Restore mean Snapshots.
+
+### How batch 6 changes the entries above
+
+- **Task**: its images live in R2, not in the database (ADR 0020); a Task in a Shared List may have an Assignee.
+- **Exclude from AI**: unchanged in meaning; enforced by the Account's database online for every AI request, the remote MCP included (ADR 0018).
+- **Audit Entry**: also records which Account acted and through which Agent Key, beside the interface, which can now be the website.
+- **Bulk Change**: the person approves it in any signed-in window of the Account, the website included.
+- **Backup** and **Restore**: see Snapshot; a Restore replaces one Account's data and never touches another Account's, and every Device Copy of the restored database rebuilds itself from the Account.
+- **Removed**: unchanged; Account Deletion is the only permanent deletion.

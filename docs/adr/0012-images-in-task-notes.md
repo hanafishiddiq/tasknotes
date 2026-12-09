@@ -11,3 +11,5 @@ An image is never deleted: removing its reference from the notes leaves the imag
 The CLI and MCP see the reference in the description and are told to keep it as it is; they cannot see the image. JSON export carries each image in Base64 (`task_images`); Markdown export writes them to `Tasks/images/` and points the references at those files.
 
 Notes written as plain text before (by the old field, the CLI or MCP) are read as Markdown; the editor writes them back with Markdown's escapes (`snake\_case`), so a draft equal to the saved notes as the editor writes them counts as no edit, and the collapsed row shows the notes without those escapes. The notes cannot be saved while an image is still on its way to the core. A file dropped anywhere but a Task's notes is ignored, so the webview never opens it in place of the app.
+
+**Amended (2026-12-09, batch 6, not built yet):** image bytes move to R2 and the database keeps one metadata row per image, because a Durable Object row holds at most 8 MB; the checks, limits and never-deleted rule are unchanged (ADR 0020).

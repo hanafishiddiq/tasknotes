@@ -1,0 +1,51 @@
+# 02: Accounts, sign-in, Admin and Agent Keys
+
+**What to build:** Google sign-in that creates an Account (its own Durable Object), with the Sign-up Limit, the Waitlist, Admin, the privacy page, Account Deletion on request, quotas and rate limits. Agent Keys, the remote MCP at `/mcp`, and the CLI and stdio MCP become thin clients (spec: Accounts and the Operator, AI; ADR 0017, ADR 0018).
+
+**Blocked by:** 01
+
+**Status:** ready-for-agent. The owner creates the Google OAuth client and approves the first deploy (see Owner steps).
+
+**Implementation:** not started
+
+## Acceptance criteria
+
+- [ ] **Sign-in.**
+  - "Continue with Google" (OIDC, `openid email profile`, PKCE, state and nonce checked) creates an Account on first sign-in, or opens it.
+  - Desktop sign-in endpoint: the app opens the Worker's sign-in page with its loopback port; after Google, the Worker sends a one-time code (single use, 60 s) to `http://127.0.0.1:<port>/`, and the app exchanges it for a device session. No Desktop-app Google client.
+  - Each Account has a display name (from Google, changeable through the API; the Settings field arrives in Ticket 03).
+  - The website session is an HTTP-only, Secure, SameSite cookie, rolling 30 days.
+  - Sign-out ends it.
+- [ ] **Sign-up Limit.**
+  - With 10 Accounts, the 11th Google sign-in creates nothing, shows "Tasknotes is limited to 10 people for now", and adds the email to the Waitlist once.
+  - Raising or removing the limit lets the next sign-in through.
+  - The first deploy starts with the limit at 1, so only the Operator can sign up before any client exists.
+- [ ] **Directory.** The Directory Durable Object keeps Accounts (Google subject id, email, display name, time zone, created, last active, quota), the Sign-up Limit, the Waitlist and Agent Key hashes.
+- [ ] **Admin** at `/admin`, for the Operator's Google account only (configured by secret, never in the repo):
+  - Accounts with email, sign-up date, last activity and storage; the Waitlist; the Sign-up Limit; per-Account quota.
+  - No content of any Account. A test asserts that Admin responses never carry a Task, List or Note field.
+- [ ] **Account Deletion.**
+  - The Operator-only flow shows what will be erased, including Shared Lists owned and their Members, once Ticket 05 exists.
+  - It requires typing the Account's email.
+  - It erases the Durable Object, R2 prefix and Snapshots.
+  - It is recorded in an Operator log that keeps no content.
+- [ ] **Privacy page** at `/privacy`, plain language as the spec lists. It is linked from sign-in and from the Google consent screen.
+- [ ] **Quota** (1 GB default) refuses writes that would pass it with a plain message. **Rate limits** on sign-in, writes and AI requests answer 429, which every client shows as a refusal.
+- [ ] **Agent Keys** (API here; the Settings screens arrive with the Mac app in Ticket 03 and the website in Ticket 04; until then the Operator creates their own first key with a one-off Admin action).
+  - Creating a named key shows it once (`tnk_…`) and stores it hashed.
+  - Keys are listed with their last use, and revoked.
+  - A revoked key is refused at once.
+  - Keys never appear in logs, exports or URLs.
+- [ ] **Remote MCP.** `/mcp` (streamable HTTP, stateless) serves every tool of today's `tasknotes-mcp` with identical names, schemas and envelopes. It accepts only an Agent Key. Exclude from AI is enforced, as in `privacy.rs` tests ported to the Worker suite.
+- [ ] **Thin clients.**
+  - `tasknotes` (CLI) and `tasknotes-mcp` (stdio) talk to the Account with `TASKNOTES_AGENT_KEY` or a keychain entry, keeping their commands and output.
+  - `tasknotes access grant` explains Agent Keys instead.
+  - The existing CLI and MCP suites pass against `wrangler dev`.
+- [ ] **Audit.** Audit Entries record the Account, interface and Agent Key name, and `task_history` shows them.
+
+## Owner steps
+
+- Create the OAuth client in Google Cloud (Web application; redirect URIs for `tasknotes.adamaja.store` and the preview host only, matched exactly). Publish the consent screen "In production" with the home page and `/privacy`. Put the client id and secret in Cloudflare secrets: the agent prepares the exact steps, and the owner does it.
+- Approve the first deploy to `tasknotes.adamaja.store` (DNS record on the existing zone).
+
+## Comments

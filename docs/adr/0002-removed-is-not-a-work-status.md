@@ -11,3 +11,5 @@ Every task retains one of three work statuses (In Progress, Ready, Completed) ev
 - An item in Removed, or hidden by a Removed container, is read-only until restored: editing, moving, pinning, linking and creating inside it are refused, and so is bringing back an unlinked link to it. Unlinking stays allowed.
 - Restoring into a container that is still in Removed is refused ("restore the List / folder first"); nothing is silently restored into Inbox or the top level.
 - A Removed folder frees its name, as a Removed List does; restoring it over an active sibling with the same name is refused.
+
+**Amended (2026-12-09, batch 6, not built yet):** Account Deletion, on the Account owner's request to the Operator, is the one permanent deletion (ADR 0017). Inside an Account nothing is ever purged.
