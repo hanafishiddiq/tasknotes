@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rusqlite::{Transaction, params, params_from_iter, types::Value};
+use crate::db::{Transaction, Value, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -405,7 +405,7 @@ impl TaskStore {
 /// binding its values into `values`: a page and a count share them, so the
 /// two cannot drift apart.
 /// Whether the List `view` names shows a Task of another List (batch 4).
-fn shows_others(conn: &rusqlite::Connection, view: &TaskView) -> Result<bool, TaskError> {
+fn shows_others(conn: &crate::db::Connection, view: &TaskView) -> Result<bool, TaskError> {
     let TaskView::List(id) = view else {
         return Ok(false);
     };
@@ -622,7 +622,7 @@ mod difficulty_rank_tests {
             let plan: Vec<String> = statement
                 .query_map(params_from_iter(values), |row| row.get::<_, String>(3))
                 .unwrap()
-                .collect::<rusqlite::Result<_>>()
+                .collect::<crate::db::Result<_>>()
                 .unwrap();
             let plan = plan.join("\n");
             assert!(plan.contains("tasks_open_difficulty_order"), "{plan}");
@@ -655,7 +655,7 @@ mod difficulty_rank_tests {
             let plan: Vec<String> = statement
                 .query_map(params_from_iter(values), |row| row.get::<_, String>(3))
                 .unwrap()
-                .collect::<rusqlite::Result<_>>()
+                .collect::<crate::db::Result<_>>()
                 .unwrap();
             let plan = plan.join("\n");
             assert!(plan.contains("tasks_open_priority_order"), "{plan}");
@@ -689,7 +689,7 @@ mod difficulty_rank_tests {
                 let plan: Vec<String> = statement
                     .query_map(params_from_iter(values), |row| row.get::<_, String>(3))
                     .unwrap()
-                    .collect::<rusqlite::Result<_>>()
+                    .collect::<crate::db::Result<_>>()
                     .unwrap();
                 let plan = plan.join("\n");
                 assert!(plan.contains("tasks_custom_order"), "{plan}");

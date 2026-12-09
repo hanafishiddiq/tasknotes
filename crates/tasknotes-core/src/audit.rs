@@ -5,7 +5,7 @@
 //! error code and a revision. It never holds a title, description, note or
 //! any other user text, so reading the audit log cannot leak content.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -513,16 +513,11 @@ impl TaskStore {
             error_code: Some(error.code()),
             revision,
         };
-        // Through `begin_write` like every write, so a refusal racing
+        // Through `write` like every write, so a refusal racing
         // a restore is either in the live data before the restore
         // fences writers (and carried into the restored data) or
         // refused, never written into data that is being replaced.
-        let recorded = self.connect().and_then(|mut conn| {
-            let tx = self.begin_write(&mut conn)?;
-            insert_rejection(&tx, self.recorder(), &entry)?;
-            tx.commit()?;
-            Ok(())
-        });
+        let recorded = self.write(|tx| insert_rejection(tx, self.recorder(), &entry));
         match recorded {
             Ok(()) => error,
             Err(_) => TaskError::AuditUnrecorded(Box::new(error)),
@@ -596,7 +591,7 @@ impl TaskStore {
                     },
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         let next_cursor = if items.len() > limit as usize {
             items.pop();
             items.last().map(|e| format!("a2|{}", e.id))

@@ -682,6 +682,10 @@ fn every_write_transaction_checks_the_restore_epoch() {
     let mut raw = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(src).unwrap() {
         let path = entry.unwrap().path();
+        // `src/db/` is the storage seam itself, which only wraps these calls.
+        if path.is_dir() {
+            continue;
+        }
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&path).unwrap();
         for (line, code) in text.lines().enumerate() {

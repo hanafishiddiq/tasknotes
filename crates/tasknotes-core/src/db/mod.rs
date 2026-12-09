@@ -1,0 +1,599 @@
+//! The storage seam (ADR 0015). Every SQL statement of the core goes through
+//! this module; no other module names rusqlite or the Durable Object's
+//! `SqlStorage`.
+//!
+//! Two backends sit behind one small interface:
+//! - `native` (every target but wasm32): rusqlite, for the desktop's Device
+//!   Copy, the CLI, MCP, tests and the one-time move into an Account;
+//! - `durable` (wasm32): the Durable Object's SQLite storage, for each
+//!   Account's database online.
+//!
+//! The interface keeps rusqlite's shape (`Connection`, `Transaction`,
+//! `params!`, `Row::get`, `OptionalExtension`) so the core reads the same on
+//! both. Rows are read whole before the caller sees them.
+//!
+//! Durable Object limits hold on both backends: native connections get the
+//! same 100 bound parameters, 5 compound SELECT terms and 50-byte LIKE
+//! patterns, so the native test suite catches any statement that would fail
+//! online (Ticket 01, Step 0).
+
+use std::marker::PhantomData;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{Connection, Transaction};
+
+#[cfg(target_arch = "wasm32")]
+mod durable;
+#[cfg(target_arch = "wasm32")]
+pub use durable::{Connection, Transaction};
+
+pub mod placeholders;
+
+/// The most bound parameters one statement may carry: the Durable Object's limit.
+pub const MAX_PARAMETERS: usize = 100;
+/// The most terms one compound SELECT may have: the Durable Object's limit.
+pub const MAX_COMPOUND_SELECT: usize = 5;
+/// The longest LIKE or GLOB pattern, in bytes: the Durable Object's limit.
+pub const MAX_LIKE_PATTERN_BYTES: usize = 50;
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+/// One SQLite value, bound or read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl Value {
+    fn type_name(&self) -> &'static str {
+        match self {
+            Value::Null => "null",
+            Value::Integer(_) => "integer",
+            Value::Real(_) => "real",
+            Value::Text(_) => "text",
+            Value::Blob(_) => "blob",
+        }
+    }
+}
+
+/// A Rust value that can be bound to a statement.
+pub trait ToValue {
+    fn to_value(&self) -> Result<Value>;
+}
+
+impl<T: ToValue + ?Sized> ToValue for &T {
+    fn to_value(&self) -> Result<Value> {
+        (**self).to_value()
+    }
+}
+
+impl<T: ToValue> ToValue for Option<T> {
+    fn to_value(&self) -> Result<Value> {
+        match self {
+            Some(value) => value.to_value(),
+            None => Ok(Value::Null),
+        }
+    }
+}
+
+impl ToValue for Value {
+    fn to_value(&self) -> Result<Value> {
+        Ok(self.clone())
+    }
+}
+
+impl ToValue for str {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Text(self.to_owned()))
+    }
+}
+
+impl ToValue for String {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Text(self.clone()))
+    }
+}
+
+impl ToValue for std::borrow::Cow<'_, str> {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Text(self.to_string()))
+    }
+}
+
+impl ToValue for [u8] {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Blob(self.to_vec()))
+    }
+}
+
+impl ToValue for Vec<u8> {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Blob(self.clone()))
+    }
+}
+
+impl ToValue for bool {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Integer(i64::from(*self)))
+    }
+}
+
+impl ToValue for f64 {
+    fn to_value(&self) -> Result<Value> {
+        Ok(Value::Real(*self))
+    }
+}
+
+macro_rules! integer_to_value {
+    ($($t:ty),*) => {$(
+        impl ToValue for $t {
+            fn to_value(&self) -> Result<Value> {
+                i64::try_from(*self)
+                    .map(Value::Integer)
+                    .map_err(|_| Error::ToValueFailure(format!("{} does not fit in an integer", self)))
+            }
+        }
+    )*};
+}
+integer_to_value!(i8, i16, i32, i64, u8, u16, u32, u64, usize, isize);
+
+/// A Rust value that can be read from a column.
+pub trait FromValue: Sized {
+    fn from_value(value: &Value, index: usize) -> Result<Self>;
+}
+
+fn wrong_type<T>(value: &Value, index: usize, wanted: &'static str) -> Result<T> {
+    Err(Error::InvalidColumnType {
+        index,
+        wanted,
+        found: value.type_name(),
+    })
+}
+
+impl FromValue for Value {
+    fn from_value(value: &Value, _index: usize) -> Result<Self> {
+        Ok(value.clone())
+    }
+}
+
+impl<T: FromValue> FromValue for Option<T> {
+    fn from_value(value: &Value, index: usize) -> Result<Self> {
+        match value {
+            Value::Null => Ok(None),
+            other => T::from_value(other, index).map(Some),
+        }
+    }
+}
+
+impl FromValue for i64 {
+    fn from_value(value: &Value, index: usize) -> Result<Self> {
+        match value {
+            Value::Integer(i) => Ok(*i),
+            // The Durable Object hands every number over as a JavaScript
+            // number; an integral one in the safe range is an integer.
+            Value::Real(f) if f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_991.0 => {
+                Ok(*f as i64)
+            }
+            other => wrong_type(other, index, "integer"),
+        }
+    }
+}
+
+macro_rules! integer_from_value {
+    ($($t:ty),*) => {$(
+        impl FromValue for $t {
+            fn from_value(value: &Value, index: usize) -> Result<Self> {
+                let wide = i64::from_value(value, index)?;
+                <$t>::try_from(wide).map_err(|_| Error::FromValueFailure {
+                    index,
+                    message: format!("{wide} is out of range"),
+                })
+            }
+        }
+    )*};
+}
+integer_from_value!(i8, i16, i32, u8, u16, u32, u64, usize, isize);
+
+impl FromValue for bool {
+    fn from_value(value: &Value, index: usize) -> Result<Self> {
+        Ok(i64::from_value(value, index)? != 0)
+    }
+}
+
+impl FromValue for f64 {
+    fn from_value(value: &Value, index: usize) -> Result<Self> {
+        match value {
+            Value::Real(f) => Ok(*f),
+            Value::Integer(i) => Ok(*i as f64),
+            other => wrong_type(other, index, "real"),
+        }
+    }
+}
+
+impl FromValue for String {
+    fn from_value(value: &Value, index: usize) -> Result<Self> {
+        match value {
+            Value::Text(s) => Ok(s.clone()),
+            other => wrong_type(other, index, "text"),
+        }
+    }
+}
+
+impl FromValue for Vec<u8> {
+    fn from_value(value: &Value, index: usize) -> Result<Self> {
+        match value {
+            Value::Blob(b) => Ok(b.clone()),
+            other => wrong_type(other, index, "blob"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// What kind of failure a storage error is, as far as the core cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// Another process holds the database (native only).
+    Busy,
+    /// A CHECK, UNIQUE, NOT NULL or foreign-key constraint refused the change.
+    Constraint,
+    /// Anything else.
+    Other,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("query returned no rows")]
+    QueryReturnedNoRows,
+    #[error("column {index} holds {found}, not {wanted}")]
+    InvalidColumnType {
+        index: usize,
+        wanted: &'static str,
+        found: &'static str,
+    },
+    #[error("column {index} has an invalid value: {message}")]
+    FromValueFailure { index: usize, message: String },
+    #[error("column index {0} is out of range")]
+    InvalidColumnIndex(usize),
+    #[error("cannot bind value: {0}")]
+    ToValueFailure(String),
+    #[error("statement takes {expected} parameters, {given} given")]
+    InvalidParameterCount { expected: usize, given: usize },
+    /// A write transaction was dropped without commit after it wrote. The
+    /// Durable Object cannot undo it on its own, so the whole operation fails.
+    #[error("a write transaction ended without commit after writing")]
+    UncommittedWrites,
+    #[error("{message}")]
+    Sqlite { code: ErrorCode, message: String },
+}
+
+impl Error {
+    pub fn code(&self) -> Option<ErrorCode> {
+        match self {
+            Error::Sqlite { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// `.optional()` on a single-row read: no row is `None`, not an error.
+pub trait OptionalExtension<T> {
+    fn optional(self) -> Result<Option<T>>;
+}
+
+impl<T> OptionalExtension<T> for Result<T> {
+    fn optional(self) -> Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::QueryReturnedNoRows) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------------------
+
+/// What a statement can be bound with.
+pub trait Params {
+    fn into_values(self) -> Result<Vec<Value>>;
+}
+
+impl Params for &[&dyn ToValue] {
+    fn into_values(self) -> Result<Vec<Value>> {
+        self.iter().map(|p| p.to_value()).collect()
+    }
+}
+
+impl Params for () {
+    fn into_values(self) -> Result<Vec<Value>> {
+        Ok(Vec::new())
+    }
+}
+
+impl Params for [&dyn ToValue; 0] {
+    fn into_values(self) -> Result<Vec<Value>> {
+        Ok(Vec::new())
+    }
+}
+
+// Arrays of one type, by length, so a bare `[]` still means no parameters.
+macro_rules! array_params {
+    ($($n:literal),*) => {$(
+        impl<T: ToValue> Params for [T; $n] {
+            fn into_values(self) -> Result<Vec<Value>> {
+                self.iter().map(|p| p.to_value()).collect()
+            }
+        }
+    )*};
+}
+array_params!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+
+impl<T: ToValue + ?Sized, const N: usize> Params for &[&T; N] {
+    fn into_values(self) -> Result<Vec<Value>> {
+        self.iter().map(|p| p.to_value()).collect()
+    }
+}
+
+/// Binds every item of an iterator, in order.
+pub struct ParamsFromIter<I>(I);
+
+pub fn params_from_iter<I>(iter: I) -> ParamsFromIter<I>
+where
+    I: IntoIterator,
+    I::Item: ToValue,
+{
+    ParamsFromIter(iter)
+}
+
+impl<I> Params for ParamsFromIter<I>
+where
+    I: IntoIterator,
+    I::Item: ToValue,
+{
+    fn into_values(self) -> Result<Vec<Value>> {
+        self.0.into_iter().map(|p| p.to_value()).collect()
+    }
+}
+
+/// `params![a, b]`: bind values of different types, like rusqlite's macro.
+#[macro_export]
+macro_rules! db_params {
+    () => {
+        &[] as &[&dyn $crate::db::ToValue]
+    };
+    ($($param:expr),+ $(,)?) => {
+        &[$(&$param as &dyn $crate::db::ToValue),+] as &[&dyn $crate::db::ToValue]
+    };
+}
+pub use crate::db_params as params;
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+/// One row, read whole.
+#[derive(Debug, Clone)]
+pub struct Row<'stmt> {
+    values: Vec<Value>,
+    _statement: PhantomData<&'stmt ()>,
+}
+
+impl Row<'_> {
+    pub(crate) fn new(values: Vec<Value>) -> Self {
+        Self {
+            values,
+            _statement: PhantomData,
+        }
+    }
+
+    pub fn get<I: RowIndex, T: FromValue>(&self, index: I) -> Result<T> {
+        let index = index.index();
+        let value = self
+            .values
+            .get(index)
+            .ok_or(Error::InvalidColumnIndex(index))?;
+        T::from_value(value, index)
+    }
+
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// A column position.
+pub trait RowIndex {
+    fn index(&self) -> usize;
+}
+
+impl RowIndex for usize {
+    fn index(&self) -> usize {
+        *self
+    }
+}
+
+/// What one statement produced.
+#[derive(Debug, Default)]
+pub(crate) struct Outcome {
+    pub rows: Vec<Vec<Value>>,
+    /// Rows the statement inserted, updated or deleted.
+    pub changes: usize,
+}
+
+/// The rows of `Statement::query`, read one at a time.
+pub struct Rows<'stmt> {
+    rows: std::vec::IntoIter<Vec<Value>>,
+    current: Option<Row<'stmt>>,
+}
+
+impl<'stmt> Rows<'stmt> {
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<&Row<'stmt>>> {
+        self.current = self.rows.next().map(Row::new);
+        Ok(self.current.as_ref())
+    }
+}
+
+/// The mapped rows of `Statement::query_map`.
+pub type MappedRows<T> = std::vec::IntoIter<Result<T>>;
+
+/// Transaction kinds, as rusqlite names them. Only the native backend
+/// distinguishes them; a Durable Object runs one request at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionBehavior {
+    Deferred,
+    Immediate,
+    Exclusive,
+}
+
+// ---------------------------------------------------------------------------
+// Statements and the shared reading API
+// ---------------------------------------------------------------------------
+
+/// A statement to run on one connection. It is compiled when it runs; the
+/// native backend keeps compiled statements in its cache.
+pub struct Statement<'conn> {
+    conn: &'conn Connection,
+    sql: String,
+}
+
+impl<'conn> Statement<'conn> {
+    pub fn execute<P: Params>(&mut self, params: P) -> Result<usize> {
+        self.conn.execute(&self.sql, params)
+    }
+
+    pub fn query<P: Params>(&mut self, params: P) -> Result<Rows<'_>> {
+        let outcome = self.conn.run(&self.sql, params.into_values()?)?;
+        Ok(Rows {
+            rows: outcome.rows.into_iter(),
+            current: None,
+        })
+    }
+
+    pub fn query_map<T, P, F>(&mut self, params: P, f: F) -> Result<MappedRows<T>>
+    where
+        P: Params,
+        F: FnMut(&Row<'_>) -> Result<T>,
+    {
+        self.conn.query_map(&self.sql, params, f)
+    }
+
+    pub fn query_row<T, P, F>(&mut self, params: P, f: F) -> Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> Result<T>,
+    {
+        self.conn.query_row(&self.sql, params, f)
+    }
+
+    pub fn exists<P: Params>(&mut self, params: P) -> Result<bool> {
+        Ok(!self
+            .conn
+            .run(&self.sql, params.into_values()?)?
+            .rows
+            .is_empty())
+    }
+}
+
+impl Connection {
+    /// Runs one statement and returns how many rows it changed.
+    pub fn execute<P: Params>(&self, sql: &str, params: P) -> Result<usize> {
+        Ok(self.run(sql, params.into_values()?)?.changes)
+    }
+
+    /// Reads the first row; no row is `QueryReturnedNoRows`.
+    pub fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> Result<T>,
+    {
+        let outcome = self.run(sql, params.into_values()?)?;
+        let first = outcome
+            .rows
+            .into_iter()
+            .next()
+            .ok_or(Error::QueryReturnedNoRows)?;
+        f(&Row::new(first))
+    }
+
+    fn query_map<T, P, F>(&self, sql: &str, params: P, mut f: F) -> Result<MappedRows<T>>
+    where
+        P: Params,
+        F: FnMut(&Row<'_>) -> Result<T>,
+    {
+        let outcome = self.run(sql, params.into_values()?)?;
+        Ok(outcome
+            .rows
+            .into_iter()
+            .map(|values| f(&Row::new(values)))
+            .collect::<Vec<_>>()
+            .into_iter())
+    }
+
+    pub fn prepare(&self, sql: &str) -> Result<Statement<'_>> {
+        Ok(Statement {
+            conn: self,
+            sql: sql.to_owned(),
+        })
+    }
+
+    pub fn prepare_cached(&self, sql: &str) -> Result<Statement<'_>> {
+        self.prepare(sql)
+    }
+
+    /// Whether a table or view of this name exists.
+    pub fn has_table(&self, name: &str) -> Result<bool> {
+        self.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
+            params![name],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schema version (ADR 0015: a table, because a Durable Object refuses
+// `PRAGMA user_version`)
+// ---------------------------------------------------------------------------
+
+/// The schema version a database is at: `schema_meta` once it exists, else
+/// the version an older native file kept in `PRAGMA user_version`, else 0.
+pub fn schema_version(conn: &Connection) -> Result<i64> {
+    if conn.has_table("schema_meta")? {
+        return conn.query_row("SELECT version FROM schema_meta WHERE id = 1", (), |row| {
+            row.get(0)
+        });
+    }
+    conn.legacy_user_version()
+}
+
+/// Records that a migration reached `version`, inside its transaction.
+pub fn set_schema_version(conn: &Connection, version: i64) -> Result<()> {
+    conn.set_legacy_user_version(version)?;
+    if conn.has_table("schema_meta")? {
+        conn.execute(
+            "INSERT INTO schema_meta (id, version) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+            params![version],
+        )?;
+    }
+    Ok(())
+}

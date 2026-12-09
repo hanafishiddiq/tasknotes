@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{
-    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, types::Type,
-};
+use crate::db::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -232,7 +230,7 @@ pub enum TaskError {
     #[error("Unable to open local storage: {0}")]
     Io(#[from] std::io::Error),
     #[error("Local storage failed: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[from] crate::db::Error),
     #[error("System clock is unavailable")]
     Clock,
 }
@@ -938,18 +936,14 @@ fn next_work_state(
     })
 }
 
-pub(crate) fn invalid_db_text(index: usize, value: String) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
+pub(crate) fn invalid_db_text(index: usize, value: String) -> crate::db::Error {
+    crate::db::Error::FromValueFailure {
         index,
-        Type::Text,
-        Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Unknown database value {value}"),
-        )),
-    )
+        message: format!("Unknown database value {value}"),
+    }
 }
 
-pub(crate) fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
+pub(crate) fn read_task(row: &Row<'_>) -> crate::db::Result<Task> {
     let status: String = row.get(3)?;
     let priority: String = row.get(4)?;
     let difficulty: Option<String> = row.get(DIFFICULTY_COLUMN)?;
@@ -1017,7 +1011,7 @@ pub(crate) fn open_connection(path: &Path) -> Result<Connection, TaskError> {
 }
 
 fn database_version(connection: &Connection) -> Result<i64, TaskError> {
-    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    Ok(crate::db::schema_version(connection)?)
 }
 
 /// How long a process waits for another's upgrade before saying so. Longer than
@@ -1054,8 +1048,8 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         return Err(TaskError::UnsupportedSchema(version));
     }
 
-    connection.pragma_update(None, "foreign_keys", true)?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.enable_foreign_keys()?;
+    connection.use_wal()?;
     if version < 2 {
         let migration = connection.transaction()?;
         if version == 0 {
@@ -1378,8 +1372,8 @@ impl TaskStore {
     /// write transaction on it, so no write can skip the Restore Epoch.
     pub(crate) fn connect(&self) -> Result<Connection, TaskError> {
         let connection = open_connection(&self.path)?;
-        connection.pragma_update(None, "foreign_keys", true)?;
-        connection.pragma_update(None, "query_only", true)?;
+        connection.enable_foreign_keys()?;
+        connection.set_query_only(true)?;
         self.require_current_epoch(&connection)?;
         Ok(connection)
     }
@@ -1399,13 +1393,50 @@ impl TaskStore {
         // Taking the write lock is itself a write to a `query_only`
         // connection. If it fails, the caller returns the error and drops
         // the connection.
-        conn.pragma_update(None, "query_only", false)?;
+        conn.set_query_only(false)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Err(stale) = self.require_current_epoch(&tx) {
-            tx.pragma_update(None, "query_only", true)?;
+            tx.set_query_only(true)?;
             return Err(stale);
         }
         Ok(tx)
+    }
+
+    /// Runs one write: `body` in a checked write transaction (`begin_write`)
+    /// that commits when it succeeds and rolls back when it fails. Every
+    /// change goes through here, because a Durable Object can only run a
+    /// transaction around a closure (`transactionSync`).
+    pub(crate) fn write<T>(
+        &self,
+        body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
+        let mut conn = self.connect()?;
+        self.write_on(&mut conn, body)
+    }
+
+    /// Runs `body` in a checked write transaction and always rolls it back:
+    /// what a change would do, without doing it (a Bulk Change's preview).
+    pub(crate) fn rehearse<T>(
+        &self,
+        body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
+        let mut conn = self.connect()?;
+        let tx = self.begin_write(&mut conn)?;
+        let value = body(&tx);
+        tx.rollback()?;
+        value
+    }
+
+    /// As `write`, on a connection the caller already holds.
+    pub(crate) fn write_on<T>(
+        &self,
+        conn: &mut Connection,
+        body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
+        let tx = self.begin_write(conn)?;
+        let value = body(&tx)?;
+        tx.commit()?;
+        Ok(value)
     }
 
     fn require_current_epoch(&self, conn: &Connection) -> Result<(), TaskError> {
@@ -1452,11 +1483,10 @@ impl TaskStore {
     ) -> Result<Task, TaskError> {
         let (title, description) = validated_text(&input.title, &input.description)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let task = self.insert_new_task(&tx, title, description, list_id, now)?;
-        tx.commit()?;
-        Ok(task)
+        self.write(|tx| {
+            let task = self.insert_new_task(tx, title, description, list_id, now)?;
+            Ok(task)
+        })
     }
 
     /// Writes a new Ready Task, at the top of its List or Inbox, with its audit
@@ -1538,26 +1568,25 @@ impl TaskStore {
     fn update_task_inner(&self, input: UpdateTask) -> Result<Task, TaskError> {
         let (title, description) = validated_text(&input.title, &input.description)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        crate::removed::require_writable_task(&tx, &input.id)?;
-        let sql = format!(
-            "UPDATE tasks SET title = ?1, description = ?2,
-              revision = revision + 1, updated_at = max(updated_at + 1, ?5)
-             WHERE id = ?3 AND revision = ?4 RETURNING {COLUMNS}"
-        );
-        let mut task = tx
-            .query_row(
-                &sql,
-                params![title, description, input.id, input.expected_revision, now],
-                read_task,
-            )
-            .optional()?
-            .ok_or(TaskError::RevisionConflict)?;
-        hydrate(&tx, std::slice::from_mut(&mut task))?;
-        self.audit_applied(&tx, AuditAction::TaskUpdate, &task.id, task.revision)?;
-        tx.commit()?;
-        Ok(task)
+        self.write(|tx| {
+            crate::removed::require_writable_task(tx, &input.id)?;
+            let sql = format!(
+                "UPDATE tasks SET title = ?1, description = ?2,
+                  revision = revision + 1, updated_at = max(updated_at + 1, ?5)
+                 WHERE id = ?3 AND revision = ?4 RETURNING {COLUMNS}"
+            );
+            let mut task = tx
+                .query_row(
+                    &sql,
+                    params![title, description, input.id, input.expected_revision, now],
+                    read_task,
+                )
+                .optional()?
+                .ok_or(TaskError::RevisionConflict)?;
+            hydrate(tx, std::slice::from_mut(&mut task))?;
+            self.audit_applied(tx, AuditAction::TaskUpdate, &task.id, task.revision)?;
+            Ok(task)
+        })
     }
 
     /// Edit only the named fields. The merge reads the current Task, but the
@@ -1618,18 +1647,14 @@ impl TaskStore {
         note: Option<String>,
     ) -> Result<Task, TaskError> {
         let note = checked_change(&input, next_step.as_deref(), note)?;
-        let mut conn = self.connect()?;
-        let transaction = self.begin_write(&mut conn)?;
-        let updated = self.apply_task_change_in(&transaction, action, input, next_step, note)?;
-        transaction.commit()?;
-        Ok(updated)
+        self.write(|tx| self.apply_task_change_in(tx, action, input, next_step, note))
     }
 
     /// The change inside the caller's write transaction (also used by bulk
     /// changes), after the checks that need no data; the caller commits.
     pub(crate) fn apply_task_change_in(
         &self,
-        transaction: &rusqlite::Transaction,
+        transaction: &crate::db::Transaction,
         action: AuditAction,
         input: ChangeTask,
         next_step: Option<String>,

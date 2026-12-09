@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -68,7 +68,7 @@ pub(crate) fn migrate_v7(migration: &Transaction) -> Result<(), TaskError> {
 
 const COLUMNS: &str = "id, task_id, note_id, linked_at, unlinked_at";
 
-fn read_link(row: &Row<'_>) -> rusqlite::Result<NoteLink> {
+fn read_link(row: &Row<'_>) -> crate::db::Result<NoteLink> {
     Ok(NoteLink {
         id: row.get(0)?,
         task_id: row.get(1)?,
@@ -116,7 +116,7 @@ fn page<T>(
     shown: Option<&str>,
     limit: u32,
     cursor: Option<&str>,
-    read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
+    read: impl Fn(&Row<'_>) -> crate::db::Result<T>,
 ) -> Result<LinkPage<T>, TaskError> {
     if !(1..=100).contains(&limit) {
         return Err(TaskError::InvalidPageSize);
@@ -140,7 +140,7 @@ fn page<T>(
         .query_map(params![owner, time, id, i64::from(limit) + 1], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, read(row)?))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<crate::db::Result<Vec<_>>>()?;
     let next_cursor = if rows.len() > limit as usize {
         rows.pop();
         rows.last().map(|(time, id, _)| format!("k1|{time}|{id}"))
@@ -172,87 +172,84 @@ impl TaskStore {
     /// a fresh stamp so it lists first. Undo is `restore_link`.
     pub fn link_note(&self, task_id: &str, note_id: &str) -> Result<NoteLink, TaskError> {
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        crate::removed::require_writable_task(&tx, task_id)?;
-        self.require_note_shown(&tx, note_id)?;
-        crate::removed::require_writable_note(&tx, note_id)?;
-        let link = tx.query_row(
-            &format!(
-                "INSERT INTO task_note_links ({COLUMNS})
-                 SELECT ?1, ?2, ?3, stamp, NULL FROM ({}) WHERE true
-                 ON CONFLICT(task_id, note_id) DO UPDATE SET unlinked_at = NULL,
-                   linked_at = CASE WHEN unlinked_at IS NULL THEN linked_at
-                                    ELSE excluded.linked_at END
-                 RETURNING {COLUMNS}",
-                self.next_link_stamp_sql()
-            ),
-            params![Uuid::new_v4().to_string(), task_id, note_id, now],
-            read_link,
-        )?;
-        self.audit_applied(&tx, AuditAction::LinkCreate, &link.id, None)?;
-        tx.commit()?;
-        Ok(link)
+        self.write(|tx| {
+            crate::removed::require_writable_task(tx, task_id)?;
+            self.require_note_shown(tx, note_id)?;
+            crate::removed::require_writable_note(tx, note_id)?;
+            let link = tx.query_row(
+                &format!(
+                    "INSERT INTO task_note_links ({COLUMNS})
+                     SELECT ?1, ?2, ?3, stamp, NULL FROM ({}) WHERE true
+                     ON CONFLICT(task_id, note_id) DO UPDATE SET unlinked_at = NULL,
+                       linked_at = CASE WHEN unlinked_at IS NULL THEN linked_at
+                                        ELSE excluded.linked_at END
+                     RETURNING {COLUMNS}",
+                    self.next_link_stamp_sql()
+                ),
+                params![Uuid::new_v4().to_string(), task_id, note_id, now],
+                read_link,
+            )?;
+            self.audit_applied(tx, AuditAction::LinkCreate, &link.id, None)?;
+            Ok(link)
+        })
     }
 
     /// Ends a link without touching the Task or the Note. `restore_link`
     /// (Undo) brings it back with the same ID and place.
     pub fn unlink_note(&self, link_id: &str) -> Result<NoteLink, TaskError> {
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let link = tx
-            .query_row(
-                &format!(
-                    "UPDATE task_note_links SET unlinked_at = ?2
-                     WHERE id = ?1 AND unlinked_at IS NULL AND {}
-                     RETURNING {COLUMNS}",
-                    self.link_shown_sql("task_note_links")
-                ),
-                params![link_id, now],
-                read_link,
-            )
-            .optional()?
-            .ok_or(TaskError::LinkNotFound)?;
-        self.audit_applied(&tx, AuditAction::LinkRemove, &link.id, None)?;
-        tx.commit()?;
-        Ok(link)
+        self.write(|tx| {
+            let link = tx
+                .query_row(
+                    &format!(
+                        "UPDATE task_note_links SET unlinked_at = ?2
+                         WHERE id = ?1 AND unlinked_at IS NULL AND {}
+                         RETURNING {COLUMNS}",
+                        self.link_shown_sql("task_note_links")
+                    ),
+                    params![link_id, now],
+                    read_link,
+                )
+                .optional()?
+                .ok_or(TaskError::LinkNotFound)?;
+            self.audit_applied(tx, AuditAction::LinkRemove, &link.id, None)?;
+            Ok(link)
+        })
     }
 
     /// Undo for an unlink: the link comes back with its original stamp, so
     /// it returns to the place it had. An active link is returned unchanged.
     /// An unlinked link stays unlinked while its Task or Note is Removed.
     pub fn restore_link(&self, link_id: &str) -> Result<NoteLink, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let link = tx
-            .query_row(
+        self.write(|tx| {
+            let link = tx
+                .query_row(
+                    &format!(
+                        "SELECT {COLUMNS} FROM task_note_links WHERE id = ?1 AND {}",
+                        self.link_shown_sql("task_note_links")
+                    ),
+                    params![link_id],
+                    read_link,
+                )
+                .optional()?
+                // To an AI interface a link to an excluded Note does not exist.
+                .ok_or(TaskError::LinkNotFound)?;
+            if link.unlinked_at.is_none() {
+                return Ok(link);
+            }
+            crate::removed::require_writable_task(tx, &link.task_id)?;
+            crate::removed::require_writable_note(tx, &link.note_id)?;
+            let link = tx.query_row(
                 &format!(
-                    "SELECT {COLUMNS} FROM task_note_links WHERE id = ?1 AND {}",
-                    self.link_shown_sql("task_note_links")
+                    "UPDATE task_note_links SET unlinked_at = NULL
+                 WHERE id = ?1 RETURNING {COLUMNS}"
                 ),
                 params![link_id],
                 read_link,
-            )
-            .optional()?
-            // To an AI interface a link to an excluded Note does not exist.
-            .ok_or(TaskError::LinkNotFound)?;
-        if link.unlinked_at.is_none() {
-            return Ok(link);
-        }
-        crate::removed::require_writable_task(&tx, &link.task_id)?;
-        crate::removed::require_writable_note(&tx, &link.note_id)?;
-        let link = tx.query_row(
-            &format!(
-                "UPDATE task_note_links SET unlinked_at = NULL
-                 WHERE id = ?1 RETURNING {COLUMNS}"
-            ),
-            params![link_id],
-            read_link,
-        )?;
-        self.audit_applied(&tx, AuditAction::LinkRestore, &link.id, None)?;
-        tx.commit()?;
-        Ok(link)
+            )?;
+            self.audit_applied(tx, AuditAction::LinkRestore, &link.id, None)?;
+            Ok(link)
+        })
     }
 
     /// To an AI interface a link to an excluded Note does not exist.

@@ -89,6 +89,7 @@ pub mod backup;
 pub mod bulk;
 pub mod calendar;
 mod custom_order;
+pub mod db;
 pub mod export;
 pub mod links;
 mod manual_order;

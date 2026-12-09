@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
+use crate::db::{OptionalExtension, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -226,13 +226,13 @@ fn respell_tag(
              JOIN tags t ON t.name=tt.tag_name WHERE t.fold=?1",
         )?
         .query_map(params![fold], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<crate::db::Result<_>>()?;
     if !held_here && !carriers.is_empty() {
         return Ok(Vec::new());
     }
     // The Tag's name is the key its Tasks point at: both change together,
     // checked when the transaction commits.
-    tx.pragma_update(None, "defer_foreign_keys", true)?;
+    tx.defer_foreign_keys()?;
     tx.execute(
         "UPDATE task_tags SET tag_name=?1 WHERE tag_name IN
          (SELECT tt.tag_name FROM task_tags tt JOIN tags t ON t.name=tt.tag_name
@@ -255,11 +255,11 @@ pub(crate) fn tag_fold(name: &str) -> String {
 /// fold alike become one: the first stored spelling stays, and every Task
 /// that had either keeps the Tag once. Only the duplicate Tag name goes; no
 /// Task loses a Tag.
-pub(crate) fn refold_tags(tx: &rusqlite::Transaction) -> Result<(), TaskError> {
+pub(crate) fn refold_tags(tx: &crate::db::Transaction) -> Result<(), TaskError> {
     let names: Vec<String> = tx
         .prepare("SELECT name FROM tags ORDER BY rowid")?
         .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<crate::db::Result<_>>()?;
     let mut kept: HashMap<String, String> = HashMap::new();
     let mut merged = Vec::new();
     for name in names {
@@ -341,7 +341,7 @@ fn calendar_date(value: Option<&str>) -> Result<Option<String>, TaskError> {
 
 /// Bounded, single-query tag hydration: avoids one query per Task row.
 pub(crate) fn hydrate_tags(
-    conn: &rusqlite::Connection,
+    conn: &crate::db::Connection,
     tasks: &mut [Task],
 ) -> Result<(), TaskError> {
     if tasks.is_empty() {
@@ -352,16 +352,24 @@ pub(crate) fn hydrate_tags(
         .enumerate()
         .map(|(i, t)| (t.id.clone(), i))
         .collect();
-    let placeholders = vec!["?"; tasks.len()].join(",");
-    let sql = format!(
-        "SELECT tt.task_id,t.name FROM task_tags tt JOIN tags t ON t.name=tt.tag_name
-        WHERE tt.task_id IN ({placeholders}) ORDER BY t.fold ASC"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(tasks.iter().map(|t| t.id.as_str())))?;
-    while let Some(row) = rows.next()? {
-        let task_id: String = row.get(0)?;
-        let tag: String = row.get(1)?;
+    // A Task's Tags all come back in the same chunk, so each stays in order.
+    let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    let mut found = Vec::new();
+    for chunk in ids.chunks(crate::db::MAX_PARAMETERS) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT tt.task_id,t.name FROM task_tags tt JOIN tags t ON t.name=tt.tag_name
+            WHERE tt.task_id IN ({placeholders}) ORDER BY t.fold ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(chunk.iter()))?;
+        while let Some(row) = rows.next()? {
+            let task_id: String = row.get(0)?;
+            let tag: String = row.get(1)?;
+            found.push((task_id, tag));
+        }
+    }
+    for (task_id, tag) in found {
         if let Some(&i) = positions.get(&task_id) {
             tasks[i].tags.push(tag);
         }
@@ -374,7 +382,7 @@ pub(crate) fn hydrate_tags(
 /// Names become unique among siblings only (owner decision Q33); names that
 /// were unique among all Lists stay valid, so no row changes. Forward-only
 /// and self-contained: it touches only `lists`.
-pub(crate) fn migrate_v21(migration: &rusqlite::Transaction) -> Result<(), TaskError> {
+pub(crate) fn migrate_v21(migration: &crate::db::Transaction) -> Result<(), TaskError> {
     migration.execute_batch(
         "ALTER TABLE lists ADD COLUMN parent_id TEXT
            REFERENCES lists(id) ON DELETE RESTRICT
@@ -393,7 +401,7 @@ pub(crate) fn migrate_v21(migration: &rusqlite::Transaction) -> Result<(), TaskE
 /// Whether anything sits in the List: a Task or a List, in Removed or not.
 /// Through an AI interface such a List needs approval to remove.
 pub(crate) fn list_holds_anything(
-    conn: &rusqlite::Connection,
+    conn: &crate::db::Connection,
     id: &str,
 ) -> Result<bool, TaskError> {
     Ok(conn.query_row(
@@ -405,7 +413,7 @@ pub(crate) fn list_holds_anything(
 }
 
 /// Whether the List is hidden: in Removed itself or inside a Removed List.
-pub(crate) fn list_hidden(conn: &rusqlite::Connection, id: &str) -> Result<bool, TaskError> {
+pub(crate) fn list_hidden(conn: &crate::db::Connection, id: &str) -> Result<bool, TaskError> {
     Ok(conn.query_row(
         concat!("SELECT ?1 IN (", hidden_lists!(), ")"),
         params![id],
@@ -414,7 +422,7 @@ pub(crate) fn list_hidden(conn: &rusqlite::Connection, id: &str) -> Result<bool,
 }
 
 /// The List as stored, or `ListNotFound`.
-pub(crate) fn get_list(conn: &rusqlite::Connection, id: &str) -> Result<List, TaskError> {
+pub(crate) fn get_list(conn: &crate::db::Connection, id: &str) -> Result<List, TaskError> {
     conn.query_row(
         &format!("SELECT {LIST_COLUMNS} FROM lists l WHERE l.id=?1"),
         params![id],
@@ -426,7 +434,7 @@ pub(crate) fn get_list(conn: &rusqlite::Connection, id: &str) -> Result<List, Ta
 
 /// Verify ownership inside the same transaction as the Task mutation: the
 /// List exists and neither it nor a List around it is in Removed.
-pub(crate) fn require_active_list(conn: &rusqlite::Connection, id: &str) -> Result<(), TaskError> {
+pub(crate) fn require_active_list(conn: &crate::db::Connection, id: &str) -> Result<(), TaskError> {
     if Uuid::parse_str(id).is_err() {
         return Err(TaskError::ListNotFound);
     }
@@ -440,7 +448,7 @@ pub(crate) fn require_active_list(conn: &rusqlite::Connection, id: &str) -> Resu
 /// The List as stored, provided nobody changed it since `expected_revision`
 /// and it is shown: not in Removed and not inside a Removed List.
 fn current_list(
-    conn: &rusqlite::Connection,
+    conn: &crate::db::Connection,
     id: &str,
     expected_revision: i64,
 ) -> Result<List, TaskError> {
@@ -452,7 +460,7 @@ fn current_list(
 /// Refuses a write to `list`, as just read, when somebody changed it since
 /// `expected_revision` or it is hidden by Removed.
 fn require_current(
-    conn: &rusqlite::Connection,
+    conn: &crate::db::Connection,
     list: &List,
     expected_revision: i64,
 ) -> Result<(), TaskError> {
@@ -469,7 +477,7 @@ fn require_current(
 /// shared tree rule holds (no cycle, five levels at most), and no sibling
 /// there not in Removed has its name.
 fn require_list_destination(
-    conn: &rusqlite::Connection,
+    conn: &crate::db::Connection,
     list: &List,
     parent_id: Option<&str>,
 ) -> Result<(), TaskError> {
@@ -481,7 +489,7 @@ fn require_list_destination(
 }
 
 /// Bumps the List's revision after a write to it, and reads it back.
-fn bump_list(conn: &rusqlite::Connection, old: &List) -> Result<List, TaskError> {
+fn bump_list(conn: &crate::db::Connection, old: &List) -> Result<List, TaskError> {
     let now = current_millis()?;
     conn.execute(
         "UPDATE lists SET revision=revision+1,updated_at=max(updated_at+1,?1)
@@ -504,7 +512,7 @@ const LIST_COLUMNS: &str = "l.id,l.name,l.revision,l.created_at,l.updated_at,l.r
     l.icon,l.color,l.parent_id,
     EXISTS(SELECT 1 FROM lists c WHERE c.parent_id = l.id AND c.removed_at IS NULL)";
 
-fn read_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
+fn read_list(row: &crate::db::Row<'_>) -> crate::db::Result<List> {
     Ok(List {
         id: row.get(0)?,
         parent_id: row.get(8)?,
@@ -548,88 +556,87 @@ impl TaskStore {
     fn update_task_details_inner(&self, input: UpdateTaskDetails) -> Result<Task, TaskError> {
         let tags = clean_tags(&input.tags)?;
         let due_date = calendar_date(input.due_date.as_deref())?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let mut before = tx
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM tasks WHERE id=?1"),
-                params![input.id],
-                read_task,
-            )
-            .optional()?
-            .ok_or(TaskError::NotFound)?;
-        crate::removed::require_writable_task(&tx, &before.id)?;
-        crate::tasks::hydrate(&tx, std::slice::from_mut(&mut before))?;
-        if before.revision != input.expected_revision {
-            return Err(TaskError::RevisionConflict);
-        }
-        // Spelling counts: "Admin TWin" saved as "Admin Twin" is a change
-        // (owner, batch 5, 2026-12-09).
-        if before.due_date == due_date && before.tags == tags {
-            return Err(TaskError::TaskUnchanged);
-        }
-        let now = current_millis()?;
-        let mut updated = tx.query_row(
-            &format!(
-                "UPDATE tasks SET due_date=?1,revision=revision+1,
+        self.write(|tx| {
+            let mut before = tx
+                .query_row(
+                    &format!("SELECT {COLUMNS} FROM tasks WHERE id=?1"),
+                    params![input.id],
+                    read_task,
+                )
+                .optional()?
+                .ok_or(TaskError::NotFound)?;
+            crate::removed::require_writable_task(tx, &before.id)?;
+            crate::tasks::hydrate(tx, std::slice::from_mut(&mut before))?;
+            if before.revision != input.expected_revision {
+                return Err(TaskError::RevisionConflict);
+            }
+            // Spelling counts: "Admin TWin" saved as "Admin Twin" is a change
+            // (owner, batch 5, 2026-12-09).
+            if before.due_date == due_date && before.tags == tags {
+                return Err(TaskError::TaskUnchanged);
+            }
+            let now = current_millis()?;
+            let mut updated = tx.query_row(
+                &format!(
+                    "UPDATE tasks SET due_date=?1,revision=revision+1,
                 updated_at=max(updated_at+1,?2) WHERE id=?3 AND revision=?4
                 RETURNING {COLUMNS}"
-            ),
-            params![due_date, now, input.id, input.expected_revision],
-            read_task,
-        )?;
-        tx.execute("DELETE FROM task_tags WHERE task_id=?1", params![input.id])?;
-        let mut canonical = Vec::with_capacity(tags.len());
-        // Other Tasks whose shown Tag a correction changed: each moves on once.
-        let mut moved_on = std::collections::BTreeSet::new();
-        for tag in &tags {
-            let fold = tag_fold(tag);
-            let stored: Option<String> = tx
-                .query_row(
+                ),
+                params![due_date, now, input.id, input.expected_revision],
+                read_task,
+            )?;
+            tx.execute("DELETE FROM task_tags WHERE task_id=?1", params![input.id])?;
+            let mut canonical = Vec::with_capacity(tags.len());
+            // Other Tasks whose shown Tag a correction changed: each moves on once.
+            let mut moved_on = std::collections::BTreeSet::new();
+            for tag in &tags {
+                let fold = tag_fold(tag);
+                let stored: Option<String> = tx
+                    .query_row(
+                        "SELECT name FROM tags WHERE fold=?1",
+                        params![fold],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                match stored {
+                    None => {
+                        tx.execute(
+                            "INSERT INTO tags(name,fold) VALUES (?1,?2)",
+                            params![tag, fold],
+                        )?;
+                    }
+                    Some(stored) if stored != *tag => {
+                        let held_here = before.tags.iter().any(|held| tag_fold(held) == fold);
+                        moved_on.extend(respell_tag(tx, &fold, tag, held_here)?);
+                    }
+                    Some(_) => {}
+                }
+                // One spelling of a Tag is shown on every Task.
+                let name: String = tx.query_row(
                     "SELECT name FROM tags WHERE fold=?1",
                     params![fold],
                     |row| row.get(0),
-                )
-                .optional()?;
-            match stored {
-                None => {
-                    tx.execute(
-                        "INSERT INTO tags(name,fold) VALUES (?1,?2)",
-                        params![tag, fold],
-                    )?;
-                }
-                Some(stored) if stored != *tag => {
-                    let held_here = before.tags.iter().any(|held| tag_fold(held) == fold);
-                    moved_on.extend(respell_tag(&tx, &fold, tag, held_here)?);
-                }
-                Some(_) => {}
+                )?;
+                tx.execute(
+                    "INSERT INTO task_tags(task_id,tag_name) VALUES (?1,?2)",
+                    params![input.id, name],
+                )?;
+                canonical.push(name);
             }
-            // One spelling of a Tag is shown on every Task.
-            let name: String = tx.query_row(
-                "SELECT name FROM tags WHERE fold=?1",
-                params![fold],
-                |row| row.get(0),
-            )?;
-            tx.execute(
-                "INSERT INTO task_tags(task_id,tag_name) VALUES (?1,?2)",
-                params![input.id, name],
-            )?;
-            canonical.push(name);
-        }
-        moved_on.remove(&updated.id);
-        for task_id in moved_on {
-            let revision: i64 = tx.query_row(
-                "UPDATE tasks SET revision=revision+1, updated_at=max(updated_at+1,?2)
+            moved_on.remove(&updated.id);
+            for task_id in moved_on {
+                let revision: i64 = tx.query_row(
+                    "UPDATE tasks SET revision=revision+1, updated_at=max(updated_at+1,?2)
                  WHERE id=?1 RETURNING revision",
-                params![task_id, now],
-                |row| row.get(0),
-            )?;
-            self.audit_applied(&tx, AuditAction::TaskDetails, &task_id, revision)?;
-        }
-        self.audit_applied(&tx, AuditAction::TaskDetails, &updated.id, updated.revision)?;
-        tx.commit()?;
-        updated.tags = canonical;
-        Ok(updated)
+                    params![task_id, now],
+                    |row| row.get(0),
+                )?;
+                self.audit_applied(tx, AuditAction::TaskDetails, &task_id, revision)?;
+            }
+            self.audit_applied(tx, AuditAction::TaskDetails, &updated.id, updated.revision)?;
+            updated.tags = canonical;
+            Ok(updated)
+        })
     }
 
     pub fn move_task(&self, input: MoveTask) -> Result<Task, TaskError> {
@@ -639,18 +646,17 @@ impl TaskStore {
     }
 
     fn move_task_inner(&self, input: MoveTask) -> Result<Task, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let updated = self.move_task_in(&tx, input)?;
-        tx.commit()?;
-        Ok(updated)
+        self.write(|tx| {
+            let updated = self.move_task_in(tx, input)?;
+            Ok(updated)
+        })
     }
 
     /// The move inside the caller's write transaction (also used by bulk
     /// changes); the caller commits.
     pub(crate) fn move_task_in(
         &self,
-        tx: &rusqlite::Transaction,
+        tx: &crate::db::Transaction,
         input: MoveTask,
     ) -> Result<Task, TaskError> {
         let old = tx
@@ -726,25 +732,24 @@ impl TaskStore {
 
     fn create_list_under(&self, name: &str, parent_id: Option<&str>) -> Result<List, TaskError> {
         let name = list_name(name)?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        if let Some(parent) = parent_id {
-            require_active_list(&tx, parent)?;
-            Tree::Lists.require_room_under(&tx, parent)?;
-        }
-        require_unique_list_name(&tx, parent_id, name, None)?;
-        let now = current_millis()?;
-        let position = manual_order::bottom(&tx, Siblings::lists(parent_id))?;
-        let id = Uuid::new_v4().to_string();
-        tx.execute(
-            "INSERT INTO lists(id, parent_id, name, revision, created_at, updated_at, removed_at, position)
-             VALUES (?1, ?2, ?3, 1, ?4, ?4, NULL, ?5)",
-            params![id, parent_id, name, now, position],
-        )?;
-        let list = get_list(&tx, &id)?;
-        self.audit_applied(&tx, AuditAction::ListCreate, &list.id, list.revision)?;
-        tx.commit()?;
-        Ok(list)
+        self.write(|tx| {
+            if let Some(parent) = parent_id {
+                require_active_list(tx, parent)?;
+                Tree::Lists.require_room_under(tx, parent)?;
+            }
+            require_unique_list_name(tx, parent_id, name, None)?;
+            let now = current_millis()?;
+            let position = manual_order::bottom(tx, Siblings::lists(parent_id))?;
+            let id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO lists(id, parent_id, name, revision, created_at, updated_at, removed_at, position)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?4, NULL, ?5)",
+                params![id, parent_id, name, now, position],
+            )?;
+            let list = get_list(tx, &id)?;
+            self.audit_applied(tx, AuditAction::ListCreate, &list.id, list.revision)?;
+            Ok(list)
+        })
     }
 
     pub fn rename_list(&self, input: RenameList) -> Result<List, TaskError> {
@@ -755,21 +760,20 @@ impl TaskStore {
 
     fn rename_list_inner(&self, input: RenameList) -> Result<List, TaskError> {
         let name = list_name(&input.name)?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let old = current_list(&tx, &input.id, input.expected_revision)?;
-        if old.name == name {
-            return Err(TaskError::ListUnchanged);
-        }
-        require_unique_list_name(&tx, old.parent_id.as_deref(), name, Some(&old.id))?;
-        tx.execute(
-            "UPDATE lists SET name=?1 WHERE id=?2",
-            params![name, old.id],
-        )?;
-        let updated = bump_list(&tx, &old)?;
-        self.audit_applied(&tx, AuditAction::ListRename, &updated.id, updated.revision)?;
-        tx.commit()?;
-        Ok(updated)
+        self.write(|tx| {
+            let old = current_list(tx, &input.id, input.expected_revision)?;
+            if old.name == name {
+                return Err(TaskError::ListUnchanged);
+            }
+            require_unique_list_name(tx, old.parent_id.as_deref(), name, Some(&old.id))?;
+            tx.execute(
+                "UPDATE lists SET name=?1 WHERE id=?2",
+                params![name, old.id],
+            )?;
+            let updated = bump_list(tx, &old)?;
+            self.audit_applied(tx, AuditAction::ListRename, &updated.id, updated.revision)?;
+            Ok(updated)
+        })
     }
 
     /// Puts a List after a sibling, or first, under the parent `input` names
@@ -797,23 +801,22 @@ impl TaskStore {
     /// Reads the List once inside the write and decides from it, before any
     /// check can refuse the change, whether it is a move or a reorder.
     fn place_list_inner(&self, input: &ReorderList) -> Result<List, (AuditAction, TaskError)> {
-        let unread = |error| (AuditAction::ListReorder, error);
-        let mut conn = self.connect().map_err(unread)?;
-        let tx = self.begin_write(&mut conn).map_err(unread)?;
-        let old = get_list(&tx, &input.id).map_err(unread)?;
-        let parent_id = input.parent.resolve(old.parent_id.as_deref());
-        let action = if parent_id == old.parent_id.as_deref() {
-            AuditAction::ListReorder
-        } else {
-            AuditAction::ListMove
-        };
-        self.write_list_placement(tx, &old, parent_id, input, action)
-            .map_err(|error| (action, error))
+        // Anything refused before the List is read is refused as a reorder.
+        let mut action = AuditAction::ListReorder;
+        self.write(|tx| {
+            let old = get_list(tx, &input.id)?;
+            let parent_id = input.parent.resolve(old.parent_id.as_deref());
+            if parent_id != old.parent_id.as_deref() {
+                action = AuditAction::ListMove;
+            }
+            self.write_list_placement(tx, &old, parent_id, input, action)
+        })
+        .map_err(|error| (action, error))
     }
 
     fn write_list_placement(
         &self,
-        tx: Transaction,
+        tx: &Transaction,
         old: &List,
         parent_id: Option<&str>,
         input: &ReorderList,
@@ -831,9 +834,8 @@ impl TaskStore {
             "UPDATE lists SET parent_id=?1 WHERE id=?2",
             params![parent_id, old.id],
         )?;
-        let placed = bump_list(&tx, old)?;
-        self.audit_applied(&tx, action, &placed.id, placed.revision)?;
-        tx.commit()?;
+        let placed = bump_list(tx, old)?;
+        self.audit_applied(tx, action, &placed.id, placed.revision)?;
         Ok(placed)
     }
 
@@ -847,23 +849,22 @@ impl TaskStore {
     }
 
     fn move_list_inner(&self, input: MoveList) -> Result<List, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let old = current_list(&tx, &input.id, input.expected_revision)?;
-        let parent_id = input.parent_id.as_deref();
-        if old.parent_id.as_deref() == parent_id {
-            return Err(TaskError::ListUnchanged);
-        }
-        require_list_destination(&tx, &old, parent_id)?;
-        let position = manual_order::bottom(&tx, Siblings::lists(parent_id))?;
-        tx.execute(
-            "UPDATE lists SET parent_id=?1, position=?2 WHERE id=?3",
-            params![parent_id, position, old.id],
-        )?;
-        let moved = bump_list(&tx, &old)?;
-        self.audit_applied(&tx, AuditAction::ListMove, &moved.id, moved.revision)?;
-        tx.commit()?;
-        Ok(moved)
+        self.write(|tx| {
+            let old = current_list(tx, &input.id, input.expected_revision)?;
+            let parent_id = input.parent_id.as_deref();
+            if old.parent_id.as_deref() == parent_id {
+                return Err(TaskError::ListUnchanged);
+            }
+            require_list_destination(tx, &old, parent_id)?;
+            let position = manual_order::bottom(tx, Siblings::lists(parent_id))?;
+            tx.execute(
+                "UPDATE lists SET parent_id=?1, position=?2 WHERE id=?3",
+                params![parent_id, position, old.id],
+            )?;
+            let moved = bump_list(tx, &old)?;
+            self.audit_applied(tx, AuditAction::ListMove, &moved.id, moved.revision)?;
+            Ok(moved)
+        })
     }
 
     /// Removes or restores a List. The Lists and Tasks inside it are hidden
@@ -886,25 +887,24 @@ impl TaskStore {
         input: SetListRemoved,
         action: AuditAction,
     ) -> Result<List, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let removing = input.removed;
-        let changed = self.set_list_removed_in(&tx, input, action)?;
-        // Owner decision B: through an AI interface, a List that holds any
-        // Task or List waits for the person's approval (`bulk`). Checked
-        // after the ordinary refusals; dropping `tx` rolls the change back.
-        if removing && self.needs_approval_to_empty() && list_holds_anything(&tx, &changed.id)? {
-            return Err(TaskError::NeedsApproval);
-        }
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let removing = input.removed;
+            let changed = self.set_list_removed_in(tx, input, action)?;
+            // Owner decision B: through an AI interface, a List that holds any
+            // Task or List waits for the person's approval (`bulk`). Checked
+            // after the ordinary refusals; dropping `tx` rolls the change back.
+            if removing && self.needs_approval_to_empty() && list_holds_anything(tx, &changed.id)? {
+                return Err(TaskError::NeedsApproval);
+            }
+            Ok(changed)
+        })
     }
 
     /// The change inside the caller's write transaction (also used by an
     /// approved Bulk Change); the caller commits.
     pub(crate) fn set_list_removed_in(
         &self,
-        tx: &rusqlite::Transaction,
+        tx: &crate::db::Transaction,
         input: SetListRemoved,
         action: AuditAction,
     ) -> Result<List, TaskError> {
@@ -1012,7 +1012,7 @@ impl TaskStore {
 /// top-level Lists are siblings of each other, and "Work › Reports" and
 /// "Home › Reports" may both exist. The same rule for every interface.
 fn require_unique_list_name(
-    conn: &rusqlite::Connection,
+    conn: &crate::db::Connection,
     parent_id: Option<&str>,
     name: &str,
     except: Option<&str>,

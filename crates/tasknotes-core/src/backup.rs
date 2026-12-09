@@ -47,7 +47,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use crate::db::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -351,31 +351,29 @@ impl TaskStore {
     /// Step 1 of a restore: from this commit on, every store's write
     /// transaction is refused, because none holds the fence token.
     fn fence_writers(&self, fence: &str) -> Result<(), TaskError> {
-        let mut conn = self.connect()?;
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE database_epoch SET epoch = ?1 WHERE id = 1",
+                params![fence],
+            )?;
+            Ok(())
+        })
         // A writer that keeps the lock past the busy timeout: say so plainly.
-        let tx = self.begin_write(&mut conn).map_err(|error| match error {
-            TaskError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                if failure.code == rusqlite::ErrorCode::DatabaseBusy =>
-            {
+        .map_err(|error| match error {
+            TaskError::Sqlite(failure) if failure.code() == Some(ErrorCode::Busy) => {
                 TaskError::RestoreBusy
             }
             error => error,
-        })?;
-        tx.execute(
-            "UPDATE database_epoch SET epoch = ?1 WHERE id = 1",
-            params![fence],
-        )?;
-        tx.commit()?;
-        Ok(())
+        })
     }
 
     /// Copy the staging file over the live database in one backup step,
     /// which holds SQLite's write lock on the live file for the whole copy;
     /// other connections see the old data or the new, never a mix.
     fn replace_live_with(&self, staging: &Path) -> Result<(), TaskError> {
-        let source = Connection::open_with_flags(staging, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let source = Connection::open_read_only(staging)?;
         let mut live = open_connection(self.path())?;
-        let copy = rusqlite::backup::Backup::new(&source, &mut live)?;
+        let copy = rusqlite::backup::Backup::new(source.raw(), live.raw_mut())?;
         let started = Instant::now();
         loop {
             match copy.step(-1)? {
@@ -409,15 +407,14 @@ impl TaskStore {
         let result = (|| {
             // VACUUM INTO only reads this database, but SQLite counts it as
             // a write, which a store's read-only connection refuses.
-            let read_only: bool = conn.pragma_query_value(None, "query_only", |r| r.get(0))?;
-            conn.pragma_update(None, "query_only", false)?;
+            let read_only = conn.query_only()?;
+            conn.set_query_only(false)?;
             let vacuumed = conn.execute("VACUUM INTO ?1", params![partial.to_string_lossy()]);
-            conn.pragma_update(None, "query_only", read_only)?;
+            conn.set_query_only(read_only)?;
             vacuumed?;
             File::open(&partial)?.sync_all()?;
             let (size_bytes, sha256) = digest(&partial)?;
-            let schema_version: i64 =
-                conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let schema_version = crate::db::schema_version(conn)?;
             let backup = Backup {
                 id: id.clone(),
                 kind,
@@ -543,11 +540,8 @@ impl Staging {
     fn validate(&self) -> Result<(), TaskError> {
         let foreign = || TaskError::InvalidBackup("it is not a Tasknotes database");
         {
-            let conn = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-                .map_err(|_| foreign())?;
-            let version: i64 = conn
-                .pragma_query_value(None, "user_version", |r| r.get(0))
-                .map_err(|_| foreign())?;
+            let conn = Connection::open_read_write(&self.path).map_err(|_| foreign())?;
+            let version = crate::db::schema_version(&conn).map_err(|_| foreign())?;
             if version > SCHEMA_VERSION {
                 return Err(TaskError::UnsupportedSchema(version));
             }
@@ -722,7 +716,7 @@ impl Staging {
         tx.commit()?;
         conn.execute_batch("DETACH DATABASE live;")?;
         // Fold the write-ahead log into the file before it is copied.
-        conn.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
+        conn.use_rollback_journal()?;
         Ok(epoch)
     }
 }
@@ -747,7 +741,7 @@ fn schema_of(conn: &Connection) -> Result<Vec<(String, String, String)>, TaskErr
          ORDER BY m.type, m.name",
     )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(rows.collect::<crate::db::Result<_>>()?)
 }
 
 /// Maps a day (counted from 1970-01-01) to the period it belongs to.

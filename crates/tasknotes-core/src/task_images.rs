@@ -6,7 +6,7 @@
 //! An image is never deleted: removing its reference from the notes leaves
 //! it in the file, as Removed leaves everything (ADR 0002).
 
-use rusqlite::{OptionalExtension, Row, Transaction, params};
+use crate::db::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -105,7 +105,7 @@ pub(crate) fn migrate_v26(migration: &Transaction) -> Result<(), TaskError> {
 
 const COLUMNS: &str = "id, task_id, media_type, length(bytes), created_at";
 
-fn read_image(row: &Row<'_>) -> rusqlite::Result<TaskImage> {
+fn read_image(row: &Row<'_>) -> crate::db::Result<TaskImage> {
     Ok(TaskImage {
         id: row.get(0)?,
         task_id: row.get(1)?,
@@ -121,26 +121,25 @@ impl TaskStore {
     pub fn add_task_image(&self, input: AddTaskImage) -> Result<TaskImage, TaskError> {
         check_image(&input.media_type, &input.bytes)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        crate::removed::require_writable_task(&tx, &input.task_id)?;
-        let image = tx.query_row(
-            &format!(
-                "INSERT INTO task_images (id, task_id, media_type, bytes, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5) RETURNING {COLUMNS}"
-            ),
-            params![
-                Uuid::new_v4().to_string(),
-                input.task_id,
-                input.media_type,
-                input.bytes,
-                now
-            ],
-            read_image,
-        )?;
-        self.audit_applied(&tx, AuditAction::TaskImageAdd, &image.id, None)?;
-        tx.commit()?;
-        Ok(image)
+        self.write(|tx| {
+            crate::removed::require_writable_task(tx, &input.task_id)?;
+            let image = tx.query_row(
+                &format!(
+                    "INSERT INTO task_images (id, task_id, media_type, bytes, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING {COLUMNS}"
+                ),
+                params![
+                    Uuid::new_v4().to_string(),
+                    input.task_id,
+                    input.media_type,
+                    input.bytes,
+                    now
+                ],
+                read_image,
+            )?;
+            self.audit_applied(tx, AuditAction::TaskImageAdd, &image.id, None)?;
+            Ok(image)
+        })
     }
 
     /// Adds a Task whose notes show images pasted before it existed, all in
@@ -168,19 +167,18 @@ impl TaskStore {
             }
         }
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let task = self.insert_new_task(&tx, title, description, list_id, now)?;
-        for image in kept {
-            tx.execute(
-                "INSERT INTO task_images (id, task_id, media_type, bytes, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![image.key, task.id, image.media_type, image.bytes, now],
-            )?;
-            self.audit_applied(&tx, AuditAction::TaskImageAdd, &image.key, None)?;
-        }
-        tx.commit()?;
-        Ok(task)
+        self.write(|tx| {
+            let task = self.insert_new_task(tx, title, description, list_id, now)?;
+            for image in kept {
+                tx.execute(
+                    "INSERT INTO task_images (id, task_id, media_type, bytes, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![image.key, task.id, image.media_type, image.bytes, now],
+                )?;
+                self.audit_applied(tx, AuditAction::TaskImageAdd, &image.key, None)?;
+            }
+            Ok(task)
+        })
     }
 
     /// An image and its bytes, whatever its Task's disposition: a Removed

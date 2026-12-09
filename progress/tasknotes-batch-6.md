@@ -21,7 +21,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - [ ] Implementasi per tiket
   - [ ] Tiket 01: core di Cloudflare
     - [x] Step 0 go/no-go: **GO** (2026-12-09). `transactionSync` dari Rust, FTS5 aksen, dan semua query core lolos di Durable Object sungguhan (lokal dan akun Cloudflare Han, Worker uji sudah dihapus). Ada 5 aturan desain untuk step 1, bukti di Comments tiket 01 dan `spike-01-go-no-go/evidence/`
-    - [ ] Han menyetujui vonis GO dan 5 aturannya
+    - [x] Han menyetujui vonis GO dan 5 aturannya ("Yes, go on to step 1", 2026-12-09)
     - [ ] Step 1: seam `Db` (rusqlite + Durable Object), `schema_meta`, migrasi
     - [ ] Command envelope dan change feed (WebSocket)
     - [ ] Gambar ke R2 dan Snapshot
@@ -31,7 +31,6 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 
 ## Perlu Han lakukan
 
-- Setujui vonis GO Tiket 01 step 0 dan 5 aturan desainnya (Draft PR step 0). Selama belum, step 1 belum dimulai.
 
 ## Riwayat sesi
 

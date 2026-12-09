@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter, types::Value};
+use crate::db::{OptionalExtension, Row, Transaction, Value, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -341,7 +341,7 @@ fn parse_cursor(value: &str, key: &str) -> Result<After, TaskError> {
     })
 }
 
-pub(crate) fn read_note(row: &Row<'_>) -> rusqlite::Result<Note> {
+pub(crate) fn read_note(row: &Row<'_>) -> crate::db::Result<Note> {
     Ok(Note {
         id: row.get(0)?,
         markdown: row.get(1)?,
@@ -375,29 +375,28 @@ impl TaskStore {
         check_length(&input.markdown)?;
         let folder_id = input.folder_id.as_deref();
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        if let Some(folder) = folder_id {
-            crate::note_folders::require_folder(&tx, folder)?;
-        }
-        let note = tx.query_row(
-            &format!(
-                "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at, folder_id)
-                 SELECT ?1, ?2, ?3, 1, stamp, stamp, ?5 FROM ({}) RETURNING {COLUMNS}",
-                self.next_stamp_sql()
-            ),
-            params![
-                Uuid::new_v4().to_string(),
-                input.markdown,
-                title_of(&input.markdown),
-                now,
-                folder_id
-            ],
-            read_note,
-        )?;
-        self.audit_applied(&tx, AuditAction::NoteCreate, &note.id, note.revision)?;
-        tx.commit()?;
-        Ok(note)
+        self.write(|tx| {
+            if let Some(folder) = folder_id {
+                crate::note_folders::require_folder(tx, folder)?;
+            }
+            let note = tx.query_row(
+                &format!(
+                    "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at, folder_id)
+                     SELECT ?1, ?2, ?3, 1, stamp, stamp, ?5 FROM ({}) RETURNING {COLUMNS}",
+                    self.next_stamp_sql()
+                ),
+                params![
+                    Uuid::new_v4().to_string(),
+                    input.markdown,
+                    title_of(&input.markdown),
+                    now,
+                    folder_id
+                ],
+                read_note,
+            )?;
+            self.audit_applied(tx, AuditAction::NoteCreate, &note.id, note.revision)?;
+            Ok(note)
+        })
     }
 
     /// Placement only: the Markdown, its revision and the edit time stay, so
@@ -409,44 +408,42 @@ impl TaskStore {
     }
 
     fn move_note_inner(&self, input: MoveNote) -> Result<Note, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        self.require_note_shown(&tx, &input.id)?;
-        crate::removed::require_writable_note(&tx, &input.id)?;
-        if let Some(folder) = input.folder_id.as_deref() {
-            crate::note_folders::require_folder(&tx, folder)?;
-        }
-        let note = tx
-            .query_row(
-                &format!(
-                    "UPDATE notes SET folder_id = ?1 WHERE id = ?2
-                       AND (?3 IS NULL OR revision = ?3) RETURNING {COLUMNS}"
-                ),
-                params![input.folder_id, input.id, input.expected_revision],
-                read_note,
-            )
-            .optional()?
-            // The Note exists (checked above), so only the revision missed.
-            .ok_or(TaskError::NoteRevisionConflict)?;
-        self.audit_applied(&tx, AuditAction::NoteMove, &note.id, note.revision)?;
-        tx.commit()?;
-        Ok(note)
+        self.write(|tx| {
+            self.require_note_shown(tx, &input.id)?;
+            crate::removed::require_writable_note(tx, &input.id)?;
+            if let Some(folder) = input.folder_id.as_deref() {
+                crate::note_folders::require_folder(tx, folder)?;
+            }
+            let note = tx
+                .query_row(
+                    &format!(
+                        "UPDATE notes SET folder_id = ?1 WHERE id = ?2
+                           AND (?3 IS NULL OR revision = ?3) RETURNING {COLUMNS}"
+                    ),
+                    params![input.folder_id, input.id, input.expected_revision],
+                    read_note,
+                )
+                .optional()?
+                // The Note exists (checked above), so only the revision missed.
+                .ok_or(TaskError::NoteRevisionConflict)?;
+            self.audit_applied(tx, AuditAction::NoteMove, &note.id, note.revision)?;
+            Ok(note)
+        })
     }
 
     /// Placement only, like a move; pinning twice is harmless.
     pub fn set_note_pinned(&self, input: SetNotePinned) -> Result<Note, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        self.require_note_shown(&tx, &input.id)?;
-        crate::removed::require_writable_note(&tx, &input.id)?;
-        let note = tx.query_row(
-            &format!("UPDATE notes SET pinned = ?1 WHERE id = ?2 RETURNING {COLUMNS}"),
-            params![input.pinned, input.id],
-            read_note,
-        )?;
-        self.audit_applied(&tx, AuditAction::NotePin, &note.id, note.revision)?;
-        tx.commit()?;
-        Ok(note)
+        self.write(|tx| {
+            self.require_note_shown(tx, &input.id)?;
+            crate::removed::require_writable_note(tx, &input.id)?;
+            let note = tx.query_row(
+                &format!("UPDATE notes SET pinned = ?1 WHERE id = ?2 RETURNING {COLUMNS}"),
+                params![input.pinned, input.id],
+                read_note,
+            )?;
+            self.audit_applied(tx, AuditAction::NotePin, &note.id, note.revision)?;
+            Ok(note)
+        })
     }
 
     /// Saves only over the revision the editor started from; a newer edit wins
@@ -460,32 +457,31 @@ impl TaskStore {
     fn update_note_inner(&self, input: UpdateNote) -> Result<Note, TaskError> {
         check_length(&input.markdown)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        self.require_note_shown(&tx, &input.id)?;
-        crate::removed::require_writable_note(&tx, &input.id)?;
-        let updated = tx
-            .query_row(
-                &format!(
-                    "UPDATE notes SET markdown = ?1, title = ?2, revision = revision + 1,
-                       updated_at = ({})
-                     WHERE id = ?3 AND revision = ?5 RETURNING {COLUMNS}",
-                    self.next_stamp_sql()
-                ),
-                params![
-                    input.markdown,
-                    title_of(&input.markdown),
-                    input.id,
-                    now,
-                    input.expected_revision
-                ],
-                read_note,
-            )
-            .optional()?
-            .ok_or(TaskError::NoteRevisionConflict)?;
-        self.audit_applied(&tx, AuditAction::NoteUpdate, &updated.id, updated.revision)?;
-        tx.commit()?;
-        Ok(updated)
+        self.write(|tx| {
+            self.require_note_shown(tx, &input.id)?;
+            crate::removed::require_writable_note(tx, &input.id)?;
+            let updated = tx
+                .query_row(
+                    &format!(
+                        "UPDATE notes SET markdown = ?1, title = ?2, revision = revision + 1,
+                           updated_at = ({})
+                         WHERE id = ?3 AND revision = ?5 RETURNING {COLUMNS}",
+                        self.next_stamp_sql()
+                    ),
+                    params![
+                        input.markdown,
+                        title_of(&input.markdown),
+                        input.id,
+                        now,
+                        input.expected_revision
+                    ],
+                    read_note,
+                )
+                .optional()?
+                .ok_or(TaskError::NoteRevisionConflict)?;
+            self.audit_applied(tx, AuditAction::NoteUpdate, &updated.id, updated.revision)?;
+            Ok(updated)
+        })
     }
 
     /// Every Note, pinned first, then most recently edited, as a bounded keyset page.
@@ -581,7 +577,7 @@ impl TaskStore {
                 };
                 Ok((summary, row.get::<_, i64>(6)?))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         let more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         #[cfg(test)]
@@ -592,18 +588,24 @@ impl TaskStore {
         // looking each rowid up through the index, which repeats the whole
         // search per Note and cost seconds on a one-letter prefix.
         if !terms.is_empty() && !rows.is_empty() {
-            let marks = vec!["?"; rows.len()].join(", ");
-            let mut cut = tx.prepare(&format!(
-                "SELECT rowid, snippet(notes_fts, 0, char(2), char(3), '…', 12)
-                 FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN ({marks})"
-            ))?;
-            let bound = std::iter::once(Value::Text(match_terms))
-                .chain(rows.iter().map(|(_, rowid)| Value::Integer(*rowid)));
-            let cuts = cut
-                .query_map(params_from_iter(bound), |row| {
+            // The MATCH term takes one of the statement's parameters.
+            let rowids: Vec<i64> = rows.iter().map(|(_, rowid)| *rowid).collect();
+            let mut cuts = HashMap::new();
+            for chunk in rowids.chunks(crate::db::MAX_PARAMETERS - 1) {
+                let marks = vec!["?"; chunk.len()].join(", ");
+                let mut cut = tx.prepare(&format!(
+                    "SELECT rowid, snippet(notes_fts, 0, char(2), char(3), '…', 12)
+                     FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN ({marks})"
+                ))?;
+                let bound = std::iter::once(Value::Text(match_terms.clone()))
+                    .chain(chunk.iter().map(|rowid| Value::Integer(*rowid)));
+                for cut in cut.query_map(params_from_iter(bound), |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+                })? {
+                    let (rowid, snippet) = cut?;
+                    cuts.insert(rowid, snippet);
+                }
+            }
             for (summary, rowid) in &mut rows {
                 summary.snippet = cuts.get(rowid).map(|raw| plain_snippet(raw));
             }

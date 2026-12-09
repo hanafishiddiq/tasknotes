@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, params_from_iter};
+use crate::db::{Connection, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -327,7 +327,7 @@ impl TaskStore {
         .into_iter()
         .unzip();
         // Bounded statements, well below SQLite's variable limit.
-        for chunk in tasks.chunks_mut(500) {
+        for chunk in tasks.chunks_mut(crate::db::MAX_PARAMETERS) {
             crate::organization::hydrate_tags(conn, chunk)?;
             crate::also_in::hydrate_also_in(conn, chunk)?;
         }
@@ -481,7 +481,7 @@ impl TaskStore {
         Ok(Document {
             format: "tasknotes-export",
             format_version: EXPORT_FORMAT_VERSION,
-            schema_version: conn.pragma_query_value(None, "user_version", |r| r.get(0))?,
+            schema_version: crate::db::schema_version(conn)?,
             exported_at: current_millis()?,
             includes_private_notes: include_private,
             lists,
@@ -497,11 +497,11 @@ impl TaskStore {
 fn collect<T>(
     conn: &Connection,
     sql: &str,
-    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    read: impl FnMut(&crate::db::Row<'_>) -> crate::db::Result<T>,
 ) -> Result<Vec<T>, TaskError> {
     let mut statement = conn.prepare(sql)?;
     let rows = statement.query_map(params_from_iter(std::iter::empty::<i64>()), read)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(rows.collect::<crate::db::Result<_>>()?)
 }
 
 /// `Tasks/<List>.md` (Inbox for Tasks in no List), `Notes/<folder tree>/

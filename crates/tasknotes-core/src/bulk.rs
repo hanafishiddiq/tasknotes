@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -316,16 +316,14 @@ impl TaskStore {
             return Err(TaskError::InvalidBulkSelection);
         }
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let (plan, items) = {
-            let tx = self.begin_write(&mut conn)?;
-            let plan = self.plan_in(&tx, action, ids)?;
+        // Rolled back whatever happens: every change and Audit Entry with it.
+        let (plan, items) = self.rehearse(|tx| {
+            let plan = self.plan_in(tx, action, ids)?;
             let items = self
-                .run_plan(&tx, &plan)
+                .run_plan(tx, &plan)
                 .map_err(|(index, error)| refused(index, error))?;
-            // Dropping the transaction rolls every change and Audit Entry back.
-            (plan, items)
-        };
+            Ok((plan, items))
+        })?;
         let request = BulkRequest {
             id: Uuid::new_v4().to_string(),
             count: (plan.action.subject() != Subject::Container).then_some(plan.targets.len()),
@@ -340,22 +338,22 @@ impl TaskStore {
             serde_json::to_string(&plan).map_err(|e| TaskError::Io(std::io::Error::other(e)))?;
         // A change between the preview above and this insert only makes the
         // request stale: it holds the revisions the preview was made from.
-        let tx = self.begin_write(&mut conn)?;
-        tx.execute(
-            "INSERT INTO bulk_requests
-               (id, requested_by, plan, item_count, created_at, expires_at, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')",
-            params![
-                request.id,
-                request.requested_by.as_str(),
-                stored,
-                plan.targets.len() as i64,
-                request.created_at,
-                request.expires_at,
-            ],
-        )?;
-        self.audit_applied(&tx, AuditAction::BulkRequest, &request.id, None::<i64>)?;
-        tx.commit()?;
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO bulk_requests
+                   (id, requested_by, plan, item_count, created_at, expires_at, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')",
+                params![
+                    request.id,
+                    request.requested_by.as_str(),
+                    stored,
+                    plan.targets.len() as i64,
+                    request.created_at,
+                    request.expires_at,
+                ],
+            )?;
+            self.audit_applied(tx, AuditAction::BulkRequest, &request.id, None::<i64>)
+        })?;
         Ok(BulkRequested { request, items })
     }
 
@@ -396,7 +394,7 @@ impl TaskStore {
             )?;
             statement
                 .query_map(params![now, PENDING_SHOWN], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+                .collect::<crate::db::Result<_>>()?
         };
         ids.iter()
             .map(|id| {
@@ -414,61 +412,66 @@ impl TaskStore {
     /// `approve_bulk_request` at the given Unix millisecond.
     pub fn approve_bulk_request_at(&self, id: &str, now: i64) -> Result<BulkRequest, TaskError> {
         self.require_desktop()?;
-        let mut conn = self.connect()?;
-        let failure = {
-            let tx = self.begin_write(&mut conn)?;
-            let (request, plan) = read_request(&tx, id, now)?;
+        // Set when the request cannot be applied: the failed transaction
+        // rolls back every item applied so far, and the decision is
+        // recorded in one of its own.
+        let mut failure = None;
+        let applied = self.write(|tx| {
+            let (request, plan) = read_request(tx, id, now)?;
             let acting = self.acting_for(request.requested_by);
-            match request.status {
-                BulkRequestStatus::Pending => match acting.run_plan(&tx, &plan) {
+            let (status, error) = match request.status {
+                BulkRequestStatus::Pending => match acting.run_plan(tx, &plan) {
                     Ok(_) => {
-                        let applied = decide(&tx, request, BulkRequestStatus::Applied, now)?;
-                        acting.audit_applied(&tx, AuditAction::BulkApprove, id, None::<i64>)?;
-                        tx.commit()?;
+                        let applied = decide(tx, request, BulkRequestStatus::Applied, now)?;
+                        acting.audit_applied(tx, AuditAction::BulkApprove, id, None::<i64>)?;
                         return Ok(applied);
                     }
                     Err((_, error)) if error.code() == "storage_unavailable" => return Err(error),
-                    Err(_) => (BulkRequestStatus::Stale, TaskError::StalePreview, acting),
+                    Err(_) => (BulkRequestStatus::Stale, TaskError::StalePreview),
                 },
-                BulkRequestStatus::Expired => (
-                    BulkRequestStatus::Expired,
-                    TaskError::PreviewExpired,
-                    acting,
-                ),
+                BulkRequestStatus::Expired => {
+                    (BulkRequestStatus::Expired, TaskError::PreviewExpired)
+                }
                 _ => return Err(TaskError::BulkRequestDecided),
-            }
-            // Dropping the transaction rolls back every item applied so far.
+            };
+            failure = Some((status, error.code(), acting));
+            Err(error)
+        });
+        // A refusal that set `failure` is the error `applied` holds.
+        let Some((status, code, acting)) = failure else {
+            return applied;
         };
-        let (status, error, acting) = failure;
-        let tx = self.begin_write(&mut conn)?;
-        let (request, _) = read_request(&tx, id, now)?;
-        if matches!(
-            request.status,
-            BulkRequestStatus::Pending | BulkRequestStatus::Expired
-        ) {
-            decide(&tx, request, status, now)?;
-            acting.audit_rejected(&tx, AuditAction::BulkApprove, id, error.code())?;
-            tx.commit()?;
-        }
-        Err(error)
+        self.write(|tx| {
+            let (request, _) = read_request(tx, id, now)?;
+            if matches!(
+                request.status,
+                BulkRequestStatus::Pending | BulkRequestStatus::Expired
+            ) {
+                decide(tx, request, status, now)?;
+                acting.audit_rejected(tx, AuditAction::BulkApprove, id, code)?;
+            }
+            Ok(())
+        })?;
+        applied
     }
 
     /// Discard a pending request. Desktop only.
     pub fn decline_bulk_request(&self, id: &str) -> Result<BulkRequest, TaskError> {
         self.require_desktop()?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let (request, _) = read_request(&tx, id, now)?;
-        let acting = self.acting_for(request.requested_by);
-        let declined = match request.status {
-            BulkRequestStatus::Pending => decide(&tx, request, BulkRequestStatus::Declined, now)?,
-            BulkRequestStatus::Expired => return Err(TaskError::PreviewExpired),
-            _ => return Err(TaskError::BulkRequestDecided),
-        };
-        acting.audit_applied(&tx, AuditAction::BulkDecline, id, None::<i64>)?;
-        tx.commit()?;
-        Ok(declined)
+        self.write(|tx| {
+            let (request, _) = read_request(tx, id, now)?;
+            let acting = self.acting_for(request.requested_by);
+            let declined = match request.status {
+                BulkRequestStatus::Pending => {
+                    decide(tx, request, BulkRequestStatus::Declined, now)?
+                }
+                BulkRequestStatus::Expired => return Err(TaskError::PreviewExpired),
+                _ => return Err(TaskError::BulkRequestDecided),
+            };
+            acting.audit_applied(tx, AuditAction::BulkDecline, id, None::<i64>)?;
+            Ok(declined)
+        })
     }
 
     pub(crate) fn require_desktop(&self) -> Result<(), TaskError> {
@@ -664,16 +667,15 @@ impl TaskStore {
         let conn = self.connect()?;
         let (target, lines) = approval_lines(&conn, plan)?;
         let total = lines.len();
-        let stale = {
-            let mut writer = self.connect()?;
-            let tx = self.begin_write(&mut writer)?;
-            // Dropped without committing: only whether it would apply.
-            match self.acting_for(request.requested_by).run_plan(&tx, plan) {
-                Ok(_) => false,
-                Err((_, error)) if error.code() == "storage_unavailable" => return Err(error),
-                Err(_) => true,
-            }
-        };
+        // Rolled back: only whether it would apply.
+        let stale =
+            self.rehearse(
+                |tx| match self.acting_for(request.requested_by).run_plan(tx, plan) {
+                    Ok(_) => Ok(false),
+                    Err((_, error)) if error.code() == "storage_unavailable" => Err(error),
+                    Err(_) => Ok(true),
+                },
+            )?;
         Ok(PendingBulkRequest {
             request,
             stale,
@@ -752,7 +754,7 @@ fn approval_lines(
     conn: &Connection,
     plan: &Plan,
 ) -> Result<(Option<String>, Vec<ApprovalLine>), TaskError> {
-    let line = |kind, row: &rusqlite::Row<'_>| -> rusqlite::Result<ApprovalLine> {
+    let line = |kind, row: &crate::db::Row<'_>| -> crate::db::Result<ApprovalLine> {
         Ok(ApprovalLine {
             kind,
             id: row.get(0)?,
@@ -779,7 +781,7 @@ fn approval_lines(
         let mut statement = conn.prepare(sql)?;
         Ok(statement
             .query_map(params![id], |row| line(kind, row))?
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<crate::db::Result<_>>()?)
     };
     Ok(match plan.action.subject() {
         Subject::Tasks => {

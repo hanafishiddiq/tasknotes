@@ -4,9 +4,9 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-human. Step 0 is done with a **go** verdict (Comments, 2026-12-09); step 1 waits for the owner to accept the verdict and its five design rules.
+**Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0 done, step 1 not started)
+**Implementation:** in progress (Step 0 done; step 1, the storage seam, under way)
 
 ## Step 0: go/no-go (stop and report before step 1)
 

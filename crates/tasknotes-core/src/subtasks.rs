@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
+use crate::db::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -94,7 +94,7 @@ pub(crate) fn migrate_v25(migration: &Transaction) -> Result<(), TaskError> {
 
 const COLUMNS: &str = "id, task_id, text, done, removed_at, revision, created_at, updated_at";
 
-fn read_subtask(row: &Row<'_>) -> rusqlite::Result<Subtask> {
+fn read_subtask(row: &Row<'_>) -> crate::db::Result<Subtask> {
     Ok(Subtask {
         id: row.get(0)?,
         task_id: row.get(1)?,
@@ -163,7 +163,7 @@ pub(crate) fn hydrate_counts(conn: &Connection, tasks: &mut [Task]) -> Result<()
     if tasks.is_empty() {
         return Ok(());
     }
-    for chunk in tasks.chunks_mut(500) {
+    for chunk in tasks.chunks_mut(crate::db::MAX_PARAMETERS) {
         let marks = vec!["?"; chunk.len()].join(", ");
         let mut stmt = conn.prepare(&format!(
             "SELECT task_id, count(*), coalesce(sum(done), 0) FROM task_subtasks
@@ -215,23 +215,22 @@ impl TaskStore {
     pub fn add_subtask(&self, input: AddSubtask) -> Result<Subtask, TaskError> {
         let text = checked_text(&input.text)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        crate::removed::require_writable_task(&tx, &input.task_id)?;
-        require_room(&tx, &input.task_id)?;
-        let item = tx.query_row(
-            &format!(
-                "INSERT INTO task_subtasks (id, task_id, text, done, position, revision, created_at, updated_at)
-                 SELECT ?1, ?2, ?3, 0, coalesce(max(position) + 1, 0), 1, ?4, ?4
-                 FROM task_subtasks WHERE task_id = ?2
-                 RETURNING {COLUMNS}"
-            ),
-            params![Uuid::new_v4().to_string(), input.task_id, text, now],
-            read_subtask,
-        )?;
-        self.audit_applied(&tx, AuditAction::SubtaskCreate, &item.id, item.revision)?;
-        tx.commit()?;
-        Ok(item)
+        self.write(|tx| {
+            crate::removed::require_writable_task(tx, &input.task_id)?;
+            require_room(tx, &input.task_id)?;
+            let item = tx.query_row(
+                &format!(
+                    "INSERT INTO task_subtasks (id, task_id, text, done, position, revision, created_at, updated_at)
+                     SELECT ?1, ?2, ?3, 0, coalesce(max(position) + 1, 0), 1, ?4, ?4
+                     FROM task_subtasks WHERE task_id = ?2
+                     RETURNING {COLUMNS}"
+                ),
+                params![Uuid::new_v4().to_string(), input.task_id, text, now],
+                read_subtask,
+            )?;
+            self.audit_applied(tx, AuditAction::SubtaskCreate, &item.id, item.revision)?;
+            Ok(item)
+        })
     }
 
     /// Changes an item's text, whether it is done, or both.
@@ -242,30 +241,29 @@ impl TaskStore {
             }
             let text = input.text.as_deref().map(checked_text).transpose()?;
             let now = current_millis()?;
-            let mut conn = self.connect()?;
-            let tx = self.begin_write(&mut conn)?;
-            let before = item_for_write(&tx, &input.id, input.expected_revision)?;
-            // Off the checklist: nothing to change until it is restored.
-            if before.removed {
-                return Err(TaskError::SubtaskNotFound);
-            }
-            let text = text.unwrap_or_else(|| before.text.clone());
-            let done = input.done.unwrap_or(before.done);
-            if text == before.text && done == before.done {
-                return Err(TaskError::SubtaskUnchanged);
-            }
-            let item = tx.query_row(
-                &format!(
-                    "UPDATE task_subtasks SET text = ?2, done = ?3, revision = revision + 1,
-                       updated_at = max(updated_at + 1, ?4)
-                     WHERE id = ?1 RETURNING {COLUMNS}"
-                ),
-                params![input.id, text, done, now],
-                read_subtask,
-            )?;
-            self.audit_applied(&tx, AuditAction::SubtaskUpdate, &item.id, item.revision)?;
-            tx.commit()?;
-            Ok(item)
+            self.write(|tx| {
+                let before = item_for_write(tx, &input.id, input.expected_revision)?;
+                // Off the checklist: nothing to change until it is restored.
+                if before.removed {
+                    return Err(TaskError::SubtaskNotFound);
+                }
+                let text = text.unwrap_or_else(|| before.text.clone());
+                let done = input.done.unwrap_or(before.done);
+                if text == before.text && done == before.done {
+                    return Err(TaskError::SubtaskUnchanged);
+                }
+                let item = tx.query_row(
+                    &format!(
+                        "UPDATE task_subtasks SET text = ?2, done = ?3, revision = revision + 1,
+                           updated_at = max(updated_at + 1, ?4)
+                         WHERE id = ?1 RETURNING {COLUMNS}"
+                    ),
+                    params![input.id, text, done, now],
+                    read_subtask,
+                )?;
+                self.audit_applied(tx, AuditAction::SubtaskUpdate, &item.id, item.revision)?;
+                Ok(item)
+            })
         })
     }
 
@@ -273,60 +271,59 @@ impl TaskStore {
     pub fn move_subtask(&self, input: MoveSubtask) -> Result<Subtask, TaskError> {
         self.audited(AuditAction::SubtaskMove, input, |input| {
             let now = current_millis()?;
-            let mut conn = self.connect()?;
-            let tx = self.begin_write(&mut conn)?;
-            let before = item_for_write(&tx, &input.id, input.expected_revision)?;
-            if before.removed {
-                return Err(TaskError::SubtaskNotFound);
-            }
-            // Every item, Removed ones too, keeps its place relative to the
-            // others, so a restored item comes back where it was.
-            let all: Vec<(String, bool)> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id, removed_at IS NOT NULL FROM task_subtasks WHERE task_id = ?1
-                     ORDER BY position, id",
+            self.write(|tx| {
+                let before = item_for_write(tx, &input.id, input.expected_revision)?;
+                if before.removed {
+                    return Err(TaskError::SubtaskNotFound);
+                }
+                // Every item, Removed ones too, keeps its place relative to the
+                // others, so a restored item comes back where it was.
+                let all: Vec<(String, bool)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, removed_at IS NOT NULL FROM task_subtasks WHERE task_id = ?1
+                         ORDER BY position, id",
+                    )?;
+                    stmt.query_map(params![before.task_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<Result<_, _>>()?
+                };
+                let all_ids: Vec<String> = all.iter().map(|(id, _)| id.clone()).collect();
+                let mut order: Vec<(String, bool)> =
+                    all.into_iter().filter(|(id, _)| *id != before.id).collect();
+                // In front of the shown item now at `index`, or after the last shown one.
+                let shown_at: Vec<usize> = order
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, removed))| !removed)
+                    .map(|(at, _)| at)
+                    .collect();
+                let at = match shown_at.get(input.index as usize) {
+                    Some(at) => *at,
+                    None => shown_at.last().map_or(0, |last| last + 1),
+                };
+                order.insert(at, (before.id.clone(), false));
+                if order.iter().map(|(id, _)| id).eq(all_ids.iter()) {
+                    return Err(TaskError::SubtaskUnchanged);
+                }
+                for (position, (id, _)) in order.iter().enumerate() {
+                    tx.execute(
+                        "UPDATE task_subtasks SET position = ?2 WHERE id = ?1",
+                        params![id, position as i64],
+                    )?;
+                }
+                let item = tx.query_row(
+                    &format!(
+                        "UPDATE task_subtasks SET revision = revision + 1,
+                           updated_at = max(updated_at + 1, ?2)
+                         WHERE id = ?1 RETURNING {COLUMNS}"
+                    ),
+                    params![before.id, now],
+                    read_subtask,
                 )?;
-                stmt.query_map(params![before.task_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
-                .collect::<Result<_, _>>()?
-            };
-            let all_ids: Vec<String> = all.iter().map(|(id, _)| id.clone()).collect();
-            let mut order: Vec<(String, bool)> =
-                all.into_iter().filter(|(id, _)| *id != before.id).collect();
-            // In front of the shown item now at `index`, or after the last shown one.
-            let shown_at: Vec<usize> = order
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, removed))| !removed)
-                .map(|(at, _)| at)
-                .collect();
-            let at = match shown_at.get(input.index as usize) {
-                Some(at) => *at,
-                None => shown_at.last().map_or(0, |last| last + 1),
-            };
-            order.insert(at, (before.id.clone(), false));
-            if order.iter().map(|(id, _)| id).eq(all_ids.iter()) {
-                return Err(TaskError::SubtaskUnchanged);
-            }
-            for (position, (id, _)) in order.iter().enumerate() {
-                tx.execute(
-                    "UPDATE task_subtasks SET position = ?2 WHERE id = ?1",
-                    params![id, position as i64],
-                )?;
-            }
-            let item = tx.query_row(
-                &format!(
-                    "UPDATE task_subtasks SET revision = revision + 1,
-                       updated_at = max(updated_at + 1, ?2)
-                     WHERE id = ?1 RETURNING {COLUMNS}"
-                ),
-                params![before.id, now],
-                read_subtask,
-            )?;
-            self.audit_applied(&tx, AuditAction::SubtaskMove, &item.id, item.revision)?;
-            tx.commit()?;
-            Ok(item)
+                self.audit_applied(tx, AuditAction::SubtaskMove, &item.id, item.revision)?;
+                Ok(item)
+            })
         })
     }
 
@@ -338,24 +335,23 @@ impl TaskStore {
         };
         self.audited(AuditAction::SubtaskRemove, input, |input| {
             let now = current_millis()?;
-            let mut conn = self.connect()?;
-            let tx = self.begin_write(&mut conn)?;
-            let before = item_for_write(&tx, &input.id, input.expected_revision)?;
-            if before.removed {
-                return Err(TaskError::SubtaskUnchanged);
-            }
-            let item = tx.query_row(
-                &format!(
-                    "UPDATE task_subtasks SET removed_at = ?2, revision = revision + 1,
-                       updated_at = max(updated_at + 1, ?2)
-                     WHERE id = ?1 RETURNING {COLUMNS}"
-                ),
-                params![input.id, now],
-                read_subtask,
-            )?;
-            self.audit_applied(&tx, AuditAction::SubtaskRemove, &item.id, item.revision)?;
-            tx.commit()?;
-            Ok(item)
+            self.write(|tx| {
+                let before = item_for_write(tx, &input.id, input.expected_revision)?;
+                if before.removed {
+                    return Err(TaskError::SubtaskUnchanged);
+                }
+                let item = tx.query_row(
+                    &format!(
+                        "UPDATE task_subtasks SET removed_at = ?2, revision = revision + 1,
+                           updated_at = max(updated_at + 1, ?2)
+                         WHERE id = ?1 RETURNING {COLUMNS}"
+                    ),
+                    params![input.id, now],
+                    read_subtask,
+                )?;
+                self.audit_applied(tx, AuditAction::SubtaskRemove, &item.id, item.revision)?;
+                Ok(item)
+            })
         })
     }
 
@@ -369,26 +365,25 @@ impl TaskStore {
         };
         self.audited(AuditAction::SubtaskRestore, input, |input| {
             let now = current_millis()?;
-            let mut conn = self.connect()?;
-            let tx = self.begin_write(&mut conn)?;
-            let before = read(&tx, &input.id)?;
-            if !before.removed {
-                return Ok(before);
-            }
-            let before = item_for_write(&tx, &input.id, input.expected_revision)?;
-            require_room(&tx, &before.task_id)?;
-            let item = tx.query_row(
-                &format!(
-                    "UPDATE task_subtasks SET removed_at = NULL, revision = revision + 1,
+            self.write(|tx| {
+                let before = read(tx, &input.id)?;
+                if !before.removed {
+                    return Ok(before);
+                }
+                let before = item_for_write(tx, &input.id, input.expected_revision)?;
+                require_room(tx, &before.task_id)?;
+                let item = tx.query_row(
+                    &format!(
+                        "UPDATE task_subtasks SET removed_at = NULL, revision = revision + 1,
                        updated_at = max(updated_at + 1, ?2)
                      WHERE id = ?1 RETURNING {COLUMNS}"
-                ),
-                params![input.id, now],
-                read_subtask,
-            )?;
-            self.audit_applied(&tx, AuditAction::SubtaskRestore, &item.id, item.revision)?;
-            tx.commit()?;
-            Ok(item)
+                    ),
+                    params![input.id, now],
+                    read_subtask,
+                )?;
+                self.audit_applied(tx, AuditAction::SubtaskRestore, &item.id, item.revision)?;
+                Ok(item)
+            })
         })
     }
 }

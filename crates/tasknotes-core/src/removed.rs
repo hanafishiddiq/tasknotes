@@ -3,8 +3,8 @@
 //! is inside it without touching their own disposition, so restoring the
 //! container leaves anything Removed on its own in Removed.
 
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+use crate::db::Value;
+use crate::db::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditAction;
@@ -17,7 +17,7 @@ const HIDDEN_FOLDERS: &str = hidden_folders!();
 /// Schema v9: Removed for Notes and Note Folders (Tasks and Lists have had it
 /// since v5 and v4). Folder names stay unique among active siblings only, as
 /// List names are among active Lists. Partial indexes feed the Removed view.
-pub(crate) fn migrate_v9(migration: &rusqlite::Transaction) -> Result<(), TaskError> {
+pub(crate) fn migrate_v9(migration: &crate::db::Transaction) -> Result<(), TaskError> {
     migration.execute_batch(
         "ALTER TABLE notes ADD COLUMN removed_at INTEGER;
          ALTER TABLE note_folders ADD COLUMN removed_at INTEGER;
@@ -272,7 +272,7 @@ impl TaskStore {
                     in_removed_container: row.get(5)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         let next_cursor = if items.len() > limit as usize {
             items.pop();
             items
@@ -300,11 +300,10 @@ impl TaskStore {
         input: SetRemoved,
         action: AuditAction,
     ) -> Result<Task, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let changed = self.set_task_removed_in(&tx, input, action)?;
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let changed = self.set_task_removed_in(tx, input, action)?;
+            Ok(changed)
+        })
     }
 
     /// The change inside the caller's write transaction (also used by bulk
@@ -373,11 +372,10 @@ impl TaskStore {
         input: SetRemoved,
         action: AuditAction,
     ) -> Result<Note, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let changed = self.set_note_removed_in(&tx, input, action)?;
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let changed = self.set_note_removed_in(tx, input, action)?;
+            Ok(changed)
+        })
     }
 
     /// The change inside the caller's write transaction (also used by bulk
