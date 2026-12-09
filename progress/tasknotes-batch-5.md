@@ -8,7 +8,18 @@ Keputusan Han (2026-12-09): 7 item kecil dulu; Database Online per akun, versi w
 
 - [x] Cakupan dan spec batch 5 tertulis
 - [ ] Bug: ejaan tag bisa dibetulkan (berlaku di semua Task)
+  - [x] Penyebab dibuktikan: inti menolak perubahan yang hanya beda huruf besar-kecil ("Nothing to save"), dan ejaan pertama selalu menang
+  - [x] Diperbaiki dengan TDD di inti; CLI, MCP, jendela ikut (tes masing-masing); GLOSSARY entri Tag
+  - [x] Review independen; diperbaiki: Task lain naik revisi sekali per simpan dan waktu Updated ikut bergerak
+  - [x] Draft PR #65, semua tes lulus di folder build terpisah
+  - [ ] Merge ke main (menunggu "ya" Han)
 - [ ] Sort Priority/Difficulty: Very High paling atas, tanpa grup In Progress/Ready
+  - [x] Inti dengan TDD: urutan baru, paging tanpa dobel/terlewat, indeks baru skema v28 (dibuktikan lewat query plan)
+  - [x] Jendela: satu blok tanpa judul, Completed di bawah; judul khusus pembaca layar agar aksesibilitas tetap lulus
+  - [x] ADR 0014, AGENTS.md, README, PRODUCT, DESIGN, teks alat MCP
+  - [x] Review independen; diperbaiki: drop yang tidak mengubah urutan dalam statusnya tidak lagi memunculkan "Nothing to save"
+  - [x] Draft PR #66, semua tes lulus
+  - [ ] Merge ke main (menunggu "ya" Han)
 - [ ] Klik kanan Task: set Difficulty
 - [ ] Klik kanan Task: Move to List lain (termasuk sub-list)
 - [ ] Cmd+Enter di notes Task baru menyimpan
