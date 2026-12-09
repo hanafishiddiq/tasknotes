@@ -183,7 +183,43 @@ describe("a new Task's notes", () => {
   });
 });
 
+describe("the draft while images are on their way", () => {
+  it("stays open for an image still on its way, even when the title is cleared", async () => {
+    let finish!: () => void;
+    holdStage = new Promise<void>((done) => { finish = done; });
+    const user = await start("Synthetic slow");
+    const notes = notesField();
+    notes.focus();
+    paste(notes, [new File([PNG], "slow.png", { type: "image/png" })]);
+    await waitFor(() => expect(staged).toEqual([]));
+    await user.clear(screen.getByRole("textbox", { name: "Task title" }));
+    finish();
+    expect(await within(notesField()).findByRole("img", { name: "Image" })).toBeInTheDocument();
+  });
+
+  it("dims Add image while the draft is being added", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((done) => { release = done; });
+    const user = await start("Synthetic busy");
+    const fake = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (command, args, options) => {
+      if (command === "create_task") await held;
+      return fake(command, args, options);
+    });
+    await user.click(addButton());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add image" })).toBeDisabled());
+    release();
+    await waitFor(() => expect(creates).toHaveLength(1));
+  });
+});
+
 describe("⌘↩ in the composer", () => {
+  it("is announced on Add task, as on an open Task's Save", async () => {
+    await start("Synthetic announced");
+    expect(addButton()).toHaveAttribute("aria-keyshortcuts", "Meta+Enter");
+    expect(addButton()).toHaveAccessibleDescription("Command Return");
+  });
+
   it("adds the Task from the title", async () => {
     const user = await start("Synthetic from title");
     await user.keyboard("{Meta>}{Enter}{/Meta}");

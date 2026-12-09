@@ -206,13 +206,19 @@ fn an_image_copied_into_another_tasks_notes_exports_as_its_file_too() {
 }
 
 // A new Task's notes take images before the Task exists (batch 5, Ticket 04):
-// the window holds them as drafts under keys of its own, and the Task and its
-// images are written in one transaction.
+// the shell holds each one under a fresh UUID of its own, which the notes name
+// it by, and the Task and its images are written in one transaction. The
+// image is kept under that same id, so a copy of it pasted elsewhere before
+// the Task was added still shows once it is.
 
 mod new_task {
     use super::*;
     use tasknotes_core::task_images::DraftImage;
     use tasknotes_core::tasks::{CreateList, SetListRemoved};
+
+    const K1: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const K2: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+    const K3: &str = "aaaaaaaa-0000-4000-8000-000000000003";
 
     fn draft(key: &str, media_type: &str, bytes: &[u8]) -> DraftImage {
         DraftImage {
@@ -225,7 +231,7 @@ mod new_task {
     fn image_rows(db: &Path) -> Vec<(String, String)> {
         let conn = rusqlite::Connection::open(db).unwrap();
         let mut statement = conn
-            .prepare("SELECT id, task_id FROM task_images ORDER BY created_at, id")
+            .prepare("SELECT id, task_id FROM task_images ORDER BY id")
             .unwrap();
         statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -238,8 +244,24 @@ mod new_task {
         store.list_tasks(100, None).unwrap().items.len()
     }
 
+    fn create(
+        store: &TaskStore,
+        description: String,
+        list_id: Option<&str>,
+        images: Vec<DraftImage>,
+    ) -> Result<Task, tasknotes_core::tasks::TaskError> {
+        store.create_task_with_images(
+            CreateTask {
+                title: "Synthetic receipt".into(),
+                description,
+            },
+            list_id,
+            images,
+        )
+    }
+
     #[test]
-    fn the_task_and_its_images_are_written_together_and_the_notes_point_at_them() {
+    fn the_task_and_its_images_are_written_together_under_the_ids_the_notes_name() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let store = store_at(&db);
@@ -248,52 +270,30 @@ mod new_task {
                 name: "Synthetic Shelf".into(),
             })
             .unwrap();
-        let created = store
-            .create_task_with_images(
-                CreateTask {
-                    title: "Synthetic receipt".into(),
-                    description: format!(
-                        "Front\n\n{}\n\nBack\n\n{}",
-                        image_reference("draft-1"),
-                        image_reference("draft-2")
-                    ),
-                },
-                Some(&list.id),
-                vec![
-                    draft("draft-1", "image/png", PNG),
-                    draft("draft-2", "image/jpeg", JPEG),
-                ],
-            )
-            .unwrap();
+        let description = format!(
+            "Front\n\n{}\n\nBack\n\n{}",
+            image_reference(K1),
+            image_reference(K2)
+        );
+        let created = create(
+            &store,
+            description.clone(),
+            Some(&list.id),
+            vec![draft(K1, "image/png", PNG), draft(K2, "image/jpeg", JPEG)],
+        )
+        .unwrap();
         assert_eq!(created.list_id.as_deref(), Some(list.id.as_str()));
         assert_eq!(created.revision, 1);
-
-        let rows = image_rows(&db);
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|(_, task_id)| task_id == &created.id));
-        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
-        assert!(!ids.contains(&"draft-1") && !ids.contains(&"draft-2"));
-        // The notes name the stored images, never the window's draft keys.
-        let (png, _) = store.read_task_image(ids[0]).unwrap();
-        let (first, second) = if png.media_type == "image/png" {
-            (ids[0], ids[1])
-        } else {
-            (ids[1], ids[0])
-        };
+        assert_eq!(created.description, description);
         assert_eq!(
-            created.description,
-            format!(
-                "Front\n\n{}\n\nBack\n\n{}",
-                image_reference(first),
-                image_reference(second)
-            )
+            image_rows(&db),
+            vec![
+                (K1.to_owned(), created.id.clone()),
+                (K2.to_owned(), created.id.clone())
+            ]
         );
-        assert_eq!(store.read_task_image(first).unwrap().1, PNG);
-        assert_eq!(store.read_task_image(second).unwrap().1, JPEG);
-        assert_eq!(
-            store.get_task(&created.id).unwrap().unwrap().description,
-            created.description
-        );
+        assert_eq!(store.read_task_image(K1).unwrap().1, PNG);
+        assert_eq!(store.read_task_image(K2).unwrap().1, JPEG);
     }
 
     #[test]
@@ -301,28 +301,26 @@ mod new_task {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let store = store_at(&db);
-        let description = format!("{}\n\n{}", image_reference("a"), image_reference("b"));
+        let description = format!("{}\n\n{}", image_reference(K1), image_reference(K2));
         let too_large = {
             let mut bytes = PNG.to_vec();
             bytes.resize(10 * 1024 * 1024 + 1, 0);
             bytes
         };
         for bad in [
-            draft("b", "image/png", JPEG),                   // says PNG, is not
-            draft("b", "image/svg+xml", b"<svg/>" as &[u8]), // can carry scripts
-            draft("b", "image/png", &too_large),
-            draft("b", "image/png", &[]),
+            draft(K2, "image/png", JPEG),                   // says PNG, is not
+            draft(K2, "image/svg+xml", b"<svg/>" as &[u8]), // can carry scripts
+            draft(K2, "image/png", &too_large),
+            draft(K2, "image/png", &[]),
+            draft("not-a-uuid", "image/png", PNG), // only the shell's own keys
         ] {
-            let error = store
-                .create_task_with_images(
-                    CreateTask {
-                        title: "Synthetic refused".into(),
-                        description: description.clone(),
-                    },
-                    None,
-                    vec![draft("a", "image/png", PNG), bad],
-                )
-                .unwrap_err();
+            let error = create(
+                &store,
+                description.clone(),
+                None,
+                vec![draft(K1, "image/png", PNG), bad],
+            )
+            .unwrap_err();
             assert_eq!(error.code(), "invalid_input", "{error}");
         }
         assert_eq!(task_count(&store), 0);
@@ -347,16 +345,13 @@ mod new_task {
             })
             .unwrap();
         assert!(
-            store
-                .create_task_with_images(
-                    CreateTask {
-                        title: "Synthetic late".into(),
-                        description: image_reference("a"),
-                    },
-                    Some(&list.id),
-                    vec![draft("a", "image/png", PNG)],
-                )
-                .is_err()
+            create(
+                &store,
+                image_reference(K1),
+                Some(&list.id),
+                vec![draft(K1, "image/png", PNG)],
+            )
+            .is_err()
         );
         assert_eq!(task_count(&store), 0);
         assert!(image_rows(&db).is_empty());
@@ -367,27 +362,41 @@ mod new_task {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let store = store_at(&db);
-        let created = store
-            .create_task_with_images(
-                CreateTask {
-                    title: "Synthetic changed mind".into(),
-                    // "draft-1" was pasted, then deleted; "draft-10" shares its start.
-                    description: format!("Kept {}", image_reference("draft-10")),
-                },
-                None,
-                vec![
-                    draft("draft-1", "image/png", PNG),
-                    draft("draft-10", "image/jpeg", JPEG),
-                ],
-            )
+        // K1 was pasted, then deleted; K3 is still there.
+        let created = create(
+            &store,
+            format!("Kept {}", image_reference(K3)),
+            None,
+            vec![draft(K1, "image/png", PNG), draft(K3, "image/jpeg", JPEG)],
+        )
+        .unwrap();
+        assert_eq!(image_rows(&db), vec![(K3.to_owned(), created.id)]);
+    }
+
+    #[test]
+    fn a_draft_image_copied_into_another_tasks_notes_shows_there_once_added() {
+        use tasknotes_core::tasks::UpdateTask;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let store = store_at(&db);
+        let other = task(&store);
+        // Copied from the draft into an open Task's notes before Add task.
+        store
+            .update_task(UpdateTask {
+                id: other.id.clone(),
+                title: other.title.clone(),
+                description: image_reference(K1),
+                expected_revision: other.revision,
+            })
             .unwrap();
-        let rows = image_rows(&db);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            created.description,
-            format!("Kept {}", image_reference(&rows[0].0))
-        );
-        assert_eq!(store.read_task_image(&rows[0].0).unwrap().1, JPEG);
+        create(
+            &store,
+            image_reference(K1),
+            None,
+            vec![draft(K1, "image/png", PNG)],
+        )
+        .unwrap();
+        assert_eq!(store.read_task_image(K1).unwrap().1, PNG);
     }
 
     #[test]
@@ -415,49 +424,44 @@ mod new_task {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let store = store_at(&db);
-        let created = store
-            .create_task_with_images(
-                CreateTask {
-                    title: "Synthetic audited".into(),
-                    description: image_reference("k"),
-                },
-                None,
-                vec![draft("k", "image/png", PNG)],
-            )
-            .unwrap();
+        let created = create(
+            &store,
+            image_reference(K1),
+            None,
+            vec![draft(K1, "image/png", PNG)],
+        )
+        .unwrap();
         let task_entries = store
             .list_audit_entries(Some(&created.id), 10, None)
             .unwrap()
             .items;
         assert_eq!(task_entries[0].action.as_str(), "task.create");
-        let image_id = &image_rows(&db)[0].0;
-        let image_entries = store
-            .list_audit_entries(Some(image_id), 10, None)
-            .unwrap()
-            .items;
+        let image_entries = store.list_audit_entries(Some(K1), 10, None).unwrap().items;
         assert_eq!(image_entries[0].action.as_str(), "task.image.add");
     }
 
     #[test]
-    fn notes_too_long_once_the_images_are_named_create_nothing() {
+    fn an_image_id_already_kept_creates_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let store = store_at(&db);
-        // 19,970 characters, then a reference whose id is longer than its key.
-        let description = format!("{}{}", "x".repeat(19_970), image_reference("k"));
-        assert!(description.chars().count() <= 20_000);
-        let error = store
-            .create_task_with_images(
-                CreateTask {
-                    title: "Synthetic long".into(),
-                    description,
-                },
+        create(
+            &store,
+            image_reference(K1),
+            None,
+            vec![draft(K1, "image/png", PNG)],
+        )
+        .unwrap();
+        assert!(
+            create(
+                &store,
+                image_reference(K1),
                 None,
-                vec![draft("k", "image/png", PNG)],
+                vec![draft(K1, "image/png", PNG)]
             )
-            .unwrap_err();
-        assert_eq!(error.code(), "invalid_input");
-        assert_eq!(task_count(&store), 0);
-        assert!(image_rows(&db).is_empty());
+            .is_err()
+        );
+        assert_eq!(task_count(&store), 1);
+        assert_eq!(image_rows(&db).len(), 1);
     }
 }

@@ -65,6 +65,12 @@ impl DraftImages {
             .collect()
     }
 
+    /// Lets go of every waiting image: the window's page loaded afresh (a
+    /// restore reloads it), so no draft names them any more.
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// Lets go of images once their Task is added.
     pub fn forget(&self, keys: &[String]) {
         let mut waiting = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,6 +98,14 @@ mod tests {
         // Still there for a retry after a refused Task.
         assert!(drafts.take(std::slice::from_ref(&key)).is_ok());
         drafts.forget(std::slice::from_ref(&key));
+        assert!(matches!(drafts.take(&[key]), Err(DraftError::Gone)));
+    }
+
+    #[test]
+    fn a_fresh_page_lets_go_of_every_waiting_image() {
+        let drafts = DraftImages::default();
+        let key = drafts.stage("image/png".into(), PNG.to_vec()).unwrap();
+        drafts.clear();
         assert!(matches!(drafts.take(&[key]), Err(DraftError::Gone)));
     }
 

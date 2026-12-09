@@ -17,6 +17,7 @@ import TaskProgressHistory from "./TaskProgressHistory";
 import TaskLinkedNotes from "./TaskLinkedNotes";
 import TaskSubtasks from "./TaskSubtasks";
 import NoteEditor, { type NoteEditorHandle } from "./NoteEditor";
+import { isSaveShortcut } from "../lib/shortcuts";
 import { taskImageSource } from "../lib/task-image-api";
 import { notesPreview, roundTripTaskNotes } from "../lib/task-notes-markdown";
 import { useSeenOnScreen } from "../lib/use-seen-on-screen";
@@ -103,11 +104,6 @@ interface TaskRowProps {
   onMenu?: (at: MenuPoint) => void;
 }
 
-/** ⌘↵, with Ctrl+Return as a quiet alias (as in use-shortcuts.ts): save the edit group the key was pressed in. */
-function isSaveShortcut(event: KeyboardEvent): boolean {
-  return event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey &&
-    !event.shiftKey && !event.nativeEvent.isComposing;
-}
 
 /** A group's key handler: ⌘↵ runs that group's own save, which decides whether there is anything to save. */
 function saveOnShortcut<Group extends HTMLElement>(save: (event: KeyboardEvent<Group>) => void) {

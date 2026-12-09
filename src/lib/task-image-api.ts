@@ -16,19 +16,22 @@ export interface TaskImage {
 /** Drawn images by id, kept for the window's life: an image never changes. */
 const urls = new Map<string, Promise<string>>();
 
+/** A URL for a kept image, read from the core once. */
+function storedImageUrl(id: string): Promise<string> {
+  let url = urls.get(id);
+  if (!url) {
+    url = invoke<ArrayBuffer>("read_task_image", { id })
+      .then((bytes) => URL.createObjectURL(new Blob([bytes])));
+    url.catch(() => urls.delete(id));
+    urls.set(id, url);
+  }
+  return url;
+}
+
 /** The images of one Task's notes, through the core: sent and read as raw bytes. */
 export function taskImageSource(taskId: string): ImageSource {
   return {
-    url: (id) => {
-      let url = urls.get(id);
-      if (!url) {
-        url = invoke<ArrayBuffer>("read_task_image", { id })
-          .then((bytes) => URL.createObjectURL(new Blob([bytes])));
-        url.catch(() => urls.delete(id));
-        urls.set(id, url);
-      }
-      return url;
-    },
+    url: storedImageUrl,
     add: async (file) => {
       if (!IMAGE_TYPES.includes(file.type)) throw new Error("Images must be PNG, JPEG, GIF or WebP, up to 10 MB");
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -49,18 +52,18 @@ export interface DraftImages {
   source: ImageSource;
   /** Every image staged for this draft, for Add task to send. */
   keys: () => string[];
-  /** Lets go of the drawn files once the Task is added. */
-  clear: () => void;
+  /** Lets go of the drawn files of images sent with an added Task. */
+  forget: (keys: string[]) => void;
 }
 
 export function draftImages(): DraftImages {
   const drawn = new Map<string, string>();
   return {
     source: {
-      url: async (key) => {
+      // An image copied in from a kept Task's notes is read from the core.
+      url: (key) => {
         const url = drawn.get(key);
-        if (!url) throw new Error("Image not found");
-        return url;
+        return url ? Promise.resolve(url) : storedImageUrl(key);
       },
       add: async (file) => {
         if (!IMAGE_TYPES.includes(file.type)) throw new Error("Images must be PNG, JPEG, GIF or WebP, up to 10 MB");
@@ -71,9 +74,12 @@ export function draftImages(): DraftImages {
       },
     },
     keys: () => [...drawn.keys()],
-    clear: () => {
-      for (const url of drawn.values()) URL.revokeObjectURL(url);
-      drawn.clear();
+    forget: (keys) => {
+      for (const key of keys) {
+        const url = drawn.get(key);
+        if (url) URL.revokeObjectURL(url);
+        drawn.delete(key);
+      }
     },
   };
 }

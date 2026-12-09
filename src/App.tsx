@@ -45,7 +45,7 @@ import { useBriefNotice } from "./lib/use-brief-notice";
 import { errorMessage, isListRemoved } from "./lib/error-message";
 import { listenForQuit } from "./lib/quit";
 import { listenForQuickCapture, shellApi } from "./lib/shell-api";
-import { newTaskKeys } from "./lib/shortcuts";
+import { isSaveShortcut, newTaskKeys } from "./lib/shortcuts";
 import {
   ALL_NOTES, noteApi, type Note, type NoteFolder, type NotePage, type NoteScope,
 } from "./lib/note-api";
@@ -905,11 +905,12 @@ export default function App() {
     const form = event.currentTarget;
     setCreating(true);
     setError(null);
+    const sentImages = composerImages.keys();
     try {
       const created = await taskApi.create(
         { title, description },
         view.kind === "list" ? view.listId : undefined,
-        composerImages.keys(),
+        sentImages,
       );
       sound.play("create");
       newTaskToast.added(created.id);
@@ -921,7 +922,7 @@ export default function App() {
       setTitle("");
       setDescription("");
       setComposerVersion((version) => version + 1);
-      composerImages.clear();
+      composerImages.forget(sentImages);
       try {
         const page = await taskApi.list(null, latestSort, latestView, latestFilters);
         if (generation !== requestGeneration.current) return;
@@ -1422,7 +1423,8 @@ export default function App() {
     : filtering ? "Turn off filters to reorder Tasks" : null;
   const canPlace = moveBlocked === null;
   const filterControlsActive = filtering || searchDraft.trim() !== "" || tagDraft.trim() !== "";
-  const captureOpen = title.length > 0 || description.length > 0;
+  // An image still on its way keeps the draft open, so it is never dropped.
+  const captureOpen = title.length > 0 || description.length > 0 || composerImagesPending > 0;
   const captureDisabled = creating || Boolean(savingId) || loading || loadError;
   // After a refused search the rows on hand belong to the previous query.
   const countKnown = !(loadError && filtering);
@@ -1553,8 +1555,7 @@ export default function App() {
             <form className={`capture ${captureOpen ? "capture--open" : ""}`} aria-label="Create a task" onSubmit={createTask}
               // ⌘↩ (Ctrl+Return) anywhere in the composer adds the Task; ↩ in the notes is a new line.
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey
-                  || event.nativeEvent.isComposing) return;
+                if (!isSaveShortcut(event)) return;
                 event.preventDefault();
                 if (title.trim()) event.currentTarget.requestSubmit();
               }}>
@@ -1584,10 +1585,13 @@ export default function App() {
                   </div>
                   <div className="capture-actions">
                     <span>Starts as Ready</span>
+                    <span id="add-task-shortcut" hidden>Command Return</span>
                     <button className="button button-primary" type="submit"
+                      aria-keyshortcuts="Meta+Enter" aria-describedby="add-task-shortcut"
                       disabled={!title.trim() || captureDisabled || composerImagesPending > 0}>
                       {creating && <LoaderCircle className="spin" size={14} aria-hidden="true" />}
                       {creating ? "Adding..." : "Add task"}
+                      {!creating && <kbd className="save-shortcut" aria-hidden="true">⌘↵</kbd>}
                     </button>
                   </div>
                 </div>

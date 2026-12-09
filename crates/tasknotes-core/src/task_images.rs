@@ -39,8 +39,8 @@ pub struct AddTaskImage {
 }
 
 /// An image pasted into the notes of a Task not yet added (batch 5, Ticket
-/// 04). Until then the notes name it by the window's own `key`, as
-/// `![image](tasknotes-image:KEY)`.
+/// 04). The notes already name it by `key`, a fresh UUID the shell gave it,
+/// as `![image](tasknotes-image:KEY)`; it is kept under that id.
 #[derive(Debug, Clone)]
 pub struct DraftImage {
     pub key: String,
@@ -144,49 +144,40 @@ impl TaskStore {
     }
 
     /// Adds a Task whose notes show images pasted before it existed, all in
-    /// one transaction: a refused image, a refused List or notes too long once
-    /// the images are named leave nothing behind. Each draft the notes still
-    /// show is kept under a new id and the notes name that id; a draft the
-    /// notes no longer show (pasted, then deleted) is not kept.
+    /// one transaction: a refused image, a refused List or notes too long
+    /// leave nothing behind. Each draft is kept under its own key, a fresh
+    /// UUID the shell gave it, which the notes already name; so a copy pasted
+    /// into another Task's notes before this one was added shows too. A draft
+    /// the notes no longer show (pasted, then deleted) is not kept.
     pub fn create_task_with_images(
         &self,
         input: CreateTask,
         list_id: Option<&str>,
         images: Vec<DraftImage>,
     ) -> Result<Task, TaskError> {
-        let mut description = input.description;
+        let (title, description) = validated_text(&input.title, &input.description)?;
         let mut kept = Vec::new();
         for image in images {
             check_image(&image.media_type, &image.bytes)?;
-            let valid_key = !image.key.is_empty()
-                && image
-                    .key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-');
-            if !valid_key {
+            if Uuid::parse_str(&image.key).is_err() {
                 return Err(TaskError::InvalidTaskImage);
             }
-            // The closing parenthesis keeps key "a" from matching "ab".
-            let draft = format!("({IMAGE_SCHEME}{})", image.key);
-            if !description.contains(&draft) {
-                continue;
+            // The closing parenthesis names this image and no longer id.
+            if description.contains(&format!("({IMAGE_SCHEME}{})", image.key)) {
+                kept.push(image);
             }
-            let id = Uuid::new_v4().to_string();
-            description = description.replace(&draft, &format!("({IMAGE_SCHEME}{id})"));
-            kept.push((id, image));
         }
-        let (title, description) = validated_text(&input.title, &description)?;
         let now = current_millis()?;
         let mut conn = self.connect()?;
         let tx = self.begin_write(&mut conn)?;
         let task = self.insert_new_task(&tx, title, description, list_id, now)?;
-        for (id, image) in kept {
+        for image in kept {
             tx.execute(
                 "INSERT INTO task_images (id, task_id, media_type, bytes, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, task.id, image.media_type, image.bytes, now],
+                params![image.key, task.id, image.media_type, image.bytes, now],
             )?;
-            self.audit_applied(&tx, AuditAction::TaskImageAdd, &id, None)?;
+            self.audit_applied(&tx, AuditAction::TaskImageAdd, &image.key, None)?;
         }
         tx.commit()?;
         Ok(task)

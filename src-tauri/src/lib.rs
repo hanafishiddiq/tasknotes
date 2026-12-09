@@ -669,6 +669,15 @@ pub fn run() {
     builder
         .manage(quit::QuitState::default())
         .manage(draft_images::DraftImages::default())
+        // A page loaded afresh (a restore reloads it) holds no draft: images
+        // waiting for a new Task's Add are let go, so none are kept for good.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started
+                && let Some(drafts) = webview.try_state::<draft_images::DraftImages>()
+            {
+                drafts.clear();
+            }
+        })
         .menu(quit::menu)
         .on_menu_event(quit::on_menu_event)
         .on_window_event(|window, event| {
