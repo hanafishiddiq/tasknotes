@@ -208,6 +208,44 @@ fn clean_tags(raw: &[String]) -> Result<Vec<String>, TaskError> {
     Ok(clean)
 }
 
+/// A Tag's spelling, corrected (owner, batch 5, 2026-12-09): it changes on
+/// every Task when the Task being saved already carried the Tag, or when no
+/// other Task does. Otherwise the spelling others carry stays, so an AI
+/// adding "work" to a Task never renames "Work" behind the owner's back.
+/// Runs after the saved Task's own rows went; answers the other Tasks whose
+/// shown Tag changed, which the caller moves on once each.
+fn respell_tag(
+    tx: &Transaction,
+    fold: &str,
+    spelling: &str,
+    held_here: bool,
+) -> Result<Vec<String>, TaskError> {
+    let carriers: Vec<String> = tx
+        .prepare(
+            "SELECT DISTINCT tt.task_id FROM task_tags tt
+             JOIN tags t ON t.name=tt.tag_name WHERE t.fold=?1",
+        )?
+        .query_map(params![fold], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !held_here && !carriers.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The Tag's name is the key its Tasks point at: both change together,
+    // checked when the transaction commits.
+    tx.pragma_update(None, "defer_foreign_keys", true)?;
+    tx.execute(
+        "UPDATE task_tags SET tag_name=?1 WHERE tag_name IN
+         (SELECT tt.tag_name FROM task_tags tt JOIN tags t ON t.name=tt.tag_name
+          WHERE t.fold=?2)",
+        params![spelling, fold],
+    )?;
+    tx.execute(
+        "UPDATE tags SET name=?1 WHERE fold=?2",
+        params![spelling, fold],
+    )?;
+    Ok(carriers)
+}
+
 /// A Tag's identity (see `text_fold`).
 pub(crate) fn tag_fold(name: &str) -> String {
     crate::text_fold::fold(name)
@@ -525,10 +563,9 @@ impl TaskStore {
         if before.revision != input.expected_revision {
             return Err(TaskError::RevisionConflict);
         }
-        if before.due_date == due_date
-            && before.tags.iter().map(|s| tag_fold(s)).collect::<Vec<_>>()
-                == tags.iter().map(|s| tag_fold(s)).collect::<Vec<_>>()
-        {
+        // Spelling counts: "Admin TWin" saved as "Admin Twin" is a change
+        // (owner, batch 5, 2026-12-09).
+        if before.due_date == due_date && before.tags == tags {
             return Err(TaskError::TaskUnchanged);
         }
         let now = current_millis()?;
@@ -543,13 +580,31 @@ impl TaskStore {
         )?;
         tx.execute("DELETE FROM task_tags WHERE task_id=?1", params![input.id])?;
         let mut canonical = Vec::with_capacity(tags.len());
+        // Other Tasks whose shown Tag a correction changed: each moves on once.
+        let mut moved_on = std::collections::BTreeSet::new();
         for tag in &tags {
             let fold = tag_fold(tag);
-            tx.execute(
-                "INSERT INTO tags(name,fold) VALUES (?1,?2) ON CONFLICT DO NOTHING",
-                params![tag, fold],
-            )?;
-            // The first stored spelling of a Tag is canonical for every Task.
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM tags WHERE fold=?1",
+                    params![fold],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match stored {
+                None => {
+                    tx.execute(
+                        "INSERT INTO tags(name,fold) VALUES (?1,?2)",
+                        params![tag, fold],
+                    )?;
+                }
+                Some(stored) if stored != *tag => {
+                    let held_here = before.tags.iter().any(|held| tag_fold(held) == fold);
+                    moved_on.extend(respell_tag(&tx, &fold, tag, held_here)?);
+                }
+                Some(_) => {}
+            }
+            // One spelling of a Tag is shown on every Task.
             let name: String = tx.query_row(
                 "SELECT name FROM tags WHERE fold=?1",
                 params![fold],
@@ -560,6 +615,16 @@ impl TaskStore {
                 params![input.id, name],
             )?;
             canonical.push(name);
+        }
+        moved_on.remove(&updated.id);
+        for task_id in moved_on {
+            let revision: i64 = tx.query_row(
+                "UPDATE tasks SET revision=revision+1, updated_at=max(updated_at+1,?2)
+                 WHERE id=?1 RETURNING revision",
+                params![task_id, now],
+                |row| row.get(0),
+            )?;
+            self.audit_applied(&tx, AuditAction::TaskDetails, &task_id, revision)?;
         }
         self.audit_applied(&tx, AuditAction::TaskDetails, &updated.id, updated.revision)?;
         tx.commit()?;
