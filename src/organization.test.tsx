@@ -79,6 +79,17 @@ beforeEach(() => {
       }
       case "update_task_details": {
         const task = records.find((r) => r.id === body.input.id)!;
+        // As the core does (batch 5): a corrected spelling shows on every Task carrying the Tag.
+        for (const tag of body.input.tags as string[]) {
+          for (const other of records) {
+            if (other === task) continue;
+            const held = other.tags.findIndex((name) => name.toLowerCase() === tag.toLowerCase());
+            if (held >= 0 && task.tags.some((name) => name.toLowerCase() === tag.toLowerCase())) {
+              other.tags[held] = tag;
+              other.revision++;
+            }
+          }
+        }
         task.tags = body.input.tags;
         task.dueDate = body.input.dueDate;
         task.revision++;
@@ -135,6 +146,34 @@ describe("Inbox, Lists, and Task metadata", () => {
       input: { id: "task-1", expectedRevision: 2, tags: ["Work", "Urgent"], dueDate: "2020-01-01" },
     }));
     expect(await within(screen.getByRole("article", { name: "Prepare launch" })).findByText("Overdue")).toBeInTheDocument();
+  });
+
+  it("saves a Tag whose capitalisation was corrected and shows it on every Task (batch 5)", async () => {
+    const user = userEvent.setup();
+    records = [
+      { ...base, tags: ["Admin TWin"] },
+      { ...base, id: "task-2", title: "Another one", createdAt: 99, tags: ["Admin TWin"] },
+    ];
+    render(<App />);
+    await screen.findByRole("article", { name: "Prepare launch" });
+    await user.click(screen.getByRole("button", { name: "Open Prepare launch" }));
+    const editor = screen.getByRole("region", { name: "Task details" });
+    const tags = within(editor).getByRole("textbox", { name: "Tags" });
+    await user.clear(tags);
+    await user.type(tags, "Admin Twin");
+    const save = within(editor).getByRole("button", { name: "Save tags and deadline" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+
+    await waitFor(() => expect(call).toHaveBeenCalledWith("update_task_details", {
+      input: { id: "task-1", expectedRevision: 1, tags: ["Admin Twin"], dueDate: null },
+    }));
+    const other = screen.getByRole("article", { name: "Another one" });
+    expect(await within(other).findByText(/Admin Twin/)).toBeInTheDocument();
+    expect(within(other).queryByText(/Admin TWin/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Save tags and deadline before editing progress or another field."))
+      .not.toBeInTheDocument();
+    expect(screen.queryByText(/Nothing to save/)).not.toBeInTheDocument();
   });
 
   it("says No deadline while a Task has none, so an empty date never reads as today", async () => {

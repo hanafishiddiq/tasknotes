@@ -759,20 +759,10 @@ fn first_tag_spelling_is_canonical_across_tasks() {
 }
 
 #[test]
-fn case_only_tag_edit_and_same_list_move_report_no_change() {
+fn same_list_move_reports_no_change() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_at(&dir.path().join("no-change.db"));
     let task = tag_task(&store, "Plan", &["Work"]);
-    let recased = store.update_task_details(UpdateTaskDetails {
-        id: task.id.clone(),
-        expected_revision: task.revision,
-        tags: vec!["WORK".into()],
-        due_date: None,
-    });
-    assert!(
-        matches!(recased, Err(TaskError::TaskUnchanged)),
-        "{recased:?}"
-    );
     let same_list = store.move_task(MoveTask {
         id: task.id.clone(),
         expected_revision: task.revision,
@@ -783,10 +773,145 @@ fn case_only_tag_edit_and_same_list_move_report_no_change() {
         "{same_list:?}"
     );
     assert!(!TaskError::TaskUnchanged.to_string().contains("Progress"));
+    let same_tags = store.update_task_details(UpdateTaskDetails {
+        id: task.id.clone(),
+        expected_revision: task.revision,
+        tags: vec!["Work".into()],
+        due_date: None,
+    });
+    assert!(
+        matches!(same_tags, Err(TaskError::TaskUnchanged)),
+        "{same_tags:?}"
+    );
     assert_eq!(
         store.get_task(&task.id).unwrap().unwrap().revision,
         task.revision
     );
+}
+
+fn tag_rows(db: &Path) -> Vec<String> {
+    let conn = Connection::open(db).unwrap();
+    let mut rows = conn.prepare("SELECT name FROM tags ORDER BY name").unwrap();
+    rows.query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn foreign_key_problems(db: &Path) -> usize {
+    let conn = Connection::open(db).unwrap();
+    let mut check = conn.prepare("PRAGMA foreign_key_check").unwrap();
+    check.query_map([], |_| Ok(())).unwrap().count()
+}
+
+/// Owner, batch 5 (2026-12-09): "Admin TWin" corrected to "Admin Twin" on
+/// one Task saves, and every Task carrying the Tag shows the new spelling.
+#[test]
+fn recasing_a_tag_on_a_task_corrects_it_on_every_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("recase.db");
+    let store = store_at(&db);
+    let first = tag_task(&store, "Images in Admin Twin", &["Admin TWin", "Work"]);
+    let other = tag_task(&store, "Another one", &["Admin TWin"]);
+
+    let saved = store
+        .update_task_details(UpdateTaskDetails {
+            id: first.id.clone(),
+            expected_revision: first.revision,
+            tags: vec!["Admin Twin".into(), "Work".into()],
+            due_date: None,
+        })
+        .unwrap();
+
+    assert_eq!(saved.tags, vec!["Admin Twin", "Work"]);
+    assert_eq!(saved.revision, first.revision + 1);
+    let other_now = store.get_task(&other.id).unwrap().unwrap();
+    assert_eq!(other_now.tags, vec!["Admin Twin"]);
+    // Its visible Tag changed, so a stale editor of it must read again.
+    assert_eq!(other_now.revision, other.revision + 1);
+    let stale = store.update_task_details(UpdateTaskDetails {
+        id: other.id.clone(),
+        expected_revision: other.revision,
+        tags: vec!["Admin TWin".into()],
+        due_date: None,
+    });
+    assert!(
+        matches!(stale, Err(TaskError::RevisionConflict)),
+        "{stale:?}"
+    );
+    assert_eq!(tag_rows(&db), vec!["Admin Twin", "Work"]);
+    assert_eq!(foreign_key_problems(&db), 0);
+    let filtered = store
+        .query_tasks(
+            &tasknotes_core::tasks::TaskQuery {
+                tag: Some("admin twin".into()),
+                ..Default::default()
+            },
+            10,
+            None,
+        )
+        .unwrap();
+    assert_eq!(filtered.items.len(), 2);
+    assert!(
+        filtered
+            .items
+            .iter()
+            .all(|task| task.tags.contains(&"Admin Twin".to_string()))
+    );
+}
+
+#[test]
+fn recasing_works_for_letters_beyond_ascii() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("recase-unicode.db");
+    let store = store_at(&db);
+    let task = tag_task(&store, "Plan", &["Ärger"]);
+    let saved = store
+        .update_task_details(UpdateTaskDetails {
+            id: task.id.clone(),
+            expected_revision: task.revision,
+            tags: vec!["ärger".into()],
+            due_date: None,
+        })
+        .unwrap();
+    assert_eq!(saved.tags, vec!["ärger"]);
+    assert_eq!(tag_rows(&db), vec!["ärger"]);
+    assert_eq!(foreign_key_problems(&db), 0);
+}
+
+/// A Task that did not carry the Tag keeps the owner's spelling: an AI
+/// typing "work" never renames "Work" on other Tasks behind their back.
+#[test]
+fn adding_a_tag_other_tasks_carry_keeps_their_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("keep.db");
+    let store = store_at(&db);
+    let owner = tag_task(&store, "Owner", &["Work"]);
+    let added = tag_task(&store, "Added by AI", &["work"]);
+    assert_eq!(added.tags, vec!["Work"]);
+    let owner_now = store.get_task(&owner.id).unwrap().unwrap();
+    assert_eq!(owner_now.tags, vec!["Work"]);
+    assert_eq!(owner_now.revision, owner.revision);
+}
+
+/// A Tag no Task carries any more takes the spelling typed next.
+#[test]
+fn a_tag_no_task_carries_takes_the_new_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("orphan.db");
+    let store = store_at(&db);
+    let first = tag_task(&store, "Once", &["Admin TWin"]);
+    store
+        .update_task_details(UpdateTaskDetails {
+            id: first.id.clone(),
+            expected_revision: first.revision,
+            tags: vec![],
+            due_date: None,
+        })
+        .unwrap();
+    let next = tag_task(&store, "Next", &["Admin Twin"]);
+    assert_eq!(next.tags, vec!["Admin Twin"]);
+    assert_eq!(tag_rows(&db), vec!["Admin Twin"]);
 }
 
 #[test]

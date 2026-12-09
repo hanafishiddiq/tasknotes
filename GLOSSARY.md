@@ -50,6 +50,10 @@ One of five urgency/importance levels: Very Low, Low, Medium, High, Very High.
 An optional estimate of how hard a Task is: Very Easy, Easy, Medium, Hard or Very Hard; a Task without one has No Difficulty.
 _Avoid_: Effort, complexity.
 
+**Tag**:
+A short label on a Task (up to 16 per Task, 40 characters each) used to filter. Tags that differ only in capitalisation are one Tag shown with one spelling everywhere. Correcting that spelling on a Task that carries the Tag corrects it on every Task; adding the Tag in another capitalisation to a Task without it keeps the spelling the others show (owner, batch 5, 2026-12-09).
+_Avoid_: Label, category.
+
 **Custom Order**:
 The order a person gives the Tasks of one List by dragging them within a work-status group; each List keeps its own, and it never moves a Task to another group.
 _Avoid_: Manual sort, position.

@@ -806,3 +806,39 @@ fn change_with(cli: &Cli, task: &Value, verb: &[&str], extra: &[&str]) -> Value 
     args.extend_from_slice(extra);
     cli.ok(&args)["item"].clone()
 }
+
+/// Batch 5 (owner, 2026-12-09): a Tag's capitalisation can be corrected, and
+/// the correction shows on every Task carrying it.
+#[test]
+fn a_tag_spelling_corrected_through_the_cli_shows_on_every_task() {
+    let cli = Cli::trusted();
+    let first = create(&cli, "Synthetic first");
+    let other = create(&cli, "Synthetic other");
+    for task in [&first, &other] {
+        let tid = task["id"].as_str().unwrap();
+        cli.ok(&[
+            "task",
+            "details",
+            tid,
+            "--revision",
+            "1",
+            "--tag",
+            "Admin TWin",
+        ]);
+    }
+    let fid = first["id"].as_str().unwrap();
+    let saved = cli.ok(&[
+        "task",
+        "details",
+        fid,
+        "--revision",
+        "2",
+        "--tag",
+        "Admin Twin",
+    ]);
+    assert_eq!(saved["item"]["tags"], serde_json::json!(["Admin Twin"]));
+    let oid = other["id"].as_str().unwrap();
+    let other_now = cli.ok(&["task", "get", oid]);
+    assert_eq!(other_now["item"]["tags"], serde_json::json!(["Admin Twin"]));
+    assert_eq!(other_now["item"]["revision"], 3);
+}

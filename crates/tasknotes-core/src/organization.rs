@@ -525,10 +525,9 @@ impl TaskStore {
         if before.revision != input.expected_revision {
             return Err(TaskError::RevisionConflict);
         }
-        if before.due_date == due_date
-            && before.tags.iter().map(|s| tag_fold(s)).collect::<Vec<_>>()
-                == tags.iter().map(|s| tag_fold(s)).collect::<Vec<_>>()
-        {
+        // Spelling counts: "Admin TWin" saved as "Admin Twin" is a change
+        // (owner, batch 5, 2026-12-09).
+        if before.due_date == due_date && before.tags == tags {
             return Err(TaskError::TaskUnchanged);
         }
         let now = current_millis()?;
@@ -545,11 +544,27 @@ impl TaskStore {
         let mut canonical = Vec::with_capacity(tags.len());
         for tag in &tags {
             let fold = tag_fold(tag);
-            tx.execute(
-                "INSERT INTO tags(name,fold) VALUES (?1,?2) ON CONFLICT DO NOTHING",
-                params![tag, fold],
-            )?;
-            // The first stored spelling of a Tag is canonical for every Task.
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM tags WHERE fold=?1",
+                    params![fold],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match stored {
+                None => {
+                    tx.execute(
+                        "INSERT INTO tags(name,fold) VALUES (?1,?2)",
+                        params![tag, fold],
+                    )?;
+                }
+                Some(stored) if stored != *tag => {
+                    let held_here = before.tags.iter().any(|held| tag_fold(held) == fold);
+                    self.respell_tag(&tx, &fold, tag, held_here)?;
+                }
+                Some(_) => {}
+            }
+            // One spelling of a Tag is shown on every Task.
             let name: String = tx.query_row(
                 "SELECT name FROM tags WHERE fold=?1",
                 params![fold],
@@ -565,6 +580,53 @@ impl TaskStore {
         tx.commit()?;
         updated.tags = canonical;
         Ok(updated)
+    }
+
+    /// A Tag's spelling, corrected (owner, batch 5, 2026-12-09): it changes
+    /// on every Task when the Task being saved already carried the Tag, or
+    /// when no other Task does. Otherwise the spelling others carry stays, so
+    /// an AI typing "work" never renames "Work" behind the owner's back. The
+    /// other Tasks' revisions move on: what they show changed, and a stale
+    /// editor must read again. Runs after the saved Task's own rows went.
+    fn respell_tag(
+        &self,
+        tx: &rusqlite::Transaction,
+        fold: &str,
+        spelling: &str,
+        held_here: bool,
+    ) -> Result<(), TaskError> {
+        let carriers: Vec<String> = tx
+            .prepare(
+                "SELECT DISTINCT tt.task_id FROM task_tags tt
+                 JOIN tags t ON t.name=tt.tag_name WHERE t.fold=?1",
+            )?
+            .query_map(params![fold], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !held_here && !carriers.is_empty() {
+            return Ok(());
+        }
+        // The Tag's name is the key its Tasks point at: both change together,
+        // checked when the transaction commits.
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        tx.execute(
+            "UPDATE task_tags SET tag_name=?1 WHERE tag_name IN
+             (SELECT tt.tag_name FROM task_tags tt JOIN tags t ON t.name=tt.tag_name
+              WHERE t.fold=?2)",
+            params![spelling, fold],
+        )?;
+        tx.execute(
+            "UPDATE tags SET name=?1 WHERE fold=?2",
+            params![spelling, fold],
+        )?;
+        for task_id in carriers {
+            let revision: i64 = tx.query_row(
+                "UPDATE tasks SET revision=revision+1 WHERE id=?1 RETURNING revision",
+                params![task_id],
+                |row| row.get(0),
+            )?;
+            self.audit_applied(tx, AuditAction::TaskDetails, &task_id, revision)?;
+        }
+        Ok(())
     }
 
     pub fn move_task(&self, input: MoveTask) -> Result<Task, TaskError> {

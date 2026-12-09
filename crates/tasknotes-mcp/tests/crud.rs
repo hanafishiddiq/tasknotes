@@ -1009,3 +1009,35 @@ fn one_task_is_shown_in_several_lists_through_mcp() {
         "invalid_input",
     );
 }
+
+/// Batch 5 (owner, 2026-12-09): an AI correcting a Tag's capitalisation on a
+/// Task that carries it corrects it everywhere; adding it in another
+/// capitalisation to a Task without it keeps the owner's spelling.
+#[test]
+fn tag_spelling_follows_the_task_that_carries_it() {
+    let data = Data::trusted();
+    let mut s = data.server();
+    let first = s.ok("task_create", json!({"title": "Synthetic first"}));
+    let first = s.ok(
+        "task_details",
+        json!({"id": id(&first), "revision": rev(&first), "tags": ["Admin TWin"]}),
+    );
+    let other = s.ok("task_create", json!({"title": "Synthetic other"}));
+    let other = s.ok(
+        "task_details",
+        json!({"id": id(&other), "revision": rev(&other), "tags": ["admin twin"]}),
+    );
+    assert_eq!(
+        other["item"]["tags"],
+        json!(["Admin TWin"]),
+        "owner's spelling kept"
+    );
+
+    let fixed = s.ok(
+        "task_details",
+        json!({"id": id(&first), "revision": rev(&first), "tags": ["Admin Twin"]}),
+    );
+    assert_eq!(fixed["item"]["tags"], json!(["Admin Twin"]));
+    let other_now = s.ok("task_get", json!({"id": id(&other)}));
+    assert_eq!(other_now["item"]["tags"], json!(["Admin Twin"]));
+}
