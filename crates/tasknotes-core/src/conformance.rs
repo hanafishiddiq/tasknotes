@@ -105,10 +105,18 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
     })?;
     let beans_now = desktop.get_task(&beans.id)?.ok_or(TaskError::NotFound)?;
     let card_now = desktop.get_task(&card.id)?.ok_or(TaskError::NotFound)?;
-    note("respelled_everywhere", json!([beans_now.tags, beans_now.revision]));
+    note(
+        "respelled_everywhere",
+        json!([beans_now.tags, beans_now.revision]),
+    );
     note(
         "tags",
-        json!([tagged.tags, respelled.tags, card_now.tags, card_now.due_date]),
+        json!([
+            tagged.tags,
+            respelled.tags,
+            card_now.tags,
+            card_now.due_date
+        ]),
     );
 
     // More than 100 Tasks in one page's worth of reads: every IN list is
@@ -157,7 +165,13 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
     )?;
     note(
         "task_search",
-        json!(found.items.iter().map(|t| t.title.clone()).collect::<Vec<_>>()),
+        json!(
+            found
+                .items
+                .iter()
+                .map(|t| t.title.clone())
+                .collect::<Vec<_>>()
+        ),
     );
     desktop.create_note(CreateNote {
         markdown: "# Dessert\n\nA crème brûlée after the café, then the long walk home.".into(),
@@ -221,7 +235,11 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
         .count();
     note(
         "bulk_requested",
-        json!([asked.items.len(), still_there, desktop.count_pending_bulk_requests()?]),
+        json!([
+            asked.items.len(),
+            still_there,
+            desktop.count_pending_bulk_requests()?
+        ]),
     );
     let applied = desktop.approve_bulk_request(&asked.request.id)?;
     let removed_now = many[..3]
@@ -229,10 +247,7 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
         .filter_map(|id| desktop.get_task(id).ok().flatten())
         .filter(|t| t.removed)
         .count();
-    note(
-        "bulk_applied",
-        json!([applied.status, removed_now]),
-    );
+    note("bulk_applied", json!([applied.status, removed_now]));
 
     // A write that fails part way leaves nothing behind.
     let gone = desktop.create_list(CreateList {
@@ -244,7 +259,10 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
         removed: true,
     })?;
     let into_removed = desktop.create_task_in_list(task("Should not exist"), Some(&gone.id));
-    note("into_removed_list", json!(into_removed.err().map(|e| e.code())));
+    note(
+        "into_removed_list",
+        json!(into_removed.err().map(|e| e.code())),
+    );
 
     // Removed names match a word longer than a LIKE pattern (rule 3).
     let word = "Synthetictestingwordthatislongerthanfiftybytesforsure";
@@ -259,7 +277,13 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
     let in_removed = desktop.list_removed(&word.to_lowercase(), 100, None)?;
     note(
         "removed_long_word",
-        json!(in_removed.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>()),
+        json!(
+            in_removed
+                .items
+                .iter()
+                .map(|i| i.title.clone())
+                .collect::<Vec<_>>()
+        ),
     );
     let card_now = desktop.get_task(&card.id)?.ok_or(TaskError::NotFound)?;
     desktop.set_task_removed(SetRemoved {

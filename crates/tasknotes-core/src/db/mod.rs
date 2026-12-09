@@ -720,7 +720,7 @@ mod tests {
         let values: Vec<i64> = (0..=MAX_PARAMETERS as i64).collect();
         let too_many = conn.execute(&format!("SELECT {marks}"), params_from_iter(values));
         assert!(too_many.is_err());
-        let six = vec!["SELECT 1"; MAX_COMPOUND_SELECT + 1].join(" UNION ALL ");
+        let six = ["SELECT 1"; MAX_COMPOUND_SELECT + 1].join(" UNION ALL ");
         assert!(conn.query_row(&six, (), |r| r.get::<_, i64>(0)).is_err());
         let long = "x".repeat(MAX_LIKE_PATTERN_BYTES + 1);
         assert!(

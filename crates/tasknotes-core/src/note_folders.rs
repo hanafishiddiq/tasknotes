@@ -441,12 +441,12 @@ impl TaskStore {
         input: &ReorderNoteFolder,
         action: AuditAction,
     ) -> Result<NoteFolder, TaskError> {
-        require_current(&tx, old, input.expected_revision)?;
+        require_current(tx, old, input.expected_revision)?;
         if parent_id != old.parent_id.as_deref() {
-            require_destination(&tx, old, parent_id)?;
+            require_destination(tx, old, parent_id)?;
         }
         let after_id = input.after_id.as_deref();
-        if !manual_order::place(&tx, Siblings::folders(parent_id), &old.id, after_id)? {
+        if !manual_order::place(tx, Siblings::folders(parent_id), &old.id, after_id)? {
             return Err(TaskError::NoteFolderUnchanged);
         }
         let placed = write_folder(tx, old, parent_id, &old.name)?;

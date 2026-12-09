@@ -116,15 +116,15 @@ impl TaskStore {
     pub fn show_task_in(&self, input: ShowTaskIn) -> Result<Task, TaskError> {
         self.audited(AuditAction::TaskShowIn, input, |input| {
             self.write(|tx| {
-                let task = self.task_for_write(&tx, &input)?;
-                crate::organization::require_active_list(&tx, &input.list_id)?;
+                let task = self.task_for_write(tx, &input)?;
+                crate::organization::require_active_list(tx, &input.list_id)?;
                 if task.list_id.as_deref() == Some(input.list_id.as_str())
                     || task.also_in.contains(&input.list_id)
                 {
                     return Err(TaskError::TaskUnchanged);
                 }
                 let now = current_millis()?;
-                let top = top_of(&tx, &input.list_id)?;
+                let top = top_of(tx, &input.list_id)?;
                 tx.execute(
                     "INSERT INTO task_list_links (task_id, list_id, position, linked_at)
                  VALUES (?1, ?2, ?3, ?4)
@@ -142,7 +142,7 @@ impl TaskStore {
     pub fn hide_task_from(&self, input: ShowTaskIn) -> Result<Task, TaskError> {
         self.audited(AuditAction::TaskHideFrom, input, |input| {
             self.write(|tx| {
-            let task = self.task_for_write(&tx, &input)?;
+            let task = self.task_for_write(tx, &input)?;
             let now = current_millis()?;
             if task.also_in.contains(&input.list_id) {
                 tx.execute(
@@ -158,7 +158,7 @@ impl TaskStore {
                     params![task.id, next],
                     |row| row.get(0),
                 )?;
-                forget_link(&tx, &task.id, next)?;
+                forget_link(tx, &task.id, next)?;
                 tx.execute(
                     "UPDATE tasks SET list_id = ?2, position = ?3 WHERE id = ?1",
                     params![task.id, next, position],

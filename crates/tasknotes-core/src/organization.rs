@@ -822,12 +822,12 @@ impl TaskStore {
         input: &ReorderList,
         action: AuditAction,
     ) -> Result<List, TaskError> {
-        require_current(&tx, old, input.expected_revision)?;
+        require_current(tx, old, input.expected_revision)?;
         if parent_id != old.parent_id.as_deref() {
-            require_list_destination(&tx, old, parent_id)?;
+            require_list_destination(tx, old, parent_id)?;
         }
         let after_id = input.after_id.as_deref();
-        if !manual_order::place(&tx, Siblings::lists(parent_id), &old.id, after_id)? {
+        if !manual_order::place(tx, Siblings::lists(parent_id), &old.id, after_id)? {
             return Err(TaskError::ListUnchanged);
         }
         tx.execute(
