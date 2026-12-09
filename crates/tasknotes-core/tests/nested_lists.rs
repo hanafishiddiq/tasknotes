@@ -691,7 +691,7 @@ fn back_to_v20(db: &Path) {
              CREATE UNIQUE INDEX lists_active_name ON lists(name COLLATE NOCASE)
                WHERE removed_at IS NULL;
              CREATE INDEX lists_manual_order ON lists(position, id);
-             PRAGMA user_version = 20;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 20;",
         )
         .unwrap();
 }

@@ -103,7 +103,7 @@ fn back_to_v15(db: &Path) {
          ALTER TABLE lists DROP COLUMN position;
          ALTER TABLE note_folders DROP COLUMN position;
          CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-         PRAGMA user_version = 15;",
+         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 15;",
     )
     .unwrap();
 }

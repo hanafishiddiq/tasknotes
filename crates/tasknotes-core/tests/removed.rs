@@ -298,7 +298,7 @@ fn v8_database(db: &Path) -> (String, String) {
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
              DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
-             PRAGMA user_version = 8;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 8;",
         )
         .unwrap();
     (travel.id, packing.id)
@@ -953,4 +953,41 @@ fn the_removed_view_can_be_searched_across_every_kind() {
         store.list_removed("roses", 2, first.next_cursor.as_deref()),
         Err(TaskError::InvalidRemovedCursor)
     ));
+}
+
+/// Batch 6, Ticket 01, Step 0 rule 3: a Durable Object refuses LIKE
+/// patterns over 50 bytes, so Removed matches names without LIKE. A word
+/// longer than that still finds the List and the folder it is in.
+#[test]
+fn a_word_longer_than_a_like_pattern_still_finds_removed_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(&dir.path().join("long-word.db"));
+    let word = "Synthetictestingwordthatislongerthanfiftybytesforsure";
+    assert!(word.len() > 50);
+    let list = store
+        .create_list(CreateList {
+            name: format!("Archive {word}"),
+        })
+        .unwrap();
+    set_list(&store, &list, true);
+    let folder = store
+        .create_note_folder(CreateNoteFolder {
+            name: format!("{word} notes"),
+            parent_id: None,
+        })
+        .unwrap();
+    store
+        .set_note_folder_removed(SetRemoved {
+            id: folder.id.clone(),
+            expected_revision: folder.revision,
+            removed: true,
+        })
+        .unwrap();
+
+    let mut found = removed_titles(&store, &word.to_lowercase());
+    found.sort();
+    assert_eq!(
+        found,
+        vec![format!("Archive {word}"), format!("{word} notes")]
+    );
 }

@@ -600,7 +600,7 @@ fn back_to_v17(db: &Path) {
          ALTER TABLE lists DROP COLUMN color;
          ALTER TABLE note_folders DROP COLUMN icon;
          ALTER TABLE note_folders DROP COLUMN color;
-         PRAGMA user_version = 17;",
+         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 17;",
     )
     .unwrap();
 }

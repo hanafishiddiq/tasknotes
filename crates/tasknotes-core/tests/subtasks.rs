@@ -324,8 +324,10 @@ fn a_v24_database_gains_checklists_and_keeps_its_tasks() {
     let plan = task(&store_at(&path), "Synthetic older plan");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("DROP TABLE task_subtasks; PRAGMA user_version = 24;")
-            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE task_subtasks; DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 24;",
+        )
+        .unwrap();
     }
     let store = store_at(&path);
     let version: i64 = rusqlite::Connection::open(&path)

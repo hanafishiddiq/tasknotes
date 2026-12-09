@@ -273,7 +273,7 @@ fn v5_database(db: &Path) -> Task {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version = 5;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 5;",
         )
         .unwrap();
     task

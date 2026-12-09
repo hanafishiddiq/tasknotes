@@ -546,7 +546,7 @@ fn back_to_v19(db: &Path) {
                WHERE removed_at IS NULL;
              CREATE INDEX lists_manual_order ON lists(position, id);
              DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position;
-             DROP TABLE view_sorts; PRAGMA user_version = 19;",
+             DROP TABLE view_sorts; DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 19;",
         )
         .unwrap();
 }

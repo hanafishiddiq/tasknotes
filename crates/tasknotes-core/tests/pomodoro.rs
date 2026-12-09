@@ -523,7 +523,7 @@ fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
              ALTER TABLE pomodoro_sessions ADD COLUMN stopped_after_seconds INTEGER
                CHECK (stopped_after_seconds IS NULL
                       OR (outcome = 'stopped' AND stopped_after_seconds BETWEEN 0 AND planned_seconds));
-             PRAGMA user_version = 23;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 23;",
         )
         .unwrap();
         for (id, outcome, after) in [
@@ -579,7 +579,7 @@ fn a_v22_database_keeps_its_sessions_without_an_offset_or_stop_time() {
         db.execute_batch(
             "ALTER TABLE pomodoro_sessions DROP COLUMN stopped_after_seconds;
              ALTER TABLE pomodoro_sessions DROP COLUMN utc_offset_seconds;
-             PRAGMA user_version = 22;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 22;",
         )
         .unwrap();
         for (id, outcome) in [("old-finished", "finished"), ("old-stopped", "stopped")] {
@@ -637,7 +637,7 @@ fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
              CREATE INDEX lists_manual_order ON lists(position, id);
              DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position;
              DROP TABLE view_sorts;
-             PRAGMA user_version = 19;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 19;",
         )
         .unwrap();
     }

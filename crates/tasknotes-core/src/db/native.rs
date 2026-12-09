@@ -238,6 +238,7 @@ pub struct Transaction<'conn> {
 
 impl Transaction<'_> {
     pub fn commit(self) -> Result<()> {
+        super::check_deferred_foreign_keys(&self)?;
         Ok(self.raw.commit()?)
     }
 

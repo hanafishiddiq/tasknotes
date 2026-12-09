@@ -88,7 +88,7 @@ fn a_v10_database_keeps_its_notes_visible_to_ai_after_gaining_the_flag() {
          DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
              DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
-             PRAGMA user_version = 10;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 10;",
     )
     .unwrap();
     drop(conn);

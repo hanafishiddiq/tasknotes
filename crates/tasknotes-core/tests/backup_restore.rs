@@ -309,7 +309,7 @@ fn a_file_that_is_not_a_tasknotes_database_or_is_newer_is_refused() {
             Contents::NewerSchema => {
                 rusqlite::Connection::open(&path)
                     .unwrap()
-                    .execute_batch("PRAGMA user_version = 99;")
+                    .execute_batch("UPDATE schema_meta SET version = 99; PRAGMA user_version = 99;")
                     .unwrap();
             }
         }
@@ -1010,7 +1010,7 @@ fn a_backup_from_an_older_schema_is_upgraded_on_restore() {
                  CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
                  DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
                  {older}
-                 PRAGMA user_version = {version};"
+                 DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = {version};"
             ))
             .unwrap();
         reseal(&fx, &backup);

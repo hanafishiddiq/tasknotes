@@ -574,15 +574,66 @@ impl Connection {
 // `PRAGMA user_version`)
 // ---------------------------------------------------------------------------
 
+/// The table that holds the schema version from v29 on.
+pub const SCHEMA_META_SQL: &str =
+    "CREATE TABLE schema_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)";
+
 /// The schema version a database is at: `schema_meta` once it exists, else
 /// the version an older native file kept in `PRAGMA user_version`, else 0.
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     if conn.has_table("schema_meta")? {
-        return conn.query_row("SELECT version FROM schema_meta WHERE id = 1", (), |row| {
-            row.get(0)
-        });
+        return Ok(conn
+            .query_row("SELECT version FROM schema_meta WHERE id = 1", (), |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or(0));
     }
     conn.legacy_user_version()
+}
+
+/// The migrations up to v28 end their SQL with `PRAGMA user_version = N;`,
+/// which a Durable Object refuses. The SQL stays as it shipped; a backend
+/// that cannot run the pragma takes it out here and records the version
+/// with `set_schema_version` instead. Returns the SQL without the pragma
+/// and the version it named, if any.
+pub fn split_version_pragma(sql: &str) -> (std::borrow::Cow<'_, str>, Option<i64>) {
+    const PRAGMA: &str = "PRAGMA user_version = ";
+    let Some(start) = sql.find(PRAGMA) else {
+        return (std::borrow::Cow::Borrowed(sql), None);
+    };
+    let digits_from = start + PRAGMA.len();
+    let digits_len = sql[digits_from..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    let Ok(version) = sql[digits_from..digits_from + digits_len].parse() else {
+        return (std::borrow::Cow::Borrowed(sql), None);
+    };
+    let mut end = digits_from + digits_len;
+    if sql[end..].starts_with(';') {
+        end += 1;
+    }
+    let rest = format!("{}{}", &sql[..start], &sql[end..]);
+    (std::borrow::Cow::Owned(rest), Some(version))
+}
+
+/// Keys whose check `defer_foreign_keys` put off are checked before the
+/// transaction commits. A Durable Object resets itself when a deferred key
+/// is still broken at commit (Ticket 01, Step 0, rule 1), so the core
+/// refuses the change first, with the error SQLite gives, on both backends.
+pub(crate) fn check_deferred_foreign_keys(conn: &Connection) -> Result<()> {
+    let deferred: i64 = conn.query_row("PRAGMA defer_foreign_keys", (), |row| row.get(0))?;
+    if deferred == 0 {
+        return Ok(());
+    }
+    if conn.run("PRAGMA foreign_key_check", Vec::new())?.rows.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Sqlite {
+        code: ErrorCode::Constraint,
+        message: "FOREIGN KEY constraint failed".into(),
+    })
 }
 
 /// Records that a migration reached `version`, inside its transaction.
@@ -596,4 +647,79 @@ pub fn set_schema_version(conn: &Connection, version: i64) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_pragma_is_taken_out_of_shipped_migration_sql() {
+        let (rest, version) = split_version_pragma(
+            "ALTER TABLE tasks ADD COLUMN x TEXT;\n         PRAGMA user_version = 17;",
+        );
+        assert_eq!(version, Some(17));
+        assert_eq!(rest, "ALTER TABLE tasks ADD COLUMN x TEXT;\n         ");
+        let (alone, version) = split_version_pragma("PRAGMA user_version = 8;");
+        assert_eq!((alone.as_ref(), version), ("", Some(8)));
+        let (same, version) = split_version_pragma("CREATE TABLE t (a)");
+        assert_eq!((same.as_ref(), version), ("CREATE TABLE t (a)", None));
+    }
+
+    fn keyed() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.enable_foreign_keys().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tags (name TEXT PRIMARY KEY);
+             CREATE TABLE task_tags (tag_name TEXT NOT NULL REFERENCES tags(name));
+             INSERT INTO tags VALUES ('a');
+             INSERT INTO task_tags VALUES ('a');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_key_left_broken_after_deferring_is_refused_before_commit() {
+        let mut conn = keyed();
+        let tx = conn.transaction().unwrap();
+        tx.defer_foreign_keys().unwrap();
+        tx.execute("UPDATE task_tags SET tag_name = 'b'", ()).unwrap();
+        let error = tx.commit().unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::Constraint), "{error}");
+        let kept: String = conn
+            .query_row("SELECT tag_name FROM task_tags", (), |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "a", "the change was rolled back");
+    }
+
+    #[test]
+    fn a_key_mended_before_commit_commits() {
+        let mut conn = keyed();
+        let tx = conn.transaction().unwrap();
+        tx.defer_foreign_keys().unwrap();
+        tx.execute("UPDATE task_tags SET tag_name = 'b'", ()).unwrap();
+        tx.execute("UPDATE tags SET name = 'b'", ()).unwrap();
+        tx.commit().unwrap();
+        let moved: String = conn
+            .query_row("SELECT tag_name FROM task_tags", (), |r| r.get(0))
+            .unwrap();
+        assert_eq!(moved, "b");
+    }
+
+    #[test]
+    fn native_connections_carry_the_durable_object_limits() {
+        let conn = Connection::open_in_memory().unwrap();
+        let marks = vec!["?"; MAX_PARAMETERS + 1].join(",");
+        let values: Vec<i64> = (0..=MAX_PARAMETERS as i64).collect();
+        let too_many = conn.execute(&format!("SELECT {marks}"), params_from_iter(values));
+        assert!(too_many.is_err());
+        let six = vec!["SELECT 1"; MAX_COMPOUND_SELECT + 1].join(" UNION ALL ");
+        assert!(conn.query_row(&six, (), |r| r.get::<_, i64>(0)).is_err());
+        let long = "x".repeat(MAX_LIKE_PATTERN_BYTES + 1);
+        assert!(
+            conn.query_row("SELECT 'a' LIKE ?1", params![long], |r| r.get::<_, i64>(0))
+                .is_err()
+        );
+    }
 }

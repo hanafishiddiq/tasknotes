@@ -661,7 +661,7 @@ fn v3_to_v4_migration_failure_rolls_back_ddl_and_preserves_task_history() {
              -- and ALTER TABLE in the transaction, to prove that partial writes roll back.
              CREATE TABLE tags(name TEXT PRIMARY KEY);
              DROP TABLE IF EXISTS audit_entries; DROP TABLE IF EXISTS bulk_requests; DROP TABLE IF EXISTS retired_revisions; DROP TABLE IF EXISTS pomodoro_sessions;
-             PRAGMA user_version = 3;"
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 3;"
         )).unwrap();
     }
 
@@ -1036,7 +1036,7 @@ fn opening_a_v7_database_merges_tags_that_now_fold_alike() {
          ALTER TABLE progress_entries DROP COLUMN wont_do;
          DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version = 7;",
+             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 7;",
         second.id, both.id
     ))
     .unwrap();

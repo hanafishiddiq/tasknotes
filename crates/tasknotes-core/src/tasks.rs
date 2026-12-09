@@ -997,7 +997,7 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1268,6 +1268,22 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         crate::search::migrate_v28(&migration)?;
         migration.commit()?;
     }
+    if version < 29 {
+        let migration = connection.transaction()?;
+        migrate_v29(&migration)?;
+        migration.commit()?;
+    }
+    Ok(())
+}
+
+/// Schema v29 (batch 6, ADR 0015): the version moves into `schema_meta`,
+/// because a Durable Object refuses `PRAGMA user_version`. Files keep
+/// `user_version` in step, so an older Tasknotes still refuses a newer file.
+/// No row of the user's data changes.
+fn migrate_v29(migration: &Transaction) -> Result<(), TaskError> {
+    migration.execute_batch(crate::db::SCHEMA_META_SQL)?;
+    migration.execute("INSERT INTO schema_meta (id, version) VALUES (1, 29)", ())?;
+    crate::db::set_schema_version(migration, 29)?;
     Ok(())
 }
 

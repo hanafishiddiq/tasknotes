@@ -309,7 +309,7 @@ fn back_to_v16(db: &Path) {
          ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
          DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position; DROP TABLE view_sorts; ALTER TABLE tasks DROP COLUMN wont_do_from; ALTER TABLE tasks DROP COLUMN wont_do; ALTER TABLE progress_entries DROP COLUMN previous_wont_do;
          ALTER TABLE progress_entries DROP COLUMN wont_do;
-         PRAGMA user_version = 16;",
+         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 16;",
     )
     .unwrap();
 }
