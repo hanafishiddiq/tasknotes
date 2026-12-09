@@ -1,0 +1,19 @@
+schema_version: 29
+schema: ["index audit_entries_entity","index bulk_requests_pending","index lists_manual_order","index lists_parent","index lists_removed_order","index lists_sibling_name","index note_folders_manual_order","index note_folders_removed_order","index note_folders_sibling_name","index notes_all_order","index notes_folder_order","index notes_removed_order","index pomodoro_sessions_started","index pomodoro_sessions_task","index progress_entries_task_sequence","index task_images_task","index task_list_links_list","index task_note_links_note_order","index task_note_links_task_order","index task_subtasks_order","index task_tags_tag_name","index tasks_created_order","index tasks_custom_order","index tasks_list_created","index tasks_open_difficulty_order","index tasks_open_priority_order","index tasks_removed_order","index tasks_status_newest_order","table audit_entries","table bulk_requests","table database_epoch","table lists","table note_folders","table notes","table notes_fts","table notes_fts_config","table notes_fts_data","table notes_fts_docsize","table notes_fts_idx","table pomodoro_sessions","table progress_entries","table progress_fts","table progress_fts_config","table progress_fts_content","table progress_fts_data","table progress_fts_docsize","table progress_fts_idx","table retired_revisions","table schema_meta","table tags","table task_fields_fts","table task_fields_fts_config","table task_fields_fts_content","table task_fields_fts_data","table task_fields_fts_docsize","table task_fields_fts_idx","table task_images","table task_list_links","table task_note_links","table task_subtasks","table task_tags","table tasks","table view_sorts","trigger audit_entries_append_only_delete","trigger audit_entries_append_only_update","trigger notes_fts_delete","trigger notes_fts_insert","trigger notes_fts_update","trigger pomodoro_sessions_append_only_delete","trigger pomodoro_sessions_append_only_update","trigger progress_fts_insert","trigger tasks_fts_delete","trigger tasks_fts_insert","trigger tasks_fts_update"]
+integers: ["integer","7",3,"9007199254740993",1]
+progress: [40,2,"in_progress"]
+stale_update: "revision_conflict"
+card_after_refusal: ["Renew library card",1]
+audit: ["task.update rejected","task.change applied","task.create applied","task.create applied","list.create applied"]
+respelled_everywhere: [["ADMIN"],4]
+tags: [["admin","Town"],["admin"],["ADMIN","Town"],"2026-12-31"]
+pages: [100,32,65]
+task_search: ["Buy café beans"]
+note_search: [["Dessert","Dessert A \u0002crème\u0003 \u0002brûlée\u0003 after the café, then the long walk home."]]
+subtasks: ["Find the card","Fill the form","Take a photo"]
+also_in: 1
+bulk_requested: [3,3,1]
+bulk_applied: ["applied",3]
+into_removed_list: "removed"
+removed_long_word: ["Archive Synthetictestingwordthatislongerthanfiftybytesforsure"]
+removed_count: 6

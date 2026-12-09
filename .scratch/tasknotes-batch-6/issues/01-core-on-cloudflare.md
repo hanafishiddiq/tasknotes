@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0 done; step 1, the storage seam, under way)
+**Implementation:** in progress (Step 0 done; step 1, the storage seam and migrations, done except the full suite on the Durable Object; commands and feed, Worker API, time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -20,7 +20,7 @@ Write the results to the ticket's Comments with the evidence (commands, output).
 ## Acceptance criteria
 
 - [ ] **Storage seam.** A `Db` seam in the core with two backends: rusqlite (native, unchanged behaviour) and Durable Object `SqlStorage` (wasm32). No module outside the backends names rusqlite or `SqlStorage`. The full existing core suite passes on rusqlite, and runs green against the Durable Object backend through a Miniflare harness. Tests that only exist for file backups are marked native-only, with a reason.
-- [ ] **Migrations.** The version lives in a `schema_meta` table on both backends. A v28 database opened by the new core upgrades without changing any row, as with every earlier migration.
+- [x] **Migrations.** The version lives in a `schema_meta` table on both backends. A v28 database opened by the new core upgrades without changing any row, as with every earlier migration.
 - [ ] **Commands and feed.**
   - A command envelope `{command, args, read_revision, client_change_id}` runs one core write in one transaction.
   - The applied change appends its changed rows to a change feed with a gap-free sequence number.
@@ -167,3 +167,48 @@ The core must return errors on the Durable Object path, never panic. The Worker 
 - One request in the first remote run got 403 right after `wrangler secret put`, probably while the new version was still rolling out. The rerun was clean, and its output is the one recorded.
 
 **Verdict: go.** Nothing found needs the VPS fallback. Step 1 builds the `Db` seam with rules 1–5 in the Durable Object backend and in the four chunk and LIKE sites, each with a test.
+
+### 2026-12-09 · Step 1: the storage seam, and the core running inside a Durable Object
+
+The owner accepted the GO verdict and its five rules on 2026-12-09 ("Yes, go on to step 1").
+
+**Done.** Commits `9123fc8`, `6ff9cb9`, `f2cbd5c` and the harness commit after them, on `feat/batch6-01-go-no-go`.
+- **The seam.** The `crates/tasknotes-core/src/db/` module has a native backend (rusqlite) and a Durable Object backend (`durable.rs`, its own wasm-bindgen bindings to `ctx.storage.sql.exec` and `transactionSync`, no workers-rs in the core). Only `src/db/` names rusqlite. The core builds for `wasm32-unknown-unknown` with no errors or warnings.
+- **Closure-form writes.** All 49 write sites now go through `TaskStore::write` (commit on `Ok`) or `TaskStore::rehearse` (always rolled back, for Bulk Change previews).
+- **The five rules:**
+  1. Deferred keys are checked before commit.
+  2. Every `IN` list is chunked at 100.
+  3. Removed uses `instr`, not LIKE.
+  4. Integers bind as text and are written `CAST(?N AS INTEGER)`.
+  5. The storage layer has no unwrap or panic.
+- **The limits are on for native connections too** (100 parameters, 5 compound SELECTs, 50-byte LIKE). With them on, the native suite failed at exactly the sites Step 0 predicted, and now passes.
+- **Schema v29: `schema_meta`.** A v28 file upgrades without changing any row (`tests/schema_meta.rs`). Test fixtures that fake an older file now drop `schema_meta`, as a real older file has none.
+- **Native only, for now:** file Backups and restore, exports written to files, the AI access file and the upgrade lock. ADR 0020 replaces them with R2 and Snapshots.
+
+**Evidence**
+```bash
+cd crates/tasknotes-core
+cargo test                                   # 463 passed, 0 failed
+cargo test --features conformance            # 464 passed, 0 failed
+cargo check --target wasm32-unknown-unknown  # 0 errors, 0 warnings
+cd ../tasknotes-do-harness && npm test
+# conformance: the Durable Object report matches the native one (19 lines, 196 ms)
+```
+
+The conformance scenario (`src/conformance.rs`) runs the same steps on a file and inside a Durable Object in Miniflare:
+- the schema (73 objects, version 29);
+- integer binding, including 2^53+1;
+- a refused stale write that leaves a rejected Audit Entry;
+- a Tag respelled under deferred keys;
+- 130 Tasks read across 100-parameter chunks;
+- accent-folded Task and Note search with snippets;
+- subtasks, Also In, and a Bulk Change from MCP that is rehearsed and then approved;
+- a write into a Removed List that leaves nothing behind;
+- a 53-byte word in Removed.
+
+The two reports must be equal. A mutation check proves the harness can fail: with rule 4 switched off (integers bound as JS numbers), the Durable Object run fails with `column 2 holds real, not integer`. Before the `integers` line was added, that mutation passed unnoticed, because column affinity hides REAL integers. The Worker wasm is 861,575 bytes, 297,069 bytes gzipped (Workers limit: 3 MB compressed on Free, 10 MB on Paid).
+
+**Not done in this step**
+- **The full 463-test suite does not run on the Durable Object yet.** The tests open files directly. Running them online needs a store that sends each call through the Worker's command envelope (the next step), so this box stays open.
+- The other acceptance items are not started: commands and feed, the Worker API, time zone, images on R2, Snapshots, audit `web`, and the 5,000-Task numbers.
+

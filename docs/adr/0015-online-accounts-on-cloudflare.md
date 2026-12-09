@@ -1,6 +1,6 @@
 # Tasknotes is online: one database per Account, on Cloudflare
 
-Status: accepted (2026-12-09, batch 6 design, owner decisions Q1, Q2, Q5, Q6, Q8); not built yet.
+Status: accepted (2026-12-09, batch 6 design, owner decisions Q1, Q2, Q5, Q6, Q8); being built in Ticket 01 (see Implementation).
 
 Until batch 6, Tasknotes was local-only: one person, no account, no cloud and no network listener (v1 spec "Out of scope", `docs/planning/DECISIONS.md`, PRODUCT.md "Offline, no account, no cloud in v1", AGENTS.md "Do not silently introduce … cloud sync, or network exposure"). The owner asked for a Database Online per account, a website, a Windows version and assigning Tasks to people. This ADR records that conflict with those invariants and the owner's explicit approval of the change.
 
@@ -38,3 +38,30 @@ These facts come from primary sources, checked on 2026-12-09: the SQLite storage
   - Unchanged: the Removed disposition, revision checks and transactions, one core for every interface, Exclude from AI, and a public repository with synthetic fixtures.
 - **Repository.** It stays public. Worker code is public; the Google client secret, session signing keys and the updater key live in Cloudflare and GitHub secrets, never in the repository.
 - **Deploys.** Every deploy to `tasknotes.adamaja.store` and every release is production and needs the owner's "ya".
+
+## Implementation
+
+### Step 0 (2026-12-09): go
+
+A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with accents, and the v28 schema. It also turned up five rules, which the owner accepted on 2026-12-09. Evidence: Ticket 01 Comments and `.scratch/tasknotes-batch-6/spike-01-go-no-go/`.
+
+### The storage seam (Ticket 01, step 1)
+
+- **One module talks to SQLite.** That module is `crates/tasknotes-core/src/db/`; nothing outside it names rusqlite or the Durable Object. Its interface keeps rusqlite's shape (`Connection`, `Transaction`, `params!`, `Row::get`, `OptionalExtension`), so the domain code reads the same on both backends.
+  - **`native.rs`** wraps rusqlite. It serves files: Device Copies, the CLI, MCP, the tests and the one-time move.
+  - **`durable.rs`** serves an Account's database online. It has its own wasm-bindgen bindings to `ctx.storage.sql.exec` and `transactionSync`. The core does not depend on workers-rs, and the Worker hands it `ctx.storage` (`TaskStore::on_durable_object`).
+- **Writes are closures.** A Durable Object can only run a transaction around a callback, so every change goes through `TaskStore::write(|tx| …)`, which commits on `Ok` and rolls back on `Err`. A Bulk Change preview goes through `TaskStore::rehearse(|tx| …)`, which always rolls back. On a file these are `begin_write` with an IMMEDIATE transaction, as before.
+- **Durable Object limits hold on files too.** A native connection allows 100 bound parameters, 5 compound SELECT terms and 50-byte LIKE patterns. Any statement that would fail online therefore fails in the native suite. The suite caught every site that Step 0 predicted:
+  - Tag hydration, subtask counts, Also In and export now chunk at 100;
+  - the Note snippet query chunks at 99, because its MATCH term takes one parameter;
+  - Removed matches names with `instr(lower(name), lower(?))`.
+- **The version lives in `schema_meta`** (schema v29). Files also keep `PRAGMA user_version` in step, so an older Tasknotes still refuses a newer file. The shipped v1–v28 migration SQL is unchanged: on a Durable Object its `PRAGMA user_version = N` is taken out and recorded in `schema_meta`, and a new database migrates in one transaction.
+- **The five Step 0 rules:**
+  1. A transaction that deferred keys runs `foreign_key_check` before it commits, and is refused if a key is broken.
+  2. `IN` lists are chunked at 100 parameters.
+  3. Removed name search uses `instr`, not LIKE.
+  4. Integers are bound as decimal text and written `CAST(?N AS INTEGER)`, so every i64 is exact.
+  5. The storage layer neither unwraps nor panics. The domain code has one `expect`: it reads the Style allow-list that is compiled into the binary, and a test checks that list. Slice indexing is not audited. The Worker step still needs a guard that answers a request even after a panic.
+- **Native only.** These stay native, until Snapshots on R2 replace them (ADR 0020): file Backups and restore, exports written to files, the AI access file and the upgrade lock.
+- **Proof.** One scenario, `tasknotes_core::conformance`, runs on a file (`tests/conformance.rs`) and inside a Durable Object in Miniflare (`crates/tasknotes-do-harness`). Both runs must produce the same report, line for line.
+

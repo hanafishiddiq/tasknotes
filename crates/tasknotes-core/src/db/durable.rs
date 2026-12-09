@@ -12,7 +12,7 @@
 //! - A key left broken at commit resets the object, so deferred keys are
 //!   checked before the callback returns.
 //! - A panic inside `transactionSync` rolls back but hangs the request: no
-//!   code here panics.
+//!   code here unwraps or panics (the Worker still guards the request).
 
 use std::ops::Deref;
 
