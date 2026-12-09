@@ -1,14 +1,18 @@
 //! The main window opens where it was last left (batch 5, Ticket 05): its size
-//! and place are followed as the person moves and resizes it, written when the
-//! window closes or hides and when Tasknotes quits, and put back at launch.
+//! and place are followed as the person moves and resizes it, written within a
+//! second of a change, when the window closes or hides and when Tasknotes
+//! quits, and put back at launch before the window first shows.
 //!
 //! Full screen is never restored: while the window is in full screen (or in the
 //! Dock) its frame is not followed, so the place kept is the last ordinary one.
-//! A saved place that no connected screen shows, or one smaller than the
-//! window's minimum, is ignored and the window opens centred at its default size.
+//! A saved place whose title bar no connected screen fully shows, or one
+//! smaller than the window's minimum, is ignored and the window opens centred
+//! at its default size. A saved size larger than its screen is cut to fit.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -21,8 +25,9 @@ pub const PLACE_FILE: &str = "window-place.json";
 
 const MAIN_WINDOW: &str = "main";
 
-/// How much of the title bar must lie on a screen for a saved place to count:
-/// enough to see the window and drag it.
+/// How much of the title bar must lie on a screen's usable area (below the
+/// menu bar, clear of the Dock) for a saved place to count: all of its height
+/// and enough of its width to see the window and drag it.
 const TITLE_BAR_HEIGHT: f64 = 28.0;
 const GRAB_WIDTH: f64 = 80.0;
 
@@ -36,7 +41,8 @@ pub struct Place {
     pub height: f64,
 }
 
-/// A connected screen's frame, in points.
+/// A connected screen's usable area, in points: its frame less the menu bar
+/// and the Dock.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screen {
     pub x: f64,
@@ -47,7 +53,8 @@ pub struct Screen {
 
 /// The saved place to restore, or `None` to keep the centred default: when the
 /// place is smaller than the window's minimum, or no screen shows enough of its
-/// title bar to see and drag it (the screen it was on is gone, or moved).
+/// title bar to see and drag it (the screen it was on is gone, or moved). A
+/// place larger than the screen that shows its title bar is cut to that screen.
 pub fn restorable(
     saved: Place,
     screens: &[Screen],
@@ -61,13 +68,22 @@ pub fn restorable(
         return None;
     }
     let grab = GRAB_WIDTH.min(saved.width);
-    let reachable = screens.iter().any(|screen| {
-        let across = (saved.x + saved.width).min(screen.x + screen.width) - saved.x.max(screen.x);
-        let down =
-            (saved.y + TITLE_BAR_HEIGHT).min(screen.y + screen.height) - saved.y.max(screen.y);
-        across >= grab && down > 0.0
-    });
-    reachable.then_some(saved)
+    let across = |screen: &Screen| {
+        (saved.x + saved.width).min(screen.x + screen.width) - saved.x.max(screen.x)
+    };
+    let screen = screens
+        .iter()
+        .filter(|screen| {
+            across(screen) >= grab
+                && saved.y >= screen.y
+                && saved.y + TITLE_BAR_HEIGHT <= screen.y + screen.height
+        })
+        .max_by(|a, b| across(a).total_cmp(&across(b)))?;
+    Some(Place {
+        width: saved.width.min(screen.width).max(min_width),
+        height: saved.height.min(screen.height).max(min_height),
+        ..saved
+    })
 }
 
 /// A missing, unreadable or malformed file means there is no saved place.
@@ -91,25 +107,54 @@ pub fn save_place(path: &Path, place: &Place) -> std::io::Result<()> {
 struct Followed {
     path: PathBuf,
     place: Mutex<Option<Place>>,
+    /// A move or resize not yet written.
+    changed: AtomicBool,
 }
 
-/// Puts the main window back where it was and starts following it.
+/// Puts the main window back where it was, shows it (it starts hidden, so it
+/// never flashes at the default place), and starts following it.
 pub fn start<R: Runtime>(app: &AppHandle<R>, data_dir: &Path) {
     let path = data_dir.join(PLACE_FILE);
     let window = app.get_webview_window(MAIN_WINDOW);
-    if let (Some(window), Some(saved)) = (&window, load_place(&path)) {
-        restore(app, window, saved);
+    let restored = match (&window, load_place(&path)) {
+        (Some(window), Some(saved)) => restore(app, window, saved),
+        _ => None,
+    };
+    // The window applies a new frame a moment later, so the restored place is
+    // the one to keep until the window reports a move.
+    let place = restored.or_else(|| {
+        window
+            .as_ref()
+            .and_then(|window| current_place(&window.as_ref().window()))
+    });
+    if let Some(window) = &window {
+        let _ = window.show();
     }
-    let place = window
-        .as_ref()
-        .and_then(|window| current_place(&window.as_ref().window()));
     app.manage(Followed {
         path,
         place: Mutex::new(place),
+        changed: AtomicBool::new(false),
+    });
+    // Moves and resizes reach the file within a second, so a crash or a forced
+    // quit keeps them too.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if let Some(followed) = app.try_state::<Followed>()
+                && followed.changed.swap(false, Ordering::Relaxed)
+            {
+                write(&followed);
+            }
+        }
     });
 }
 
-fn restore<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, saved: Place) {
+fn restore<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &WebviewWindow<R>,
+    saved: Place,
+) -> Option<Place> {
     let (min_width, min_height) = app
         .config()
         .app
@@ -129,16 +174,17 @@ fn restore<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, saved: Pla
         .iter()
         .map(screen_of)
         .collect();
-    if let Some(place) = restorable(saved, &screens, min_width, min_height) {
-        let _ = window.set_size(LogicalSize::new(place.width, place.height));
-        let _ = window.set_position(LogicalPosition::new(place.x, place.y));
-    }
+    let place = restorable(saved, &screens, min_width, min_height)?;
+    let _ = window.set_size(LogicalSize::new(place.width, place.height));
+    let _ = window.set_position(LogicalPosition::new(place.x, place.y));
+    Some(place)
 }
 
 fn screen_of(monitor: &Monitor) -> Screen {
     let scale = monitor.scale_factor();
-    let position = monitor.position().to_logical::<f64>(scale);
-    let size = monitor.size().to_logical::<f64>(scale);
+    let area = monitor.work_area();
+    let position = area.position.to_logical::<f64>(scale);
+    let size = area.size.to_logical::<f64>(scale);
     Screen {
         x: position.x,
         y: position.y,
@@ -177,6 +223,7 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             if let Some(place) = current_place(window) {
                 *followed.place.lock().unwrap_or_else(|e| e.into_inner()) = Some(place);
+                followed.changed.store(true, Ordering::Relaxed);
             }
         }
         WindowEvent::CloseRequested { .. } => {
@@ -196,10 +243,13 @@ pub fn save_on_quit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Written under the lock, so two writers never share the partial file.
 fn write(followed: &Followed) {
-    let place = *followed.place.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(place) = place {
-        let _ = save_place(&followed.path, &place);
+    let place = followed.place.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(place) = *place
+        && let Err(error) = save_place(&followed.path, &place)
+    {
+        eprintln!("Tasknotes could not keep the window's place: {error}");
     }
 }
 
@@ -255,6 +305,56 @@ mod tests {
         ] {
             assert_eq!(restorable(saved, &[LAPTOP, EXTERNAL], 760.0, 540.0), None);
         }
+    }
+
+    #[test]
+    fn a_place_larger_than_its_screen_is_cut_to_fit() {
+        // Made large on the external screen, which is gone now.
+        let saved = place(100.0, 100.0, 2400.0, 1350.0);
+        assert_eq!(
+            restorable(saved, &[LAPTOP], 760.0, 540.0),
+            Some(place(100.0, 100.0, 1512.0, 982.0))
+        );
+        // Never below the minimum, even on a smaller screen.
+        let tiny = Screen {
+            x: 0.0,
+            y: 0.0,
+            width: 700.0,
+            height: 500.0,
+        };
+        assert_eq!(
+            restorable(place(10.0, 10.0, 900.0, 640.0), &[tiny], 760.0, 540.0),
+            Some(place(10.0, 10.0, 760.0, 540.0))
+        );
+    }
+
+    #[test]
+    fn the_whole_title_bar_must_be_in_the_usable_area() {
+        // 4 points of title bar left above the Dock.
+        assert_eq!(
+            restorable(place(200.0, 978.0, 900.0, 640.0), &[LAPTOP], 760.0, 540.0),
+            None
+        );
+        // Under the menu bar: the usable area starts below it.
+        let below_menu_bar = Screen {
+            y: 33.0,
+            height: 949.0,
+            ..LAPTOP
+        };
+        assert_eq!(
+            restorable(
+                place(200.0, 20.0, 900.0, 640.0),
+                &[below_menu_bar],
+                760.0,
+                540.0
+            ),
+            None
+        );
+        let snug = place(200.0, 33.0, 900.0, 640.0);
+        assert_eq!(
+            restorable(snug, &[below_menu_bar], 760.0, 540.0),
+            Some(snug)
+        );
     }
 
     #[test]
