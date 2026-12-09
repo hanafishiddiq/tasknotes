@@ -20,14 +20,36 @@ Keputusan Han (2026-12-09): 7 item kecil dulu; Database Online per akun, versi w
   - [x] Review independen; diperbaiki: drop yang tidak mengubah urutan dalam statusnya tidak lagi memunculkan "Nothing to save"
   - [x] Draft PR #66, semua tes lulus
   - [ ] Merge ke main (menunggu "ya" Han)
-- [ ] Klik kanan Task: set Difficulty
-- [ ] Klik kanan Task: Move to List lain (termasuk sub-list)
-- [ ] Cmd+Enter di notes Task baru menyimpan
-- [ ] Foto langsung di notes Task baru
+- [ ] Klik kanan Task: set Difficulty dan Move to List lain (termasuk sub-list)
+  - [x] Menu klik kanan: submenu Difficulty dan Move to (sub-list menjorok di bawah induknya, List di Removed tidak muncul, tempat sekarang dicentang)
+  - [x] Review independen; diperbaiki: List yang belum dimuat tetap tercentang, tooltip ganda hilang, menu panjang bisa di-scroll tanpa menutup
+  - [x] Draft PR #67, semua tes lulus (1692)
+  - [ ] Merge ke main (menunggu "ya" Han)
+- [ ] Notes Task baru: foto langsung dan Cmd+Enter menyimpan
+  - [x] Inti: Task dan fotonya ditulis dalam satu transaksi; foto yang ditolak tidak meninggalkan apa pun
+  - [x] Jendela: notes Task baru memakai editor yang sama dengan Task terbuka; foto tampil sebelum Task ada; ⌘↩ menambah Task, ↩ baris baru; draf tetap ada saat gagal
+  - [x] Draft PR #69, semua tes lulus (inti, shell 81, jendela 1696)
+  - [ ] Review independen (sedang berjalan) dan perbaikannya
+  - [ ] Merge ke main (menunggu "ya" Han)
 - [ ] Jendela mengingat ukuran dan posisi terakhir
+  - [x] Disimpan saat dipindah/di-resize (dalam 1 detik), saat ditutup/disembunyikan, dan saat quit; full screen tidak dipulihkan
+  - [x] Tempat di luar layar atau di bawah ukuran minimum kembali ke tengah; ukuran lebih besar dari layar dipotong
+  - [x] Review independen dan perbaikannya; dicek native di app debug (pindah, quit, buka lagi, full screen, kill -9, di luar layar)
+  - [x] Draft PR #68, semua tes lulus
+  - [ ] Merge ke main (menunggu "ya" Han)
 - [ ] Semua PR di main, satu build ke /Applications
 - [ ] App batch 5 dicek Han
 
 ## Perlu Han lakukan
+
+- [ ] Beri "ya" untuk merge PR #64–#69 ke main
+  - Cara: balas "ya merge batch 5" di chat
+  - Menahan: Semua PR di main, satu build ke /Applications
+- [ ] Beri "ya" untuk satu build dan pasang ke /Applications (store asli di-backup dulu), lalu hapus cache build
+  - Cara: balas "ya build" di chat; selama build dan pasang, Tasknotes ditutup sebentar
+  - Menahan: Semua PR di main, satu build ke /Applications
+- [ ] Cek app batch 5 sesudah dipasang (sekitar 10 menit): ejaan Tag, sort, klik kanan, foto di Task baru + ⌘↩, jendela ingat tempat
+  - Cara: daftar langkah uji ada di laporan sesudah build
+  - Menahan: App batch 5 dicek Han
 
 ## Riwayat sesi
