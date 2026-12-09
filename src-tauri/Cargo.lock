@@ -3182,6 +3182,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

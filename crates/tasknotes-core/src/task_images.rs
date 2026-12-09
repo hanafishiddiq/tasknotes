@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::audit::AuditAction;
-use crate::tasks::{TaskError, TaskStore, current_millis};
+use crate::tasks::{CreateTask, Task, TaskError, TaskStore, current_millis, validated_text};
 
 /// The largest image kept: a screenshot or a phone photo fits.
 pub const TASK_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -36,6 +36,26 @@ pub struct AddTaskImage {
     pub task_id: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
+}
+
+/// An image pasted into the notes of a Task not yet added (batch 5, Ticket
+/// 04). The notes already name it by `key`, a fresh UUID the shell gave it,
+/// as `![image](tasknotes-image:KEY)`; it is kept under that id.
+#[derive(Debug, Clone)]
+pub struct DraftImage {
+    pub key: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Whether `bytes` may be kept as an image of `media_type`: one of the four
+/// kinds, by its own signature, and at most 10 MB. The window checks a draft
+/// image with this as it is pasted, before any Task exists.
+pub fn check_image(media_type: &str, bytes: &[u8]) -> Result<(), TaskError> {
+    if bytes.is_empty() || bytes.len() > TASK_IMAGE_BYTES || !is_image(media_type, bytes) {
+        return Err(TaskError::InvalidTaskImage);
+    }
+    Ok(())
 }
 
 /// The Markdown that shows image `id` in a Task's notes.
@@ -99,12 +119,7 @@ impl TaskStore {
     /// Keeps an image for a Task's notes; the caller writes its reference
     /// (`image_reference`) into the notes. The Task itself is not written.
     pub fn add_task_image(&self, input: AddTaskImage) -> Result<TaskImage, TaskError> {
-        if input.bytes.is_empty()
-            || input.bytes.len() > TASK_IMAGE_BYTES
-            || !is_image(&input.media_type, &input.bytes)
-        {
-            return Err(TaskError::InvalidTaskImage);
-        }
+        check_image(&input.media_type, &input.bytes)?;
         let now = current_millis()?;
         let mut conn = self.connect()?;
         let tx = self.begin_write(&mut conn)?;
@@ -126,6 +141,46 @@ impl TaskStore {
         self.audit_applied(&tx, AuditAction::TaskImageAdd, &image.id, None)?;
         tx.commit()?;
         Ok(image)
+    }
+
+    /// Adds a Task whose notes show images pasted before it existed, all in
+    /// one transaction: a refused image, a refused List or notes too long
+    /// leave nothing behind. Each draft is kept under its own key, a fresh
+    /// UUID the shell gave it, which the notes already name; so a copy pasted
+    /// into another Task's notes before this one was added shows too. A draft
+    /// the notes no longer show (pasted, then deleted) is not kept.
+    pub fn create_task_with_images(
+        &self,
+        input: CreateTask,
+        list_id: Option<&str>,
+        images: Vec<DraftImage>,
+    ) -> Result<Task, TaskError> {
+        let (title, description) = validated_text(&input.title, &input.description)?;
+        let mut kept = Vec::new();
+        for image in images {
+            check_image(&image.media_type, &image.bytes)?;
+            if Uuid::parse_str(&image.key).is_err() {
+                return Err(TaskError::InvalidTaskImage);
+            }
+            // The closing parenthesis names this image and no longer id.
+            if description.contains(&format!("({IMAGE_SCHEME}{})", image.key)) {
+                kept.push(image);
+            }
+        }
+        let now = current_millis()?;
+        let mut conn = self.connect()?;
+        let tx = self.begin_write(&mut conn)?;
+        let task = self.insert_new_task(&tx, title, description, list_id, now)?;
+        for image in kept {
+            tx.execute(
+                "INSERT INTO task_images (id, task_id, media_type, bytes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![image.key, task.id, image.media_type, image.bytes, now],
+            )?;
+            self.audit_applied(&tx, AuditAction::TaskImageAdd, &image.key, None)?;
+        }
+        tx.commit()?;
+        Ok(task)
     }
 
     /// An image and its bytes, whatever its Task's disposition: a Removed

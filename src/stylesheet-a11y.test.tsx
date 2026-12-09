@@ -58,7 +58,6 @@ describe("Stylesheet accessibility", () => {
       ".toolbar-search input": [".toolbar-search:focus-within", /outline: 2px/],
       ".toolbar-sort select": [".toolbar-sort:focus-within", /outline: 2px/],
       ".capture-title": [".capture:focus-within", /background:/],
-      ".capture-description": [".capture:focus-within", /background:/],
       ".palette-field input": [".palette-field:focus-within", /border-bottom-color:/],
       ".property input": [".property:focus-within", /outline: 2px/],
       ".property select": [".property:focus-within", /outline: 2px/],

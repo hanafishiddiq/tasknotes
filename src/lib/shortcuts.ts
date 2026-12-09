@@ -33,4 +33,13 @@ export const SHORTCUTS: Shortcut[] = [
 ];
 
 /** How Settings and notices name the New task shortcut. */
+/** ⌘↵, with Ctrl+Return as a quiet alias: save (or add) the edit group the key was pressed in. */
+export function isSaveShortcut(event: {
+  key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean;
+  nativeEvent: { isComposing: boolean };
+}): boolean {
+  return event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey &&
+    !event.shiftKey && !event.nativeEvent.isComposing;
+}
+
 export const newTaskKeys = SHORTCUTS.find((shortcut) => shortcut.command?.action === "newTask")!.keys;

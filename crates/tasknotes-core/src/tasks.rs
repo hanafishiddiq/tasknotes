@@ -798,7 +798,10 @@ pub(crate) fn current_millis() -> Result<i64, TaskError> {
     i64::try_from(millis).map_err(|_| TaskError::Clock)
 }
 
-fn validated_text(title: &str, description: &str) -> Result<(String, String), TaskError> {
+pub(crate) fn validated_text(
+    title: &str,
+    description: &str,
+) -> Result<(String, String), TaskError> {
     let clean_title = title.trim();
     if clean_title.is_empty() {
         return Err(TaskError::EmptyTitle);
@@ -1451,10 +1454,25 @@ impl TaskStore {
         let now = current_millis()?;
         let mut conn = self.connect()?;
         let tx = self.begin_write(&mut conn)?;
+        let task = self.insert_new_task(&tx, title, description, list_id, now)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Writes a new Ready Task, at the top of its List or Inbox, with its audit
+    /// entry, inside the caller's transaction. The text is already validated.
+    pub(crate) fn insert_new_task(
+        &self,
+        tx: &Transaction,
+        title: String,
+        description: String,
+        list_id: Option<&str>,
+        now: i64,
+    ) -> Result<Task, TaskError> {
         if let Some(id) = list_id {
-            crate::organization::require_active_list(&tx, id)?;
+            crate::organization::require_active_list(tx, id)?;
         }
-        let position = crate::custom_order::top(&tx, list_id)?;
+        let position = crate::custom_order::top(tx, list_id)?;
         let task = Task {
             id: Uuid::new_v4().to_string(),
             title,
@@ -1498,8 +1516,7 @@ impl TaskStore {
                 position,
             ],
         )?;
-        self.audit_applied(&tx, AuditAction::TaskCreate, &task.id, task.revision)?;
-        tx.commit()?;
+        self.audit_applied(tx, AuditAction::TaskCreate, &task.id, task.revision)?;
         Ok(task)
     }
 

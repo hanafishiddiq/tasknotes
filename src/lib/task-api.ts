@@ -311,8 +311,13 @@ export const taskApi = {
     return page.items[0] ?? null;
   },
 
-  create(input: TaskDraft, listId?: string): Promise<Task> {
-    return invoke("create_task", { input, ...(listId ? { listId } : {}) });
+  /** `draftImages`: keys of images pasted into the notes before the Task existed (batch 5). */
+  create(input: TaskDraft, listId?: string, draftImages: string[] = []): Promise<Task> {
+    return invoke("create_task", {
+      input,
+      ...(listId ? { listId } : {}),
+      ...(draftImages.length > 0 ? { draftImages } : {}),
+    });
   },
 
   lists(cursor: string | null = null): Promise<TaskListPage> {

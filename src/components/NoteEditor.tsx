@@ -192,12 +192,13 @@ function SaveShortcutPlugin() {
 const INSERT_IMAGES_COMMAND = createCommand<File[]>("INSERT_IMAGES_COMMAND");
 
 /** "Add image": the same as a paste, for whoever does not know to paste. */
-function AddImageButton() {
+function AddImageButton({ disabled }: { disabled: boolean }) {
   const [editor] = useLexicalComposerContext();
   const picker = useRef<HTMLInputElement>(null);
   return (
     <div className="note-image-actions">
-      <button type="button" className="text-link note-add-image" onClick={() => picker.current?.click()}>
+      <button type="button" className="text-link note-add-image" disabled={disabled}
+        onClick={() => picker.current?.click()}>
         <ImagePlus size={13} aria-hidden="true" /> Add image
       </button>
       <input ref={picker} type="file" accept={IMAGE_TYPES.join(",")} multiple hidden aria-label="Choose images"
@@ -309,7 +310,7 @@ export default function NoteEditor({
               ErrorBoundary={LexicalErrorBoundary}
             />
           </div>
-          {images && <AddImageButton />}
+          {images && <AddImageButton disabled={!editable} />}
           {imageError && <p role="alert" className="note-image-error">{imageError}</p>}
         </div>
       </ImageSourceContext.Provider>
