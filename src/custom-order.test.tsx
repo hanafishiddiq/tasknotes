@@ -68,8 +68,13 @@ function listed(body: Record<string, any>): Task[] {
     .filter((item) => !body.text || item.title.includes(body.text))
     .filter((item) => !body.taskId || item.id === body.taskId);
   const second = (a: Stored, b: Stored) => sort === "custom" ? a.position - b.position
-    : sort === "priority" ? RANK[b.priority] - RANK[a.priority] || b.createdAt - a.createdAt
     : b.createdAt - a.createdAt;
+  // As the core does (batch 5, ADR 0014): Priority mixes In Progress and Ready by level.
+  if (sort === "priority") {
+    const done = (item: Stored) => item.status === "completed" ? 1 : 0;
+    return shown.sort((a, b) => done(a) - done(b) || RANK[b.priority] - RANK[a.priority]
+      || GROUP[a.status] - GROUP[b.status] || b.createdAt - a.createdAt).map(strip);
+  }
   return shown.sort((a, b) => GROUP[a.status] - GROUP[b.status] || second(a, b)).map(strip);
 }
 
@@ -249,9 +254,10 @@ describe("Custom Order", () => {
     sorts["list:list-Work"] = "priority";
     await showList("Work");
     expect(sortSelect().value).toBe("priority");
-    expect(titles()).toEqual(["Doing", "Two", "Three", "One"]);
+    // In Progress and Ready mix by level (batch 5): High, then Medium with In Progress first.
+    expect(titles()).toEqual(["Two", "Doing", "Three", "One"]);
 
-    drag("One", onRow(1, "upper"));
+    drag("One", onRow(0, "upper"));
     await eventually(() => expect(sortSelect().value).toBe("custom"));
     expect(reorders()).toEqual([{ id: "One", expectedRevision: 1, beforeId: "Two", shownSort: "priority" }]);
     expect(titles()).toEqual(["Doing", "One", "Two", "Three"]);
@@ -259,12 +265,32 @@ describe("Custom Order", () => {
     expect(titles()).toEqual(["Doing", "One", "Two", "Three"]);
   });
 
+  it("under Priority, a drop that keeps the Task's place among its own status does nothing (batch 5)", async () => {
+    sorts["list:list-Work"] = "priority";
+    await showList("Work");
+    expect(titles()).toEqual(["Two", "Doing", "Three", "One"]);
+
+    // Three onto the lower half of Two: among the Ready Tasks it is already second.
+    drag("Three", onRow(0, "lower"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(reorders()).toEqual([]);
+    expect(titles()).toEqual(["Two", "Doing", "Three", "One"]);
+    expect(sortSelect().value).toBe("priority");
+    expect(screen.queryByText(/Nothing to save/)).toBeNull();
+
+    // A drop that does change it is sent and switches the List to Custom.
+    drag("One", onRow(0, "upper"));
+    await eventually(() => expect(sortSelect().value).toBe("custom"));
+    expect(reorders()).toEqual([{ id: "One", expectedRevision: 1, beforeId: "Two", shownSort: "priority" }]);
+  });
+
   it("never switches to Custom when a priority changes through its control", async () => {
     sorts["list:list-Work"] = "priority";
     const user = await showList("Work");
     await user.click(openButton("One"));
     await user.selectOptions(await screen.findByRole("combobox", { name: "Priority" }), "very_high");
-    await eventually(() => expect(titles()).toEqual(["Doing", "One", "Two", "Three"]));
+    // Very High comes first, above the In Progress Task (batch 5).
+    await eventually(() => expect(titles()).toEqual(["One", "Two", "Doing", "Three"]));
     expect(sortSelect().value).toBe("priority");
     expect(reorders()).toEqual([]);
     expect(calls.some((call) => call.command === "set_view_sort")).toBe(false);
@@ -354,7 +380,7 @@ describe("Custom Order", () => {
     sorts["list:list-Work"] = "priority";
     kept.clear();
     const user = await showList("Work");
-    expect(titles()).toEqual(["Doing", "Two", "Three", "One"]);
+    expect(titles()).toEqual(["Two", "Doing", "Three", "One"]);
 
     const choice = hold("set_view_sort");
     await user.selectOptions(sortSelect(), "custom");
@@ -363,6 +389,7 @@ describe("Custom Order", () => {
     await choice.release();
     await eventually(() => expect(lastListed()?.sort).toBe("custom"));
     expect(sortSelect().value).toBe("custom");
+    // Custom keeps the groups, each in the order the sort gave it (ADR 0014).
     expect(titles()).toEqual(["Doing", "Two", "Three", "One"]);
     expect(calls.find((call) => call.command === "set_view_sort")?.body.input)
       .toEqual({ view: { kind: "list", listId: "list-Work" }, sort: "custom" });
@@ -378,14 +405,14 @@ describe("Custom Order", () => {
     expect(await screen.findByText(/Could not switch to Custom order: The database is busy/)).toBeInTheDocument();
     expect(sortSelect().value).toBe("priority");
     expect(sortSelect()).not.toBeDisabled();
-    expect(titles()).toEqual(["Doing", "Two", "Three", "One"]);
+    expect(titles()).toEqual(["Two", "Doing", "Three", "One"]);
   });
 
   it("shows the order an AI made when its move switches the List to Custom", async () => {
     sorts["list:list-Work"] = "priority";
     kept.clear();
     await showList("Work");
-    expect(titles()).toEqual(["Doing", "Two", "Three", "One"]);
+    expect(titles()).toEqual(["Two", "Doing", "Three", "One"]);
 
     // Through the CLI or MCP: One goes first among Ready in the Custom Order.
     reorder({ id: "One", expectedRevision: 1, afterId: null });

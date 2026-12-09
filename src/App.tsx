@@ -1209,7 +1209,10 @@ export default function App() {
   async function placeTask(task: Task, place: TaskPlace): Promise<boolean> {
     if (placing.current || savingId || creating || loadingMore || loading) return false;
     const placed = placeLocally(tasks, task.id, place);
-    const order = (items: Task[]) => items.map((item) => item.id).join(" ");
+    // A move is among the Task's own status: under Priority or Difficulty, where
+    // statuses mix (batch 5), a drop can change the rows yet keep that order.
+    const order = (items: Task[]) => items.filter((item) => item.status === task.status)
+      .map((item) => item.id).join(" ");
     if (order(placed) === order(tasks)) return false;
     const shownSort = sort;
     const shownView = view;
