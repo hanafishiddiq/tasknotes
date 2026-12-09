@@ -9,7 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
-import type { Task, WorkStatus } from "./lib/task-api";
+import type { Task, TaskList, WorkStatus } from "./lib/task-api";
 import { FakeAudioContext } from "./test/fake-audio";
 import { rules } from "./test/stylesheet";
 import { showCompletedIn } from "./test/completed-shown";
@@ -19,9 +19,12 @@ const invokeMock = vi.mocked(invoke);
 
 type ChangeInput = {
   id: string; expectedRevision: number; status?: WorkStatus; progress?: number; wontDo?: boolean; priority?: Task["priority"];
+  difficulty?: Task["difficulty"];
 };
 
 let saved: Task[];
+let lists: TaskList[];
+let moves: { id: string; expectedRevision: number; listId: string | null }[];
 let changes: ChangeInput[];
 let removedIds: string[];
 /** The audit log's end: bumped when "another process" changes something. */
@@ -42,6 +45,7 @@ function applyChange(item: Task, input: ChangeInput): Task {
   const next = { ...item, revision: item.revision + 1 };
   const from = item.status === "completed" ? undefined : item.status;
   if (input.priority) return { ...next, priority: input.priority };
+  if ("difficulty" in input) return { ...next, difficulty: input.difficulty ?? null };
   if (input.wontDo === true) return { ...next, status: "completed", wontDo: true, wontDoFrom: from };
   if (input.status === "completed") return { ...next, status: "completed", progress: 100, wontDo: false, completedFrom: from };
   if (input.status) return { ...next, status: input.status, wontDo: false };
@@ -59,6 +63,15 @@ beforeEach(() => {
     task("finished", { status: "completed", progress: 100, completedFrom: "in_progress" }),
   ];
   changes = [];
+  moves = [];
+  const list = (id: string, name: string, parentId: string | null = null, removed = false): TaskList =>
+    ({ id, name, parentId, removed, revision: 1, createdAt: 1, updatedAt: 1 });
+  lists = [
+    list("work", "Synthetic Work"),
+    list("reports", "Synthetic Reports", "work"),
+    list("gone", "Synthetic Gone", null, true),
+    list("home", "Synthetic Home"),
+  ];
   removedIds = [];
   latestEntry = 1;
   invokeMock.mockReset();
@@ -66,6 +79,14 @@ beforeEach(() => {
     const body = (args ?? {}) as Record<string, any>;
     switch (command) {
       case "list_lists":
+        return { items: lists, nextCursor: null };
+      case "move_task": {
+        moves.push(body.input);
+        const found = saved.find((item) => item.id === body.input.id)!;
+        const moved = { ...found, listId: body.input.listId, revision: found.revision + 1 };
+        saved = saved.map((item) => item.id === moved.id ? moved : item);
+        return moved;
+      }
       case "list_notes":
       case "list_task_notes":
       case "list_progress_entries":
@@ -124,7 +145,10 @@ describe("opening the Task menu", () => {
 
     expect(menu()).toHaveAccessibleName("Actions for “Synthetic idea”");
     const names = [...menu().querySelectorAll("[role^='menuitem']")].map((element) => element.textContent?.trim());
-    expect(names).toEqual(["Open", "Ready", "In Progress", "Completed", "Won't do", "Priority", "Also show in", "Move to Removed"]);
+    expect(names).toEqual([
+      "Open", "Ready", "In Progress", "Completed", "Won't do",
+      "Priority", "Difficulty", "Move to", "Also show in", "Move to Removed",
+    ]);
     expect(within(menu()).getByRole("menuitemradio", { name: "Ready" })).toHaveAttribute("aria-checked", "true");
     expect(within(menu()).getByRole("menuitemradio", { name: "Completed" })).toHaveAttribute("aria-checked", "false");
     expect(item("Priority")).toHaveAttribute("aria-haspopup", "menu");
@@ -202,6 +226,8 @@ describe("what the menu offers", () => {
       expect(within(menu()).getByRole("menuitemradio", { name })).toHaveAttribute("aria-disabled", "true");
     }
     expect(item("Priority")).toHaveAttribute("aria-disabled", "true");
+    expect(item("Difficulty")).toHaveAttribute("aria-disabled", "true");
+    expect(item("Move to")).toHaveAttribute("aria-disabled", "true");
     expect(item("Move to Removed")).toHaveAttribute("aria-disabled", "true");
     expect(item("Close")).not.toHaveAttribute("aria-disabled", "true");
     await user.click(item("Move to Removed"));
@@ -251,6 +277,65 @@ describe("choosing from the menu", () => {
     await user.click(within(screen.getByRole("menu", { name: "Priority" })).getByRole("menuitemradio", { name: "High" }));
     await waitFor(() => expect(changes).toEqual([{ id: "idea", expectedRevision: 1, priority: "high" }]));
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("sets the Difficulty from its submenu, No difficulty ticked until then (batch 5)", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await rightClick("Synthetic idea");
+    item("Difficulty").focus();
+    await user.keyboard("{ArrowRight}");
+    const levels = screen.getByRole("menu", { name: "Difficulty" });
+    const names = within(levels).getAllByRole("menuitemradio").map((element) => element.textContent?.trim());
+    expect(names).toEqual(["No difficulty", "Very easy", "Easy", "Medium", "Hard", "Very hard"]);
+    expect(within(levels).getByRole("menuitemradio", { name: "No difficulty" })).toHaveAttribute("aria-checked", "true");
+    expect(within(levels).getByRole("menuitemradio", { name: "No difficulty" })).toHaveFocus();
+    await user.click(within(levels).getByRole("menuitemradio", { name: "Hard" }));
+    await waitFor(() => expect(changes).toEqual([{ id: "idea", expectedRevision: 1, difficulty: "hard" }]));
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Back to none, as the open Task's control can.
+    await rightClick("Synthetic idea");
+    await user.hover(item("Difficulty"));
+    const again = screen.getByRole("menu", { name: "Difficulty" });
+    expect(within(again).getByRole("menuitemradio", { name: "Hard" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(again).getByRole("menuitemradio", { name: "No difficulty" }));
+    await waitFor(() => expect(changes[1]).toEqual({ id: "idea", expectedRevision: 2, difficulty: null }));
+  });
+
+  it("moves a Task to another List from Move to, nested Lists under their parent, Removed ones left out (batch 5)", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await rightClick("Synthetic idea");
+    item("Move to").focus();
+    await user.keyboard("{ArrowRight}");
+    const places = screen.getByRole("menu", { name: "Move to" });
+    const choices = within(places).getAllByRole("menuitemradio");
+    expect(choices.map((element) => element.getAttribute("aria-label")))
+      .toEqual(["Inbox", "Synthetic Work", "Synthetic Work › Synthetic Reports", "Synthetic Home"]);
+    // Shown as a tree: the nested List indented under its parent, by its own name.
+    expect(choices[2]).toHaveTextContent(/^Synthetic Reports$/);
+    expect(choices[2]).toHaveStyle({ paddingLeft: "22px" });
+    // Its own place is ticked and does nothing.
+    expect(choices[0]).toHaveAttribute("aria-checked", "true");
+    await user.click(choices[0]);
+    expect(moves).toEqual([]);
+
+    await rightClick("Synthetic idea");
+    await user.hover(item("Move to"));
+    await user.click(within(screen.getByRole("menu", { name: "Move to" }))
+      .getByRole("menuitemradio", { name: "Synthetic Work › Synthetic Reports" }));
+    await waitFor(() => expect(moves).toEqual([{ id: "idea", expectedRevision: 1, listId: "reports" }]));
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Back to Inbox from there.
+    await rightClick("Synthetic idea");
+    await user.hover(item("Move to"));
+    const back = screen.getByRole("menu", { name: "Move to" });
+    expect(within(back).getByRole("menuitemradio", { name: "Synthetic Work › Synthetic Reports" }))
+      .toHaveAttribute("aria-checked", "true");
+    await user.click(within(back).getByRole("menuitemradio", { name: "Inbox" }));
+    await waitFor(() => expect(moves[1]).toEqual({ id: "idea", expectedRevision: 2, listId: null }));
   });
 
   it("moves a Task to Removed as the red button does, with Undo", async () => {

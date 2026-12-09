@@ -1318,6 +1318,9 @@ kbd {
   position: fixed;
   z-index: 20;
   min-width: 200px;
+  /* Move to can list many Lists (batch 5): it scrolls inside the window. */
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--sep);
   border-radius: 8px;
@@ -1351,6 +1354,12 @@ kbd {
 }
 .task-menu-label {
   flex: 1;
+  /* A long List name ends in "…"; the full path is read and shows on hover. */
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* Move to Removed reads Alert Red, as its button does; highlighted, it turns solid red with
    canvas-coloured text (a red tint on the sidebar gray drops the red label below AA in light). */
