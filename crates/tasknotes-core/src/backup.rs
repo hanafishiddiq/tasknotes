@@ -42,10 +42,13 @@
 //! is refused with `RestoreInProgress`, and a fence left by a restore that
 //! stopped (its lock is free, the live data unchanged) is lifted on open.
 
+// Backups are files on native targets only; online, Snapshots go to R2.
+#![cfg_attr(target_arch = "wasm32", allow(unused_imports, dead_code))]
+
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use crate::db::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -54,9 +57,9 @@ use uuid::Uuid;
 
 use crate::audit::{AuditAction, Interface};
 use crate::calendar::{DAY_MS, TimeZone, civil_from_days};
-use crate::tasks::{
-    BUSY_TIMEOUT, SCHEMA_VERSION, TaskError, TaskStore, current_millis, migrate, open_connection,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::tasks::{BUSY_TIMEOUT, SCHEMA_VERSION, TaskStore, migrate, open_connection};
+use crate::tasks::{TaskError, current_millis};
 
 /// The directory, next to the database, that holds Backups.
 pub const BACKUP_DIR: &str = "backups";
@@ -184,6 +187,7 @@ pub(crate) fn read_epoch(conn: &Connection) -> Result<String, TaskError> {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The Restore Epoch a store opening (or adopting) the database at `db`
 /// may hold. While a restore fences writers it is refused; a fence whose
 /// restore stopped is lifted with a fresh epoch (the live data was never
@@ -201,12 +205,14 @@ pub(crate) fn settled_epoch(db: &Path, conn: &Connection) -> Result<String, Task
     read_epoch(conn)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn backups_dir_of(db: &Path) -> PathBuf {
     db.parent()
         .unwrap_or_else(|| Path::new("."))
         .join(BACKUP_DIR)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TaskStore {
     /// Where this database's Backups are kept.
     pub fn backups_dir(&self) -> PathBuf {
@@ -373,15 +379,10 @@ impl TaskStore {
     fn replace_live_with(&self, staging: &Path) -> Result<(), TaskError> {
         let source = Connection::open_read_only(staging)?;
         let mut live = open_connection(self.path())?;
-        let copy = rusqlite::backup::Backup::new(source.raw(), live.raw_mut())?;
-        let started = Instant::now();
-        loop {
-            match copy.step(-1)? {
-                rusqlite::backup::StepResult::Done => return Ok(()),
-                rusqlite::backup::StepResult::More => {}
-                _ if started.elapsed() >= BUSY_TIMEOUT => return Err(TaskError::RestoreBusy),
-                _ => std::thread::sleep(Duration::from_millis(25)),
-            }
+        if live.copy_from(&source, BUSY_TIMEOUT)? {
+            Ok(())
+        } else {
+            Err(TaskError::RestoreBusy)
         }
     }
 
@@ -494,12 +495,14 @@ impl TaskStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `backups/.restore.lock`, held (an OS file lock, released when the
 /// process ends however it ends) while a restore fences writers.
 struct RestoreLock {
     _file: File,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RestoreLock {
     fn acquire(dir: &Path) -> Result<Self, TaskError> {
         create_private_dir(dir)?;
@@ -516,12 +519,14 @@ impl RestoreLock {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A private copy of a snapshot that restore checks and prepares; removed
 /// (with its journal files) however restore ends.
 struct Staging {
     path: PathBuf,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Staging {
     fn copy(dir: &Path, snapshot: &Path) -> Result<Self, TaskError> {
         let path = dir.join(format!(".restore-{}.sqlite3", Uuid::new_v4()));
@@ -721,6 +726,7 @@ impl Staging {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Staging {
     fn drop(&mut self) {
         for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -731,6 +737,7 @@ impl Drop for Staging {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Each schema object with, for a table, its column names in order.
 fn schema_of(conn: &Connection) -> Result<Vec<(String, String, String)>, TaskError> {
     let mut statement = conn.prepare(
@@ -803,14 +810,17 @@ fn valid_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn snapshot_name(id: &str) -> String {
     format!("{id}.sqlite3")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn manifest_name(id: &str) -> String {
     format!("{id}.json")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_manifest(dir: &Path, id: &str) -> Option<Backup> {
     let text = fs::read_to_string(dir.join(manifest_name(id))).ok()?;
     let manifest: Manifest = serde_json::from_str(&text).ok()?;
@@ -820,6 +830,7 @@ fn read_manifest(dir: &Path, id: &str) -> Option<Backup> {
     .then_some(manifest.backup)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Write a manifest to its (hidden, partial) path and sync it; the caller
 /// renames it into place.
 fn write_manifest(partial: &Path, backup: &Backup) -> Result<(), TaskError> {
@@ -837,6 +848,7 @@ fn write_manifest(partial: &Path, backup: &Backup) -> Result<(), TaskError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The snapshot must be exactly the file its manifest describes.
 fn verify_file(path: &Path, backup: &Backup) -> Result<(), TaskError> {
     let mismatch = TaskError::InvalidBackup("the snapshot is incomplete or damaged");
@@ -849,6 +861,7 @@ fn verify_file(path: &Path, backup: &Backup) -> Result<(), TaskError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn digest(path: &Path) -> std::io::Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let size = std::io::copy(&mut File::open(path)?, &mut hasher)?;
@@ -860,6 +873,7 @@ fn digest(path: &Path) -> std::io::Result<(u64, String)> {
     Ok((size, hex))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -870,6 +884,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A file only the person's account can read. `fresh` refuses an existing one.
 pub(crate) fn private_file(path: &Path, fresh: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
@@ -884,6 +899,7 @@ pub(crate) fn private_file(path: &Path, fresh: bool) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -891,6 +907,7 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Make the renames in `dir` durable. A file system that cannot sync a
 /// directory at all says so with `InvalidInput` (EINVAL), which is not a
 /// failure of this write; every other error is reported.

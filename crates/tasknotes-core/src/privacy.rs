@@ -102,6 +102,7 @@ fn about_excluded_note_in(schema: &str, entity: &str) -> String {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// 1 when an existing Audit Entry (its `hidden_from_ai`, action and entity
 /// id given as SQL expressions) is hidden from AI right now in the database
 /// `schema`, else 0: `ai_audit_filter_sql` as one value. A restore freezes

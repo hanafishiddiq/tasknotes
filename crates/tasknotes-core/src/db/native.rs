@@ -13,6 +13,24 @@ use super::{
     TransactionBehavior, Value,
 };
 
+/// A database file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    path: std::path::PathBuf,
+}
+
+impl Database {
+    pub fn at(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// One open database file.
 #[repr(transparent)]
 pub struct Connection {
@@ -109,13 +127,22 @@ impl Connection {
         Self::wrap(rusqlite::Connection::open_in_memory()?)
     }
 
-    /// The rusqlite connection, for the file-backup machinery only.
-    pub(crate) fn raw(&self) -> &rusqlite::Connection {
-        &self.raw
-    }
-
-    pub(crate) fn raw_mut(&mut self) -> &mut rusqlite::Connection {
-        &mut self.raw
+    /// Replaces this database with a copy of `source` in one backup step,
+    /// which holds the write lock on this file for the whole copy: other
+    /// connections see the old data or the new, never a mix. `false` when
+    /// the lock stayed taken for longer than `give_up_after`.
+    pub fn copy_from(&mut self, source: &Connection, give_up_after: Duration) -> Result<bool> {
+        use rusqlite::backup::{Backup, StepResult};
+        let copy = Backup::new(&source.raw, &mut self.raw)?;
+        let started = std::time::Instant::now();
+        loop {
+            match copy.step(-1)? {
+                StepResult::Done => return Ok(true),
+                StepResult::More => {}
+                _ if started.elapsed() >= give_up_after => return Ok(false),
+                _ => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
     }
 
     pub fn busy_timeout(&self, timeout: Duration) -> Result<()> {

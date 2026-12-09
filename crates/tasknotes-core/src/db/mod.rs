@@ -22,12 +22,12 @@ use std::marker::PhantomData;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{Connection, Transaction};
+pub use native::{Connection, Database, Transaction};
 
 #[cfg(target_arch = "wasm32")]
 mod durable;
 #[cfg(target_arch = "wasm32")]
-pub use durable::{Connection, Transaction};
+pub use durable::{Connection, Database, Transaction};
 
 pub mod placeholders;
 
@@ -627,7 +627,11 @@ pub(crate) fn check_deferred_foreign_keys(conn: &Connection) -> Result<()> {
     if deferred == 0 {
         return Ok(());
     }
-    if conn.run("PRAGMA foreign_key_check", Vec::new())?.rows.is_empty() {
+    if conn
+        .run("PRAGMA foreign_key_check", Vec::new())?
+        .rows
+        .is_empty()
+    {
         return Ok(());
     }
     Err(Error::Sqlite {
@@ -684,7 +688,8 @@ mod tests {
         let mut conn = keyed();
         let tx = conn.transaction().unwrap();
         tx.defer_foreign_keys().unwrap();
-        tx.execute("UPDATE task_tags SET tag_name = 'b'", ()).unwrap();
+        tx.execute("UPDATE task_tags SET tag_name = 'b'", ())
+            .unwrap();
         let error = tx.commit().unwrap_err();
         assert_eq!(error.code(), Some(ErrorCode::Constraint), "{error}");
         let kept: String = conn
@@ -698,7 +703,8 @@ mod tests {
         let mut conn = keyed();
         let tx = conn.transaction().unwrap();
         tx.defer_foreign_keys().unwrap();
-        tx.execute("UPDATE task_tags SET tag_name = 'b'", ()).unwrap();
+        tx.execute("UPDATE task_tags SET tag_name = 'b'", ())
+            .unwrap();
         tx.execute("UPDATE tags SET name = 'b'", ()).unwrap();
         tx.commit().unwrap();
         let moved: String = conn

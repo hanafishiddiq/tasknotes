@@ -16,6 +16,9 @@
 //! like backups) and synced, then moved into place without replacing
 //! anything (`publish`).
 
+// Exports are written to files on native targets only.
+#![cfg_attr(target_arch = "wasm32", allow(unused_imports, dead_code))]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -222,6 +225,7 @@ struct LinkRecord {
 }
 
 impl TaskStore {
+    #[cfg(not(target_arch = "wasm32"))]
     /// Write every Task, List, Note Folder, Note and Note Link this
     /// interface may read to a new file or directory.
     pub fn export_data(&self, request: ExportRequest) -> Result<ExportSummary, TaskError> {
@@ -504,6 +508,7 @@ fn collect<T>(
     Ok(rows.collect::<crate::db::Result<_>>()?)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `Tasks/<List>.md` (Inbox for Tasks in no List), `Notes/<folder tree>/
 /// <Note title>.md` with a front-matter header, and a README.
 fn write_markdown(doc: &Document, root: &Path) -> std::io::Result<()> {
@@ -790,6 +795,7 @@ struct Placed<'a> {
     label: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A unique `<dir>/<label>.md` for each item, its children under
 /// `<dir>/<label>/`, in the order given. Parents come before children; a
 /// damaged (cyclic) tree is cut at `root`.
@@ -823,6 +829,7 @@ fn place_tree<'a>(items: &[Placed<'a>], root: &Path, names: &mut Names) -> Vec<(
     placed
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// File names unique per directory as macOS file systems compare them:
 /// ignoring case and Unicode form, so a precomposed "Café" and one with a
 /// combining accent are one name.
@@ -831,6 +838,7 @@ struct Names {
     taken: HashMap<PathBuf, std::collections::HashSet<String>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Names {
     /// A safe, unused `<dir>/<name>.md` for a title.
     fn file(&mut self, dir: &Path, title: &str) -> PathBuf {
@@ -846,6 +854,7 @@ impl Names {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A new file only the person's account can read, written and synced.
 /// `create_new`: an existing file is an error, never overwritten.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -855,6 +864,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A new directory only the person's account can open.
 fn private_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -863,6 +873,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Move a finished export into place without replacing anything. A file
 /// is hard-linked to its name, which fails if the name is taken, then the
 /// partial name is removed; a file system without hard links falls back

@@ -82,6 +82,7 @@ macro_rules! note_visible {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ai_access;
 pub mod also_in;
 pub mod audit;

@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::db::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -19,7 +22,8 @@ pub use crate::search::{TaskQuery, TaskScope, UnfinishedCounts};
 /// One stable interface for desktop commands today and CLI/MCP adapters later.
 #[derive(Debug, Clone)]
 pub struct TaskStore {
-    path: PathBuf,
+    /// A file (native) or a Durable Object's storage (ADR 0015).
+    db: crate::db::Database,
     interface: Interface,
     /// Set only while the desktop applies a Bulk Change an AI interface
     /// asked for: the person approved it, so changes are recorded under the
@@ -789,11 +793,17 @@ pub(crate) fn checked_change(
 }
 
 pub(crate) fn current_millis() -> Result<i64, TaskError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| TaskError::Clock)?
-        .as_millis();
-    i64::try_from(millis).map_err(|_| TaskError::Clock)
+    // `SystemTime::now` panics on wasm32; a Durable Object has `Date.now()`.
+    #[cfg(target_arch = "wasm32")]
+    return Ok(js_sys::Date::now() as i64);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| TaskError::Clock)?
+            .as_millis();
+        i64::try_from(millis).map_err(|_| TaskError::Clock)
+    }
 }
 
 pub(crate) fn validated_text(
@@ -1002,6 +1012,7 @@ pub const SCHEMA_VERSION: i64 = 29;
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Every connection the core opens: it waits out another process holding
 /// the database lock for up to `BUSY_TIMEOUT`.
 pub(crate) fn open_connection(path: &Path) -> Result<Connection, TaskError> {
@@ -1010,15 +1021,18 @@ pub(crate) fn open_connection(path: &Path) -> Result<Connection, TaskError> {
     Ok(connection)
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn database_version(connection: &Connection) -> Result<i64, TaskError> {
     Ok(crate::db::schema_version(connection)?)
 }
 
 /// How long a process waits for another's upgrade before saying so. Longer than
 /// the upgrade of 60,000 records takes, and a stopped process can hold the lock.
+#[cfg(not(target_arch = "wasm32"))]
 const UPGRADE_WAIT: Duration = Duration::from_secs(30);
 
 /// Held for one upgrade; the operating system releases it even if the process dies.
+#[cfg(not(target_arch = "wasm32"))]
 fn lock_upgrades(database: &Path, wait: Duration) -> Result<std::fs::File, TaskError> {
     let lock = std::fs::File::options()
         .read(true)
@@ -1049,6 +1063,7 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
     }
 
     connection.enable_foreign_keys()?;
+    #[cfg(not(target_arch = "wasm32"))]
     connection.use_wal()?;
     if version < 2 {
         let migration = connection.transaction()?;
@@ -1328,6 +1343,7 @@ fn migrate_v17(migration: &Transaction) -> Result<(), TaskError> {
 
 impl TaskStore {
     /// Opens an on-disk database for the desktop interface and applies transactional, forward-only migrations.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &Path) -> Result<Self, TaskError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -1345,8 +1361,28 @@ impl TaskStore {
         migrate(&mut connection)?;
         let epoch = crate::backup::settled_epoch(path, &connection)?;
         Ok(Self {
-            path: path.to_path_buf(),
+            db: crate::db::Database::at(path),
             interface: Interface::Desktop,
+            requested_by: None,
+            epoch: Arc::new(Mutex::new(epoch)),
+        })
+    }
+
+    /// The database of one Account: its Durable Object's `ctx.storage`
+    /// (ADR 0015). Brings the schema up to date in one transaction, so a
+    /// stopped upgrade leaves the database as it was.
+    #[cfg(target_arch = "wasm32")]
+    pub fn on_durable_object(
+        storage: wasm_bindgen::JsValue,
+        interface: Interface,
+    ) -> Result<Self, TaskError> {
+        let db = crate::db::Database::from_storage(storage);
+        let mut connection = db.connect()?;
+        db.boundary(|| migrate(&mut connection))?;
+        let epoch = crate::backup::read_epoch(&connection)?;
+        Ok(Self {
+            db,
+            interface,
             requested_by: None,
             epoch: Arc::new(Mutex::new(epoch)),
         })
@@ -1354,6 +1390,7 @@ impl TaskStore {
 
     /// Opens the database for one official interface; its changes are
     /// recorded in Audit Entries under that interface.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_as(path: &Path, interface: Interface) -> Result<Self, TaskError> {
         Ok(Self {
             interface,
@@ -1378,8 +1415,9 @@ impl TaskStore {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        self.db.path()
     }
 
     /// A connection for one operation. Refuses with `DatabaseRestored` when
@@ -1387,7 +1425,10 @@ impl TaskStore {
     /// It is read-only (`query_only`) until `begin_write` opens a checked
     /// write transaction on it, so no write can skip the Restore Epoch.
     pub(crate) fn connect(&self) -> Result<Connection, TaskError> {
-        let connection = open_connection(&self.path)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let connection = open_connection(self.path())?;
+        #[cfg(target_arch = "wasm32")]
+        let connection = self.db.connect()?;
         connection.enable_foreign_keys()?;
         connection.set_query_only(true)?;
         self.require_current_epoch(&connection)?;
@@ -1402,6 +1443,7 @@ impl TaskStore {
     /// What it does not: once a `begin_write` transaction has ended, its
     /// connection stays writable; the core drops each connection at the end
     /// of the operation and does not write on it again.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn begin_write<'c>(
         &self,
         conn: &'c mut Connection,
@@ -1410,7 +1452,7 @@ impl TaskStore {
         // connection. If it fails, the caller returns the error and drops
         // the connection.
         conn.set_query_only(false)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn.transaction_with_behavior(crate::db::TransactionBehavior::Immediate)?;
         if let Err(stale) = self.require_current_epoch(&tx) {
             tx.set_query_only(true)?;
             return Err(stale);
@@ -1436,11 +1478,20 @@ impl TaskStore {
         &self,
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let value = body(&tx);
-        tx.rollback()?;
-        value
+        #[cfg(target_arch = "wasm32")]
+        return conn.rehearse_transaction(|tx| {
+            self.require_current_epoch(tx)?;
+            body(tx)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tx = self.begin_write(&mut conn)?;
+            let value = body(&tx);
+            tx.rollback()?;
+            value
+        }
     }
 
     /// As `write`, on a connection the caller already holds.
@@ -1449,10 +1500,18 @@ impl TaskStore {
         conn: &mut Connection,
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
-        let tx = self.begin_write(conn)?;
-        let value = body(&tx)?;
-        tx.commit()?;
-        Ok(value)
+        #[cfg(target_arch = "wasm32")]
+        return conn.write_transaction(|tx| {
+            self.require_current_epoch(tx)?;
+            body(tx)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tx = self.begin_write(conn)?;
+            let value = body(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        }
     }
 
     fn require_current_epoch(&self, conn: &Connection) -> Result<(), TaskError> {
@@ -1481,9 +1540,10 @@ impl TaskStore {
     /// caller must drop everything it read before (the desktop reloads its
     /// window), or stale revisions could be written over the restored data.
     /// While a restore is under way it is refused with `RestoreInProgress`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn adopt_restored_data(&self) -> Result<(), TaskError> {
-        let connection = open_connection(&self.path)?;
-        *self.epoch() = crate::backup::settled_epoch(&self.path, &connection)?;
+        let connection = open_connection(self.path())?;
+        *self.epoch() = crate::backup::settled_epoch(self.path(), &connection)?;
         Ok(())
     }
 
