@@ -1,0 +1,17 @@
+# Throwaway go/no-go probe for batch 6 Ticket 01 Step 0. Synthetic data only.
+name = "tasknotes-do-go-no-go"
+main = "build/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[build]
+command = "worker-build --release"
+
+[[durable_objects.bindings]]
+name = "PROBE"
+class_name = "Probe"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Probe"]

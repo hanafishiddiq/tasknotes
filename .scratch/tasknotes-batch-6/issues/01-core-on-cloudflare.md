@@ -4,16 +4,16 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent. Step 0 needs the owner to sign Wrangler in to their Cloudflare account.
+**Status:** ready-for-human. Step 0 is done with a **go** verdict (Comments, 2026-12-09); step 1 waits for the owner to accept the verdict and its five design rules.
 
-**Implementation:** not started
+**Implementation:** in progress (Step 0 done, step 1 not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
 Build the smallest Worker in Rust (workers-rs) that opens a SQLite-backed Durable Object and proves three things:
-- [ ] `transactionSync` called from Rust (hand-written wasm-bindgen extern over `Storage::as_raw()`) commits on success and rolls back on error, including after a failed statement in the middle.
-- [ ] FTS5 with `tokenize='unicode61 remove_diacritics 2'` creates, indexes and matches a prefix query with an accent ("cafe" finds "café"), and `snippet()` works.
-- [ ] A schema copied from the core's v28 migrations is accepted statement by statement, with every refused statement listed. Also checked against 100 parameters, 5 compound SELECTs and 50-byte LIKE patterns: the heaviest list query (custom order with Also In), every `IN (…)` list (`notes.rs`, `also_in.rs` and `subtasks.rs`, which chunk by 500 today, and the unchunked tag list in `organization.rs`), the `LIKE '%' || ? || '%'` search in `removed.rs`, and a `WITH RECURSIVE` tree walk. Each that does not fit is listed with its fix (smaller chunks, a different match).
+- [x] `transactionSync` called from Rust (hand-written wasm-bindgen extern over `Storage::as_raw()`) commits on success and rolls back on error, including after a failed statement in the middle.
+- [x] FTS5 with `tokenize='unicode61 remove_diacritics 2'` creates, indexes and matches a prefix query with an accent ("cafe" finds "café"), and `snippet()` works.
+- [x] A schema copied from the core's v28 migrations is accepted statement by statement, with every refused statement listed. Also checked against 100 parameters, 5 compound SELECTs and 50-byte LIKE patterns: the heaviest list query (custom order with Also In), every `IN (…)` list (`notes.rs`, `also_in.rs` and `subtasks.rs`, which chunk by 500 today, and the unchunked tag list in `organization.rs`), the `LIKE '%' || ? || '%'` search in `removed.rs`, and a `WITH RECURSIVE` tree walk. Each that does not fit is listed with its fix (smaller chunks, a different match).
 
 Write the results to the ticket's Comments with the evidence (commands, output). **Any failure: stop, report to the owner with the VPS fallback (ADR 0015), and wait.**
 
@@ -47,3 +47,123 @@ Write the results to the ticket's Comments with the evidence (commands, output).
 - [ ] **Documentation.** ADR 0015/0016/0020 get an "Implementation" note, and README gets a section on the Worker.
 
 ## Comments
+
+### 2026-12-09 · Step 0 go/no-go: **GO**, with five design rules
+
+All three questions pass in a real Durable Object. Every check ran twice with the same probe: in `wrangler dev` (Miniflare) and in a throwaway Worker on the owner's Cloudflare account (Wrangler was already signed in to it), which was deleted after the run. Local and remote results match line for line; the only difference is Miniflare's own `__miniflare_do_name` table. Synthetic data only.
+
+The probe, how the core's SQL was captured, and the full output of both runs: `.scratch/tasknotes-batch-6/spike-01-go-no-go/` (`README.md`, `evidence/local.md`, `evidence/remote.md`, and the `.json` files next to them).
+
+**How the core's SQL was captured.** A copy of the core outside the repo got a `trace_v2` hook in `open_connection` (`spike-01-go-no-go/trace/`). Three runs were traced:
+- opening an empty file, which gives the migration chain from v0 to v28 in order (207 statements);
+- the whole core test suite (all tests pass, 461 distinct statements);
+- the widest reads: 16 search words with every filter, under every sort and view, plus Removed and Note search.
+
+Each statement's bound-parameter count was read from a native `prepare` on a v28 file. Every statement then went through workers-rs `SqlStorage::exec` inside the Durable Object.
+
+**Commands**
+```bash
+SPIKE_TRACE=… cargo run --example fresh -- mig.db            # migration chain
+SPIKE_TRACE=… cargo test                                     # every statement the suite runs
+SPIKE_TRACE=… cargo run --example worst -- worst.db           # widest reads
+python3 -I gen_fixtures.py … fixtures                         # fixtures and native answers
+npx wrangler dev --port 8787 --ip 127.0.0.1 && SPIKE_TARGET=local node drive.mjs
+npx wrangler deploy && npx wrangler secret put SPIKE_TOKEN && SPIKE_TARGET=remote node drive.mjs
+npx wrangler deploy -c <teardown with deleted_classes = ["Probe"]> && npx wrangler delete --name tasknotes-do-go-no-go
+```
+
+#### 1. `transactionSync` from Rust: works
+
+The binding is a wasm-bindgen extern on the raw storage object. It takes a **stack closure** (`&mut dyn FnMut() -> Result<JsValue, JsValue>`), so the body can borrow the core's state. JavaScript holds the closure only for the length of the call.
+
+| Scenario | Result (remote) |
+|---|---|
+| Body returns Ok | committed, 2 rows |
+| Body returns Err | rolled back, 0 rows, the Err comes back to Rust |
+| A failed statement in the middle (duplicate key), propagated with `?` | rolled back, 0 rows |
+| A failed statement in the middle, handled by the body | the rest commits (2 rows); the failed statement left nothing |
+| DDL (`CREATE TABLE`, `ALTER TABLE`), then Err | both undone |
+| Nested `transactionSync`, inner one fails and is handled | the inner rows are undone, the outer rows commit (savepoint behaviour) |
+| The whole migration chain (122 statements, FTS5 tables and triggers included) in one call | `Ok(())` |
+| Foreign keys | on (`PRAGMA foreign_keys` = 1), an orphan insert is refused, `PRAGMA defer_foreign_keys = 1` lets the Tag-rename pattern of `organization.rs` commit |
+
+**Rule 1 (deferred foreign keys).** A deferred foreign-key violation still present when the body returns Ok is **not** caught by `transactionSync`. It surfaces at the request's implicit commit, and then:
+- the Durable Object resets ("Durable Object was reset and rolled back to its last known good state … FOREIGN KEY constraint failed");
+- the request answers HTTP 500;
+- every write of the request is gone, even the tables it created before.
+
+`PRAGMA foreign_key_check` is allowed and finds the violation, so a body that runs it and returns Err rolls back cleanly. The Durable Object backend must therefore run `foreign_key_check` before committing any transaction that deferred foreign keys (today only the Tag rename).
+
+#### 2. FTS5 `unicode61 remove_diacritics 2`: works, same answers as native SQLite
+
+| Query | Result |
+|---|---|
+| `"cafe"*`, `"CAFÉ"*` and `"caf"*` | find "Café rapat pagi" and "Cafeteria budget" |
+| `"creme"* "brulee"*` | finds "Crème brûlée resep" |
+| `"angstrom"*` | finds "ÅNGSTRÖM unit" |
+| `notes.rs`'s own `snippet(notes_fts, 0, char(2), char(3), '…', 12)` | the same bytes as native, accents and markers included |
+
+The external-content `notes_fts` and its triggers work. All 10 checks with synthetic rows answered the same as native SQLite, the 2 `WITH RECURSIVE` tree walks and the traced Custom Order query with Also In included.
+
+#### 3. Schema and queries against the limits: fit, with four fixes
+
+**Migration chain** (207 statements): 122 accepted, 85 refused, all of them expected by ADR 0015:
+- 54 `BEGIN`/`COMMIT`: use `transactionSync`.
+- 31 `PRAGMA user_version` (read and set) and `journal_mode='WAL'`: not authorized; the version moves to `schema_meta`.
+
+The schema the chain leaves is identical to the native v28 file: 59 of 59 objects, same SQL text. The 59 final `CREATE` statements on an empty object are all accepted, including the table rebuild in v24 (`CREATE … _v24`, `DROP`, `ALTER … RENAME`).
+
+**Every statement the core runs** (476 distinct):
+- **DDL:** 105 of 105 accepted.
+- **Queries and writes:** 328, with the text "1" bound to every parameter.
+  - 298 ran.
+  - 22 stopped at a CHECK or foreign-key constraint, which means they compiled.
+  - 4 were refused for too many parameters.
+  - 9 hit "no such table": `backup.rs`'s attached `live.*` tables and the mid-migration `pomodoro_sessions_v24`.
+- **Pragmas:** only `foreign_keys` and `defer_foreign_keys` are allowed. `user_version`, `journal_mode` and `query_only` are not authorized, so they belong in the rusqlite backend only.
+- **Files:** `ATTACH`, `DETACH` and `VACUUM INTO` are refused. They belong to `backup.rs`, which Snapshots replace (ADR 0020).
+- **Transaction control:** `BEGIN` and `COMMIT` are refused, as in the chain.
+
+**Named limit checks**
+
+| Check | Durable Object | Fix in step 1 |
+|---|---|---|
+| `organization.rs` `hydrate_tags`, unchunked | 100 ok, **101 refused**. A page of 100 Tasks plus one reaches 101 in the test suite. | **Rule 2:** chunk at most 100 ids per statement, counting every other bound value |
+| `subtasks.rs` counts, chunks of 500 | 100 ok, **101 and 500 refused** | Rule 2 |
+| `also_in.rs` `hydrate_also_in`, chunks of 500 | 100 ok, **101 and 500 refused** | Rule 2 |
+| `notes.rs` snippets: 1 MATCH term + a page of up to 100 rowids | 100 ok, **101 refused** | Rule 2 (99 rowids per statement) |
+| Compound SELECT | 5 terms ok, 6 refused. The widest in the core (Removed, 4 terms) and all 116 traced `WITH RECURSIVE` statements are accepted. | none |
+| Widest Task list (16 words, every filter) | 21 parameters, ok | none |
+| Removed search, 16 words | 33 parameters, ok | none |
+| Custom Order with Also In | ok, same rows as native | none |
+| `removed.rs` `LIKE '%' \|\| ? \|\| '%'` | a 48-byte word is ok; **49 ASCII bytes, 25 × é, and a 100-character word are refused** ("LIKE or GLOB pattern too complex"). List and Note Folder names hold up to 100 characters, so a real search can reach this. | **Rule 3:** `instr(lower(name), lower(?)) > 0`, proven with a 99-character word. It folds ASCII case like LIKE does, and the word holds only letters and digits, so no wildcard meaning is lost. |
+
+#### Two more findings
+
+**Rule 4 (integers bind as REAL).** workerd binds every JavaScript number as REAL:
+- `SqlStorageValue::Integer(7)` reads back as `typeof` real, `'7.0'` as text, and `7/2 = 3.5`;
+- a BigInt is refused ("Cannot convert a BigInt value to a number");
+- `CAST(?1 AS INTEGER)` gives a real integer.
+
+Today this changes nothing the core can see:
+- every bound integer lands in an INTEGER column, which converts it back;
+- or it is compared, or used as a LIMIT;
+- the only columns without a type are FTS internals.
+
+The core's SQL also does no arithmetic or concatenation on a bound integer; a scan of every traced statement found none. Still, the Durable Object backend wraps each integer parameter as `CAST(?N AS INTEGER)`, so a future query cannot silently drift.
+
+**Rule 5 (a panic hangs the request).** A Rust panic inside `transactionSync`:
+- rolls the write back;
+- leaves the request without an answer (the client gave up after 30 s);
+- leaves the same object and other objects answering normally on the next request.
+
+The core must return errors on the Durable Object path, never panic. The Worker answers a command with an error, never with a hang.
+
+**Sizes (probe only, not the core):** 353 KB of wasm after `wasm-opt`, 101 KB gzipped; upload 390 KiB, 107 KiB gzipped; Worker startup 6 ms. The full core's size is measured in step 1 (Acceptance: Evidence).
+
+**Cleanup.**
+- The remote Worker was redeployed with a `deleted_classes = ["Probe"]` migration, which removes its Durable Objects, then deleted.
+- `wrangler deployments list` then answers "This Worker does not exist on your account".
+- One request in the first remote run got 403 right after `wrangler secret put`, probably while the new version was still rolling out. The rerun was clean, and its output is the one recorded.
+
+**Verdict: go.** Nothing found needs the VPS fallback. Step 1 builds the `Db` seam with rules 1–5 in the Durable Object backend and in the four chunk and LIKE sites, each with a test.

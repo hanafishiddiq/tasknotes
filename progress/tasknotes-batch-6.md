@@ -18,12 +18,22 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [x] Review independen; 12 temuan diperbaiki (database lama tidak pernah dipakai ulang, pindah data lewat Snapshot, Custom Order bersama, resync, satu klien Google, batas daftar 1 sampai website jadi, batas query di Durable Object, nama asli diganti)
 - [x] Draft PR dokumen ke main (#70, `claude/batch6-design-fd7e11`)
 - [x] Draft PR batch 6 disetujui Han ("Ya, setuju", 2026-12-09)
-- [ ] Implementasi per tiket (dirinci setelah tiket disetujui)
+- [ ] Implementasi per tiket
+  - [ ] Tiket 01: core di Cloudflare
+    - [x] Step 0 go/no-go: **GO** (2026-12-09). `transactionSync` dari Rust, FTS5 aksen, dan semua query core lolos di Durable Object sungguhan (lokal dan akun Cloudflare Han, Worker uji sudah dihapus). Ada 5 aturan desain untuk step 1, bukti di Comments tiket 01 dan `spike-01-go-no-go/evidence/`
+    - [ ] Han menyetujui vonis GO dan 5 aturannya
+    - [ ] Step 1: seam `Db` (rusqlite + Durable Object), `schema_meta`, migrasi
+    - [ ] Command envelope dan change feed (WebSocket)
+    - [ ] Gambar ke R2 dan Snapshot
+    - [ ] Zona waktu, audit `web`, ukuran wasm dan angka 5.000 Task, dokumentasi
+  - [ ] Tiket 02–06
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
 
+- Setujui vonis GO Tiket 01 step 0 dan 5 aturan desainnya (Draft PR step 0). Selama belum, step 1 belum dimulai.
 
 ## Riwayat sesi
 
 - 2026-12-09 · 53bb3154
+- 2026-12-09 · 97e95a1d

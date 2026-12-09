@@ -1,0 +1,583 @@
+{
+ "seed": [
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "list-0",
+    "Level 0",
+    1,
+    1765281600000,
+    1765281600000,
+    0,
+    null
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "list-1",
+    "Level 1",
+    1,
+    1765281600001,
+    1765281600001,
+    1,
+    "list-0"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "list-2",
+    "Level 2",
+    1,
+    1765281600002,
+    1765281600002,
+    2,
+    "list-1"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "list-3",
+    "Level 3",
+    1,
+    1765281600003,
+    1765281600003,
+    3,
+    "list-2"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "list-4",
+    "Level 4",
+    1,
+    1765281600004,
+    1765281600004,
+    4,
+    "list-3"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, removed_at, position) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "gone-root",
+    "Removed root",
+    1,
+    1765281600000,
+    1765281600000,
+    1765281600009,
+    9
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "gone-0",
+    "Under removed 0",
+    1,
+    1765281600000,
+    1765281600000,
+    10,
+    "gone-root"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "gone-1",
+    "Under removed 1",
+    1,
+    1765281600000,
+    1765281600000,
+    11,
+    "gone-0"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "gone-2",
+    "Under removed 2",
+    1,
+    1765281600000,
+    1765281600000,
+    12,
+    "gone-1"
+   ]
+  },
+  {
+   "sql": "INSERT INTO lists (id, name, revision, created_at, updated_at, position) VALUES (?, ?, ?, ?, ?, ?)",
+   "params": [
+    "other",
+    "Other list",
+    1,
+    1765281600000,
+    1765281600000,
+    20
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-0",
+    "Café rapat pagi",
+    "Synthetic description 0",
+    "ready",
+    "medium",
+    1765281600000,
+    1765281600000,
+    "list-0",
+    0
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-1",
+    "Résumé kandidat",
+    "Synthetic description 1",
+    "in_progress",
+    "medium",
+    1765281600001,
+    1765281600001,
+    "list-0",
+    10
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-2",
+    "Crème brûlée resep",
+    "Synthetic description 2",
+    "completed",
+    "medium",
+    1765281600002,
+    1765281600002,
+    "list-0",
+    20
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-3",
+    "Naïve plan",
+    "Synthetic description 3",
+    "ready",
+    "medium",
+    1765281600003,
+    1765281600003,
+    "list-0",
+    30
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-4",
+    "Plain task",
+    "Synthetic description 4",
+    "in_progress",
+    "medium",
+    1765281600004,
+    1765281600004,
+    "other",
+    40
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-5",
+    "ÅNGSTRÖM unit",
+    "Synthetic description 5",
+    "completed",
+    "medium",
+    1765281600005,
+    1765281600005,
+    "other",
+    50
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-6",
+    "Kopi tubruk",
+    "Synthetic description 6",
+    "ready",
+    "medium",
+    1765281600006,
+    1765281600006,
+    "other",
+    60
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-7",
+    "Cafeteria budget",
+    "Synthetic description 7",
+    "in_progress",
+    "medium",
+    1765281600007,
+    1765281600007,
+    "other",
+    70
+   ]
+  },
+  {
+   "sql": "INSERT INTO tasks (id, title, created_at, updated_at, list_id, position) VALUES (?, ?, ?, ?, ?, ?)",
+   "params": [
+    "task-hidden",
+    "In a removed list",
+    1765281600000,
+    1765281600000,
+    "gone-2",
+    5
+   ]
+  },
+  {
+   "sql": "INSERT INTO task_list_links (task_id, list_id, position, linked_at) VALUES (?, ?, ?, ?)",
+   "params": [
+    "task-5",
+    "list-0",
+    15,
+    1765281600050
+   ]
+  },
+  {
+   "sql": "INSERT INTO task_list_links (task_id, list_id, position, linked_at) VALUES (?, ?, ?, ?)",
+   "params": [
+    "task-6",
+    "list-0",
+    -5,
+    1765281600051
+   ]
+  },
+  {
+   "sql": "INSERT INTO task_list_links (task_id, list_id, position, linked_at, unlinked_at) VALUES (?, ?, ?, ?, ?)",
+   "params": [
+    "task-7",
+    "list-0",
+    25,
+    1765281600052,
+    1765281600060
+   ]
+  },
+  {
+   "sql": "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+   "params": [
+    "note-0",
+    "# Café notes\nKopi di café dekat kantor, lalu rapat.",
+    "Café notes",
+    1,
+    1765281600000,
+    1765281600000
+   ]
+  },
+  {
+   "sql": "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+   "params": [
+    "note-1",
+    "# Résumé\nTulis résumé baru untuk crème project.",
+    "Résumé",
+    1,
+    1765281600001,
+    1765281600001
+   ]
+  },
+  {
+   "sql": "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+   "params": [
+    "note-2",
+    "# Plain\nNothing accented here at all.",
+    "Plain",
+    1,
+    1765281600002,
+    1765281600002
+   ]
+  }
+ ],
+ "checks": [
+  {
+   "check": "FTS prefix without accent finds accented title: \"cafe\"*",
+   "sql": "SELECT t.id FROM tasks t WHERE t.rowid IN (SELECT rowid FROM task_fields_fts WHERE task_fields_fts MATCH ?) ORDER BY t.id",
+   "params": [
+    "\"cafe\"*"
+   ],
+   "native_rows": [
+    [
+     "task-0"
+    ],
+    [
+     "task-7"
+    ]
+   ]
+  },
+  {
+   "check": "FTS accented, upper-case query: \"CAFÉ\"*",
+   "sql": "SELECT t.id FROM tasks t WHERE t.rowid IN (SELECT rowid FROM task_fields_fts WHERE task_fields_fts MATCH ?) ORDER BY t.id",
+   "params": [
+    "\"CAFÉ\"*"
+   ],
+   "native_rows": [
+    [
+     "task-0"
+    ],
+    [
+     "task-7"
+    ]
+   ]
+  },
+  {
+   "check": "FTS short prefix: \"caf\"*",
+   "sql": "SELECT t.id FROM tasks t WHERE t.rowid IN (SELECT rowid FROM task_fields_fts WHERE task_fields_fts MATCH ?) ORDER BY t.id",
+   "params": [
+    "\"caf\"*"
+   ],
+   "native_rows": [
+    [
+     "task-0"
+    ],
+    [
+     "task-7"
+    ]
+   ]
+  },
+  {
+   "check": "FTS two words, both required: \"creme\"* \"brulee\"*",
+   "sql": "SELECT t.id FROM tasks t WHERE t.rowid IN (SELECT rowid FROM task_fields_fts WHERE task_fields_fts MATCH ?) ORDER BY t.id",
+   "params": [
+    "\"creme\"* \"brulee\"*"
+   ],
+   "native_rows": [
+    [
+     "task-2"
+    ]
+   ]
+  },
+  {
+   "check": "FTS Å/Ö folded: \"angstrom\"*",
+   "sql": "SELECT t.id FROM tasks t WHERE t.rowid IN (SELECT rowid FROM task_fields_fts WHERE task_fields_fts MATCH ?) ORDER BY t.id",
+   "params": [
+    "\"angstrom\"*"
+   ],
+   "native_rows": [
+    [
+     "task-5"
+    ]
+   ]
+  },
+  {
+   "check": "notes.rs snippet() exactly as the core cuts it",
+   "sql": "SELECT rowid, snippet(notes_fts, 0, char(2), char(3), '…', 12) FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN (?, ?, ?) ORDER BY rowid",
+   "params": [
+    "\"cafe\"*",
+    1,
+    2,
+    3
+   ],
+   "native_rows": [
+    [
+     1,
+     "# \u0002Café\u0003 notes\nKopi di \u0002café\u0003 dekat kantor, lalu rapat."
+    ]
+   ]
+  },
+  {
+   "check": "notes.rs snippet() for \"resume\"*",
+   "sql": "SELECT rowid, snippet(notes_fts, 0, char(2), char(3), '…', 12) FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN (?, ?, ?) ORDER BY rowid",
+   "params": [
+    "\"resume\"*",
+    1,
+    2,
+    3
+   ],
+   "native_rows": [
+    [
+     2,
+     "# \u0002Résumé\u0003\nTulis \u0002résumé\u0003 baru untuk crème project."
+    ]
+   ]
+  },
+  {
+   "check": "WITH RECURSIVE: Lists hidden under a Removed root",
+   "sql": "WITH RECURSIVE hidden(id) AS (SELECT id FROM lists WHERE removed_at IS NOT NULL UNION SELECT c.id FROM lists c JOIN hidden h ON c.parent_id = h.id) SELECT id FROM hidden ORDER BY id",
+   "params": [],
+   "native_rows": [
+    [
+     "gone-0"
+    ],
+    [
+     "gone-1"
+    ],
+    [
+     "gone-2"
+    ],
+    [
+     "gone-root"
+    ]
+   ]
+  },
+  {
+   "check": "WITH RECURSIVE: ancestors of the deepest List (tree walk up)",
+   "sql": "WITH RECURSIVE up(id, parent_id, level) AS (SELECT id, parent_id, 0 FROM lists WHERE id = ? UNION ALL SELECT l.id, l.parent_id, up.level + 1 FROM lists l JOIN up ON l.id = up.parent_id) SELECT id, level FROM up ORDER BY level",
+   "params": [
+    "list-4"
+   ],
+   "native_rows": [
+    [
+     "list-4",
+     0
+    ],
+    [
+     "list-3",
+     1
+    ],
+    [
+     "list-2",
+     2
+    ],
+    [
+     "list-1",
+     3
+    ],
+    [
+     "list-0",
+     4
+    ]
+   ]
+  },
+  {
+   "check": "Custom Order of a List with Also In (traced SQL, ?1=?2=list, ?3=limit)",
+   "sql": "WITH ranked AS (SELECT id, title, description, status, priority, progress, revision, created_at, updated_at, next_step, list_id, due_date, removed_at, difficulty, wont_do, wont_do_from, CASE status WHEN 'completed' THEN 1 ELSE 0 END AS done_rank, CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END AS status_rank,\n         CASE WHEN tasks.list_id = ?2 THEN tasks.position ELSE (SELECT k.position\n           FROM task_list_links k WHERE k.task_id = tasks.id AND k.list_id = ?2) END AS sort_rank FROM tasks WHERE (tasks.removed_at IS NULL AND NOT coalesce(tasks.list_id IN (WITH RECURSIVE hidden(id) AS (\n            SELECT id FROM lists WHERE removed_at IS NOT NULL\n            UNION\n            SELECT c.id FROM lists c JOIN hidden h ON c.parent_id = h.id\n         ) SELECT id FROM hidden), 0)) AND (tasks.list_id = ?1 OR EXISTS (SELECT 1 FROM task_list_links k\n           WHERE k.task_id = tasks.id AND k.list_id = ?1 AND k.unlinked_at IS NULL)))\n         SELECT id, title, description, status, priority, progress, revision, created_at, updated_at, next_step, list_id, due_date, removed_at, difficulty, wont_do, wont_do_from, sort_rank FROM ranked\n         WHERE 1\n         ORDER BY status_rank ASC, sort_rank ASC, id ASC\n         LIMIT ?3",
+   "params": [
+    "list-0",
+    "list-0",
+    101
+   ],
+   "native_rows": [
+    [
+     "task-1",
+     "Résumé kandidat",
+     "Synthetic description 1",
+     "in_progress",
+     "medium",
+     0,
+     1,
+     1765281600001,
+     1765281600001,
+     "",
+     "list-0",
+     null,
+     null,
+     null,
+     0,
+     null,
+     10
+    ],
+    [
+     "task-6",
+     "Kopi tubruk",
+     "Synthetic description 6",
+     "ready",
+     "medium",
+     0,
+     1,
+     1765281600006,
+     1765281600006,
+     "",
+     "other",
+     null,
+     null,
+     null,
+     0,
+     null,
+     -5
+    ],
+    [
+     "task-0",
+     "Café rapat pagi",
+     "Synthetic description 0",
+     "ready",
+     "medium",
+     0,
+     1,
+     1765281600000,
+     1765281600000,
+     "",
+     "list-0",
+     null,
+     null,
+     null,
+     0,
+     null,
+     0
+    ],
+    [
+     "task-3",
+     "Naïve plan",
+     "Synthetic description 3",
+     "ready",
+     "medium",
+     0,
+     1,
+     1765281600003,
+     1765281600003,
+     "",
+     "list-0",
+     null,
+     null,
+     null,
+     0,
+     null,
+     30
+    ],
+    [
+     "task-5",
+     "ÅNGSTRÖM unit",
+     "Synthetic description 5",
+     "completed",
+     "medium",
+     0,
+     1,
+     1765281600005,
+     1765281600005,
+     "",
+     "other",
+     null,
+     null,
+     null,
+     0,
+     null,
+     15
+    ],
+    [
+     "task-2",
+     "Crème brûlée resep",
+     "Synthetic description 2",
+     "completed",
+     "medium",
+     0,
+     1,
+     1765281600002,
+     1765281600002,
+     "",
+     "list-0",
+     null,
+     null,
+     null,
+     0,
+     null,
+     20
+    ]
+   ]
+  }
+ ]
+}
