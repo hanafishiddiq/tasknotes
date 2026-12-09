@@ -1,6 +1,6 @@
 # Tasknotes — Specification, batch 6: online Accounts, website, Windows, Shared Lists
 
-**Status:** designed with the owner on 2026-12-09 (`/grill-with-docs`, three rounds); ready for implementation once the owner approves this Draft PR.
+**Status:** designed with the owner on 2026-12-09 (`/grill-with-docs`, three rounds) and approved by the owner the same day ("Ya, setuju" on Draft PR #70); ready for implementation, Ticket 01 first.
 **Source:** four Tasks in the owner's feature List: an online database per account, a website version, a Windows version, and assigning Tasks to people. Each carried little more than its title; every decision below came from the grilling.
 **Decisions:** ADR 0015–0020; glossary section "Online (batch 6)".
 **Issue tracker:** `.scratch/tasknotes-batch-6/issues/`. Book: `progress/tasknotes-batch-6.md`.

@@ -17,15 +17,12 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [x] Spec dan 6 tiket (01 core di Cloudflare, 02 akun dan Agent Key, 03 app Mac, 04 website dan HP, 05 Shared List dan Assign, 06 Windows dan unduhan)
   - [x] Review independen; 12 temuan diperbaiki (database lama tidak pernah dipakai ulang, pindah data lewat Snapshot, Custom Order bersama, resync, satu klien Google, batas daftar 1 sampai website jadi, batas query di Durable Object, nama asli diganti)
 - [x] Draft PR dokumen ke main (#70, `claude/batch6-design-fd7e11`)
-- [ ] Draft PR batch 6 disetujui Han
+- [x] Draft PR batch 6 disetujui Han ("Ya, setuju", 2026-12-09)
 - [ ] Implementasi per tiket (dirinci setelah tiket disetujui)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
 
-- [ ] Baca dan setujui Draft PR dokumen batch 6 (spec, 6 tiket, ADR 0015–0020)
-  - Cara: buka Draft PR #70 di GitHub, atau baca `.scratch/tasknotes-batch-6/spec.md`; balas "ya" atau sebutkan yang diubah
-  - Menahan: Draft PR batch 6 disetujui Han
 
 ## Riwayat sesi
 
