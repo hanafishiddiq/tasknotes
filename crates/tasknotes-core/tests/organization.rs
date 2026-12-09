@@ -860,6 +860,30 @@ fn recasing_a_tag_on_a_task_corrects_it_on_every_task() {
     );
 }
 
+/// One save that corrects several Tags another Task carries moves that Task
+/// on once, and its Updated time with it (review of PR #65).
+#[test]
+fn correcting_several_tags_moves_each_other_task_on_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("several.db");
+    let store = store_at(&db);
+    let first = tag_task(&store, "First", &["Alpha", "Beta"]);
+    let other = tag_task(&store, "Other", &["Alpha", "Beta"]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store
+        .update_task_details(UpdateTaskDetails {
+            id: first.id.clone(),
+            expected_revision: first.revision,
+            tags: vec!["ALPHA".into(), "BETA".into()],
+            due_date: None,
+        })
+        .unwrap();
+    let other_now = store.get_task(&other.id).unwrap().unwrap();
+    assert_eq!(other_now.tags, vec!["ALPHA", "BETA"]);
+    assert_eq!(other_now.revision, other.revision + 1);
+    assert!(other_now.updated_at > other.updated_at);
+}
+
 #[test]
 fn recasing_works_for_letters_beyond_ascii() {
     let dir = tempfile::tempdir().unwrap();
