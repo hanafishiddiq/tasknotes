@@ -28,8 +28,8 @@ Keputusan Han (2026-12-09): 7 item kecil dulu; Database Online per akun, versi w
 - [ ] Notes Task baru: foto langsung dan Cmd+Enter menyimpan
   - [x] Inti: Task dan fotonya ditulis dalam satu transaksi; foto yang ditolak tidak meninggalkan apa pun
   - [x] Jendela: notes Task baru memakai editor yang sama dengan Task terbuka; foto tampil sebelum Task ada; ⌘↩ menambah Task, ↩ baris baru; draf tetap ada saat gagal
-  - [x] Draft PR #69, semua tes lulus (inti, shell 81, jendela 1696)
-  - [ ] Review independen (sedang berjalan) dan perbaikannya
+  - [x] Draft PR #69, semua tes lulus (inti, shell 82, jendela 1699)
+  - [x] Review independen; diperbaiki: foto yang di-copy dari draf ke Task lain tetap tampil, foto draf tidak tertahan di memori sesudah halaman dimuat ulang, draf tetap terbuka selama foto masih dikirim, Add task menampilkan ⌘↵
   - [ ] Merge ke main (menunggu "ya" Han)
 - [ ] Jendela mengingat ukuran dan posisi terakhir
   - [x] Disimpan saat dipindah/di-resize (dalam 1 detik), saat ditutup/disembunyikan, dan saat quit; full screen tidak dipulihkan
@@ -38,6 +38,7 @@ Keputusan Han (2026-12-09): 7 item kecil dulu; Database Online per akun, versi w
   - [x] Draft PR #68, semua tes lulus
   - [ ] Merge ke main (menunggu "ya" Han)
 - [ ] Semua PR di main, satu build ke /Applications
+  - [x] Uji gabungan kelima PR di satu cabang sementara: tanpa konflik, semua tes lulus
 - [ ] App batch 5 dicek Han
 
 ## Perlu Han lakukan
