@@ -214,10 +214,13 @@ describe("Virtualized Task rows", () => {
   it("does not render rows again while they only scroll", async () => {
     render(<App />);
     await screen.findByRole("article", { name: "Synthetic task 1" });
+    // Start mid-row: with no heading above the first row (the Priority sort,
+    // batch 5), a row edge sits exactly at the bottom of the 600px view.
+    act(() => { scrollTasksTo(20); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     rowRenders.count = 0;
     // Small wheel ticks that bring no new row onto the page.
-    for (let top = 1; top <= 5; top += 1) act(() => { scrollTasksTo(top); });
+    for (let top = 21; top <= 25; top += 1) act(() => { scrollTasksTo(top); });
     expect(rowRenders.count).toBe(0);
   });
 
@@ -249,7 +252,7 @@ describe("Virtualized Task rows", () => {
     expect(await screen.findByRole("article", { name: "Synthetic task 1" })).toBeInTheDocument();
     expect(screen.getAllByRole("article").length).toBeLessThan(120);
     expect(screen.queryByRole("article", { name: "Synthetic task 300" })).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Ready tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Unfinished tasks" })).toBeInTheDocument();
 
     await act(async () => { scrollTasksTo(30 + 50 * 199); });
     expect(await screen.findByRole("article", { name: "Synthetic task 200" })).toBeInTheDocument();

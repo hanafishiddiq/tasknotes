@@ -48,6 +48,31 @@ fn view_of(list: Option<&List>) -> TaskView {
     list.map_or(TaskView::Inbox, |l| TaskView::List(l.id.clone()))
 }
 
+/// The order a sort lists, each work-status group gathered in place: what a
+/// Custom Order started from it shows. Newest already lists the groups; the
+/// Priority and Difficulty sorts mix In Progress and Ready (batch 5), and a
+/// Custom Order keeps the groups, each in the order the sort gave it.
+fn grouped(store: &TaskStore, view: TaskView, sort: SortMode) -> Vec<String> {
+    let mut tasks = store
+        .query_tasks(
+            &TaskQuery {
+                view,
+                sort,
+                ..TaskQuery::default()
+            },
+            100,
+            None,
+        )
+        .unwrap()
+        .items;
+    tasks.sort_by_key(|task| match task.status {
+        WorkStatus::InProgress => 0,
+        WorkStatus::Ready => 1,
+        WorkStatus::Completed => 2,
+    });
+    tasks.into_iter().map(|task| task.title).collect()
+}
+
 fn titles(store: &TaskStore, view: TaskView, sort: SortMode) -> Vec<String> {
     store
         .query_tasks(
@@ -632,7 +657,8 @@ fn mixed_list(store: &TaskStore, db: &Path, name: &str) -> (List, Vec<Task>) {
 
 /// Starting a Custom Order from the order on screen, by choosing Custom or
 /// by a drag, uses the very order a page of that sort lists (one shared
-/// definition), for every sort a List can show.
+/// definition), each work-status group gathered in place, for every sort a
+/// List can show.
 #[test]
 fn custom_starts_from_exactly_the_order_each_sort_lists() {
     let dir = tempfile::tempdir().unwrap();
@@ -642,7 +668,7 @@ fn custom_starts_from_exactly_the_order_each_sort_lists() {
         let (chosen, _) = mixed_list(&store, &db, &format!("Chosen {sort:?}"));
         let view = view_of(Some(&chosen));
         store.set_view_sort(&view, sort).unwrap();
-        let listed = titles(&store, view.clone(), sort);
+        let listed = grouped(&store, view.clone(), sort);
         assert_eq!(listed.len(), 11, "{sort:?}");
         store.set_view_sort(&view, SortMode::Custom).unwrap();
         assert_eq!(
@@ -654,7 +680,7 @@ fn custom_starts_from_exactly_the_order_each_sort_lists() {
         let (dragged, made) = mixed_list(&store, &db, &format!("Dragged {sort:?}"));
         let view = view_of(Some(&dragged));
         store.set_view_sort(&view, sort).unwrap();
-        let mut listed = titles(&store, view.clone(), sort);
+        let mut listed = grouped(&store, view.clone(), sort);
         // The last Ready Task on screen, dropped above the first Ready one.
         let at = |listed: &[String], task: &Task| {
             listed

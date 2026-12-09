@@ -8,7 +8,7 @@ A local-first macOS desktop app for tasks and notes, with a machine-friendly int
 
 - Tauri v2 desktop shell, React + TypeScript frontend, Rust core, SQLite persistence.
 - Tasks organized in lists with tags, five priorities, progress notes, search, and keyboard-friendly interactions.
-- Task groups always sort: **In Progress → Ready → Completed**; sorting happens within each group.
+- By Newest or Custom, Task groups sort **In Progress → Ready → Completed**, sorting within each group; by Priority or Difficulty, unfinished Tasks mix by level and Completed stays below (ADR 0014).
 - Tasks, notes, and lists can be moved to **Removed** and restored; routine deletion does not physically erase them.
 - Standalone rich-text notes and optional links between notes and tasks.
 - AI-accessible CRUD via local CLI/MCP, including an audit trail and opt-out for notes excluded from AI.

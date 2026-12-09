@@ -150,7 +150,7 @@ fn status_priority_tag_and_list_filters_combine() {
 }
 
 #[test]
-fn status_groups_stay_fixed_under_both_sorts_while_filtering() {
+fn priority_mixes_unfinished_and_newest_keeps_groups_while_filtering() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_at(&dir.path().join("order.db"));
     use Priority::*;
@@ -187,11 +187,12 @@ fn status_groups_stay_fixed_under_both_sorts_while_filtering() {
         sort,
         ..TaskQuery::default()
     };
+    // Batch 5: Priority mixes In Progress and Ready; Completed stays below.
     assert_eq!(
         titles(&store, &by(SortMode::Priority)),
         vec![
-            "C progress medium",
             "D ready high",
+            "C progress medium",
             "B ready low",
             "A completed high"
         ]
@@ -260,10 +261,13 @@ fn search_pages_never_repeat_or_skip_and_keep_group_order() {
         assert_eq!(ids, expected, "no matching Task is skipped");
         let ranks: Vec<_> = seen
             .iter()
-            .map(|task| match task.status {
-                WorkStatus::InProgress => 0,
-                WorkStatus::Ready => 1,
-                WorkStatus::Completed => 2,
+            .map(|task| match (sort, task.status) {
+                // Batch 5: Priority keeps only Completed apart.
+                (SortMode::Priority, WorkStatus::Completed) => 1,
+                (SortMode::Priority, _) => 0,
+                (_, WorkStatus::InProgress) => 0,
+                (_, WorkStatus::Ready) => 1,
+                (_, WorkStatus::Completed) => 2,
             })
             .collect();
         assert!(

@@ -117,7 +117,10 @@ afterEach(() => {
 });
 
 const row = (title: string) => screen.getByRole("article", { name: title });
-const group = (label: string) => screen.getByRole("region", { name: `${label} tasks` });
+// The default sort is Priority: In Progress and Ready share one block (batch 5);
+// the Task's status is checked through what the core was sent and holds.
+const group = (label: string) =>
+  screen.getByRole("region", { name: label === "Completed" ? "Completed tasks" : "Unfinished tasks" });
 /** The clock moves past the pause that follows a check click. */
 const pauseOver = () => vi.setSystemTime(Date.now() + CHECK_PAUSE_MS);
 

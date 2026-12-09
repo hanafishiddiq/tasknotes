@@ -176,7 +176,7 @@ fn sorted_world(store: &TaskStore) {
 }
 
 #[test]
-fn sorting_by_difficulty_puts_very_hard_first_and_no_difficulty_last_within_each_group() {
+fn sorting_by_difficulty_puts_very_hard_first_and_no_difficulty_last_among_unfinished() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_at(&dir.path().join("t.db"));
     sorted_world(&store);
@@ -184,12 +184,13 @@ fn sorting_by_difficulty_puts_very_hard_first_and_no_difficulty_last_within_each
         sort: SortMode::Difficulty,
         ..TaskQuery::default()
     };
+    // Batch 5: In Progress and Ready mix; In Progress first at one level.
     let expected = [
-        "started-none",
         "very-hard",
         "hard-new",
         "hard-old",
         "easy",
+        "started-none",
         "none-new",
         "none-old",
     ];
@@ -302,7 +303,7 @@ fn back_to_v16(db: &Path) {
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);
-         DROP INDEX tasks_status_difficulty_order;
+         DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC);
          ALTER TABLE tasks DROP COLUMN difficulty;
          ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
          ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;

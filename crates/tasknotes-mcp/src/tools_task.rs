@@ -18,7 +18,7 @@ pub fn tools() -> Vec<ToolDef> {
         tool(
             "task_list",
             Kind::Read,
-            "List or search active Tasks (or Removed ones), In Progress → Ready → Completed, in pages with an opaque next_cursor. Filter by difficulty with a level, or difficulty \"none\" for only Tasks with No Difficulty; leave it out for any. Sort by priority (default), newest, difficulty (Very Hard first, No Difficulty last) or custom: the person's Custom Order of one List, which needs list_id or inbox. wont_do true keeps only Won't Do Tasks (in the Completed group), false only the others.",
+            "List or search active Tasks (or Removed ones) in pages with an opaque next_cursor. Sorted by priority or difficulty, In Progress and Ready mix by level (In Progress first at one level) with Completed below; by newest or custom, In Progress → Ready → Completed. Filter by difficulty with a level, or difficulty \"none\" for only Tasks with No Difficulty; leave it out for any. Sort by priority (default), newest, difficulty (Very Hard first, No Difficulty last) or custom: the person's Custom Order of one List, which needs list_id or inbox. wont_do true keeps only Won't Do Tasks (in the Completed group), false only the others.",
             task_list,
         ),
         tool(

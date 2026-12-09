@@ -144,16 +144,28 @@ fn all_pages(store: &TaskStore, query: &TaskQuery) -> Vec<Task> {
     seen
 }
 
-fn assert_complete(seen: &[Task], expected: &HashSet<String>) {
+fn assert_complete(seen: &[Task], expected: &HashSet<String>, sort: SortMode) {
     let ids: HashSet<_> = seen.iter().map(|task| task.id.clone()).collect();
     assert_eq!(ids.len(), seen.len(), "no Task repeats across pages");
     assert_eq!(&ids, expected, "no matching Task is skipped");
-    let rank = |task: &Task| match task.status {
+    let status = |task: &Task| match task.status {
         WorkStatus::InProgress => 0,
         WorkStatus::Ready => 1,
         WorkStatus::Completed => 2,
     };
-    assert!(seen.windows(2).all(|pair| rank(&pair[0]) <= rank(&pair[1])));
+    // Newest keeps the three groups; Priority keeps only Completed apart,
+    // ordering the unfinished by level, then In Progress first (batch 5).
+    let key = |task: &Task| match sort {
+        SortMode::Priority => {
+            let level = Priority::ALL
+                .iter()
+                .position(|p| *p == task.priority)
+                .unwrap() as i64;
+            (i64::from(status(task) == 2), -level, status(task))
+        }
+        _ => (status(task), 0, 0),
+    };
+    assert!(seen.windows(2).all(|pair| key(&pair[0]) <= key(&pair[1])));
 }
 
 #[test]
@@ -201,7 +213,7 @@ fn search_and_filters_stay_correct_and_bounded_on_a_large_fixture() {
             seen.len(),
             started.elapsed()
         );
-        assert_complete(&seen, &expected);
+        assert_complete(&seen, &expected, sort);
     }
 
     // Every filter combined with search.
@@ -226,7 +238,7 @@ fn search_and_filters_stay_correct_and_bounded_on_a_large_fixture() {
             ..TaskQuery::default()
         },
     );
-    assert_complete(&seen, &combined);
+    assert_complete(&seen, &combined, SortMode::default());
 
     // The explicit Removed scope finds only Removed Tasks.
     let removed_expected: HashSet<_> = (0..TASKS)
@@ -242,5 +254,5 @@ fn search_and_filters_stay_correct_and_bounded_on_a_large_fixture() {
         },
     );
     assert!(!removed_expected.is_empty());
-    assert_complete(&seen, &removed_expected);
+    assert_complete(&seen, &removed_expected, SortMode::default());
 }
