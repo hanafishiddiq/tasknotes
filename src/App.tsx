@@ -15,7 +15,7 @@ import {
 import { addList, listOptions, listTree, moveSubtree, parentOf } from "./lib/list-tree";
 import {
   DIFFICULTY_ORDER, DIFFICULTY_VIEW, PRIORITY_ORDER, PRIORITY_VIEW, STATUS_CHOICES,
-  CHECK_PAUSE_MS, shownOrder, statusChoiceLabel,
+  CHECK_PAUSE_MS, mixesUnfinished, shownOrder, statusChoiceLabel,
 } from "./lib/task-visuals";
 import TaskRow from "./components/TaskRow";
 import TaskSidebar from "./components/TaskSidebar";
@@ -1064,7 +1064,7 @@ export default function App() {
     lastCheckAt.current = Date.now();
     const action = checkActionOf(task);
     // Where the Task showed, so focus can stay there once it leaves for its new group.
-    const slot = shownOrder(tasks).findIndex((item) => item.id === task.id);
+    const slot = shownOrder(tasks, mixesUnfinished(sort)).findIndex((item) => item.id === task.id);
     const changed = await commitTaskMutation(task, () => taskApi.change({
       id: task.id, expectedRevision: task.revision, ...checkActionArgs(action, task),
     }));
@@ -1209,7 +1209,10 @@ export default function App() {
   async function placeTask(task: Task, place: TaskPlace): Promise<boolean> {
     if (placing.current || savingId || creating || loadingMore || loading) return false;
     const placed = placeLocally(tasks, task.id, place);
-    const order = (items: Task[]) => items.map((item) => item.id).join(" ");
+    // A move is among the Task's own status: under Priority or Difficulty, where
+    // statuses mix (batch 5), a drop can change the rows yet keep that order.
+    const order = (items: Task[]) => items.filter((item) => item.status === task.status)
+      .map((item) => item.id).join(" ");
     if (order(placed) === order(tasks)) return false;
     const shownSort = sort;
     const shownView = view;
@@ -1697,6 +1700,7 @@ export default function App() {
                 <>
                   <VirtualTaskList
                     tasks={shownTasks}
+                    mixed={mixesUnfinished(sort)}
                     hasMore={Boolean(nextCursor)}
                     scrollRef={taskScroll}
                     keepMounted={keepMounted}

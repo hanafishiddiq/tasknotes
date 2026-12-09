@@ -59,6 +59,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Task status and priority", () => {
+  it("by Priority, shows In Progress and Ready as one unheaded block above Completed (batch 5)", async () => {
+    saved = [
+      { ...base, id: "r", title: "Ready task", priority: "very_high" },
+      { ...base, id: "p", title: "Doing task", status: "in_progress", priority: "high", progress: 20 },
+      { ...base, id: "d", title: "Done task", status: "completed", priority: "very_high", progress: 100 },
+    ];
+    render(<App />);
+    const sections = await screen.findAllByRole("region", { name: /^(Unfinished|In Progress|Ready|Completed) tasks$/ });
+    expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
+      "Unfinished tasks", "Completed tasks",
+    ]);
+    // The core's order stays: the Very High Ready Task above the High In Progress one.
+    expect(within(sections[0]).getAllByRole("article").map((row) => row.getAttribute("aria-label")))
+      .toEqual(["Ready task", "Doing task"]);
+    // No heading shows above the block; one is read, so headings keep their order.
+    const read = within(sections[0]).getByRole("heading", { name: "Unfinished 2" });
+    expect(read).toHaveClass("sr-only");
+    expect(screen.queryByRole("heading", { name: /^In Progress/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Ready/ })).toBeNull();
+  });
+
   it("renders grouped Tasks with distinct priority symbols and accessible labels", async () => {
     saved = [
       { ...base, id: "p", title: "Doing task", status: "in_progress", priority: "high", progress: 20 },
@@ -66,9 +87,9 @@ describe("Task status and priority", () => {
       { ...base, id: "d", title: "Done task", status: "completed", priority: "very_high", progress: 100 },
     ];
     render(<App />);
-    const sections = await screen.findAllByRole("region", { name: /^(In Progress|Ready|Completed) tasks$/ });
+    const sections = await screen.findAllByRole("region", { name: /^(Unfinished|In Progress|Ready|Completed) tasks$/ });
     expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
-      "In Progress tasks", "Ready tasks", "Completed tasks",
+      "Unfinished tasks", "Completed tasks",
     ]);
     expect(within(screen.getByRole("article", { name: "Doing task" })).getByText("High")).toBeInTheDocument();
     expect(within(screen.getByRole("article", { name: "Ready task" })).getByText("Very low")).toBeInTheDocument();
@@ -116,7 +137,8 @@ describe("Task status and priority", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("change_task", {
       input: { id: "task-1", expectedRevision: 1, progress: 60 },
     }));
-    expect(await screen.findByRole("region", { name: "In Progress tasks" })).toBeInTheDocument();
+    expect(await within(screen.getByRole("article", { name: "Ready plan" }))
+      .findByText("In Progress", { selector: ".status-pill" })).toBeInTheDocument();
     await user.clear(screen.getByRole("spinbutton", { name: "Progress percentage" }));
     await user.type(screen.getByRole("spinbutton", { name: "Progress percentage" }), "100");
     await user.click(screen.getByRole("button", { name: "Apply progress" }));
@@ -139,8 +161,9 @@ describe("Task status and priority", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("change_task", {
       input: { id: "task-1", expectedRevision: 1, status: "ready" },
     }));
-    const ready = await screen.findByRole("region", { name: "Ready tasks" });
-    expect(within(ready).getByRole("article", { name: "Started plan" })).toHaveTextContent("40%");
+    const row = await screen.findByRole("article", { name: "Started plan" });
+    await waitFor(() => expect(within(row).getByText("Ready", { selector: ".status-pill" })).toBeInTheDocument());
+    expect(row).toHaveTextContent("40%");
   });
 
   it("allows sorting by newest while keeping status groups in fixed order", async () => {

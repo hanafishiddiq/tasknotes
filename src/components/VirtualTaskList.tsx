@@ -5,7 +5,7 @@ import {
   defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type Range, type Virtualizer,
 } from "@tanstack/react-virtual";
 import { TASK_PAGE_SIZE, type Task, type TaskPlace, type WorkStatus } from "../lib/task-api";
-import { STATUS_ORDER, STATUS_VIEW, shownOrder } from "../lib/task-visuals";
+import { STATUS_VIEW, groupOf, groupOrder, shownOrder, type TaskGroup } from "../lib/task-visuals";
 import { useRowDrag, watchRefusedDrag, type RowDrop } from "../lib/use-row-drag";
 
 type Item =
@@ -21,6 +21,11 @@ export interface CheckedTask {
 interface VirtualTaskListProps {
   /** One page of Tasks; the list groups them In Progress, Ready, Completed. */
   tasks: Task[];
+  /**
+   * The Priority or Difficulty sort: unfinished Tasks show as one block with no
+   * heading, in the core's order, Completed below (owner, batch 5).
+   */
+  mixed?: boolean;
   /** More Tasks exist beyond this page, so group counts are lower bounds. */
   hasMore: boolean;
   /** The element that scrolls the Task view. */
@@ -108,7 +113,7 @@ const TaskSlotContent = memo(function TaskSlotContent({ task, renderTask }: {
  * section keeps its own landmark and rows grow freely when they open.
  */
 export default function VirtualTaskList({
-  tasks, hasMore, scrollRef, keepMounted, renderTask, expandedId, onCollapse,
+  tasks, mixed = false, hasMore, scrollRef, keepMounted, renderTask, expandedId, onCollapse,
   reveal = null, onRevealed, onPlace, onMoveBlocked, onShowIn, onAnnounce, checked = null, onCheckSettled,
 }: VirtualTaskListProps) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -120,19 +125,19 @@ export default function VirtualTaskList({
   // The row holding focus now; it stays mounted however far the list scrolls.
   const [focusedId, setFocusedId] = useState<string | null>(null);
 
-  const items = useMemo(() => STATUS_ORDER.flatMap((status): Item[] => {
-    const group = tasks.filter((task) => task.status === status);
-    if (group.length === 0) return [];
-    return [
-      { kind: "heading", status, count: group.length },
-      ...group.map((task): Item => ({ kind: "task", task })),
-    ];
-  }), [tasks]);
+  const items = useMemo(() => groupOrder(mixed).flatMap((group): Item[] => {
+    const shown = tasks.filter((task) => groupOf(task, mixed) === group);
+    if (shown.length === 0) return [];
+    const rows = shown.map((task): Item => ({ kind: "task", task }));
+    // The unfinished block reads as the sort itself: no heading of its own.
+    return group === "unfinished" ? rows : [{ kind: "heading", status: group, count: shown.length }, ...rows];
+  }), [tasks, mixed]);
 
   const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+  const unfinishedCount = mixed ? tasks.filter((task) => task.status !== "completed").length : 0;
 
-  /** The Tasks of one group, in order: what a move is placed among. */
-  const groupOf = (status: WorkStatus) => tasks.filter((task) => task.status === status);
+  /** The Tasks of one work status, in order: what a move is placed among. */
+  const statusGroup = (status: WorkStatus) => tasks.filter((task) => task.status === status);
 
   function place(task: Task, where: TaskPlace) {
     if (!onPlace) return;
@@ -256,7 +261,7 @@ export default function VirtualTaskList({
       event.preventDefault();
       const task = byId.get(id);
       if (!task) return;
-      const group = groupOf(task.status);
+      const group = statusGroup(task.status);
       const at = group.findIndex((item) => item.id === id);
       const neighbour = group[event.key === "ArrowUp" ? at - 1 : at + 1];
       if (!neighbour) return;
@@ -312,12 +317,12 @@ export default function VirtualTaskList({
     const leftBehind = active === null || active === document.body ||
       active.closest(`[data-task-id="${CSS.escape(checked.taskId)}"]`) !== null;
     if (!leftBehind) return;
-    const order = shownOrder(tasks);
+    const order = shownOrder(tasks, mixed);
     const now = order[Math.min(checked.slot, order.length - 1)];
     if (!now) return;
     listRef.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(now.id)}"] .task-open`)
       ?.focus({ preventScroll: true });
-  }, [checked, tasks, onCheckSettled]);
+  }, [checked, tasks, mixed, onCheckSettled]);
 
   const virtualItems = virtualizer.getVirtualItems();
   const total = virtualizer.getTotalSize();
@@ -337,15 +342,15 @@ export default function VirtualTaskList({
   }, [focusTarget, virtualItems]);
 
   // Group what is rendered into its status sections, with spacers for the rest.
-  const sections: { status: WorkStatus; children: ReactNode[] }[] = [];
+  const sections: { group: TaskGroup; children: ReactNode[] }[] = [];
   let previousEnd = scrollMargin;
   for (const virtual of virtualItems) {
     const item = items[virtual.index];
     if (!item) continue;
-    const status = item.kind === "heading" ? item.status : item.task.status;
+    const group = item.kind === "heading" ? item.status : groupOf(item.task, mixed);
     let section = sections[sections.length - 1];
-    if (!section || section.status !== status) {
-      section = { status, children: [] };
+    if (!section || section.group !== group) {
+      section = { group, children: [] };
       sections.push(section);
     }
     const gap = virtual.start - previousEnd;
@@ -398,8 +403,13 @@ export default function VirtualTaskList({
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusedId(null);
       }}>
-      {sections.map(({ status, children }) => (
-        <section key={status} className="task-group" aria-label={`${STATUS_VIEW[status].label} tasks`}>
+      {sections.map(({ group, children }) => (
+        <section key={group} className="task-group"
+          aria-label={group === "unfinished" ? "Unfinished tasks" : `${STATUS_VIEW[group].label} tasks`}>
+          {/* No heading shows above the unfinished block; one is still read, so headings keep their order. */}
+          {group === "unfinished" && (
+            <h2 className="sr-only">Unfinished {unfinishedCount}{hasMore ? "+" : ""}</h2>
+          )}
           {children}
         </section>
       ))}

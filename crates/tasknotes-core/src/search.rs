@@ -19,7 +19,9 @@ pub enum TaskScope {
 }
 
 /// Every Task listing goes through this one query: search text, filters,
-/// scope and sort. Work-status groups always stay In Progress → Ready → Completed.
+/// scope and sort. Newest and Custom keep the work-status groups In Progress
+/// → Ready → Completed; Priority and Difficulty mix In Progress and Ready and
+/// keep Completed below (owner, batch 5, 2026-12-09; ADR 0014).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TaskQuery {
@@ -45,8 +47,11 @@ const MAX_SEARCH_WORDS: usize = 16;
 
 pub(crate) const STATUS_RANK: &str =
     "CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END";
+/// Unfinished (In Progress or Ready) before Completed: the only group the
+/// Priority and Difficulty sorts keep. Must match the v28 indexes.
+pub(crate) const DONE_RANK: &str = "CASE status WHEN 'completed' THEN 1 ELSE 0 END";
 const PRIORITY_RANK: &str = "CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END";
-/// Must match the v17 index expression and `Difficulty::rank`; the tests
+/// Must match the v28 index expression and `Difficulty::rank`; the tests
 /// below check both.
 const DIFFICULTY_RANK: &str =
     "CASE difficulty WHEN 'very_hard' THEN 5 WHEN 'hard' THEN 4 WHEN 'medium' THEN 3
@@ -75,22 +80,46 @@ pub(crate) fn ranked(sort: SortMode, columns: &str, filter: &str) -> String {
 /// Task also shown there ranks by its place in that List (batch 4).
 pub(crate) fn ranked_by(rank: &str, columns: &str, filter: &str) -> String {
     format!(
-        "SELECT {columns}, {STATUS_RANK} AS status_rank, {rank} AS sort_rank FROM tasks WHERE {filter}"
+        "SELECT {columns}, {DONE_RANK} AS done_rank, {STATUS_RANK} AS status_rank,
+         {rank} AS sort_rank FROM tasks WHERE {filter}"
     )
 }
 
-/// How `sort` orders `ranked` rows: In Progress → Ready → Completed first,
-/// then the sort, then the newest, the id settling ties. Newest has no
-/// `sort_rank` key: a constant one makes SQLite build a temporary B-tree
-/// instead of reading the index.
+/// How `sort` orders `ranked` rows, the id settling ties. Newest and Custom:
+/// In Progress → Ready → Completed first, then the sort. Priority and
+/// Difficulty: unfinished before Completed, then the level, highest first,
+/// then In Progress before Ready at the same level, then the newest (owner,
+/// batch 5). Newest has no `sort_rank` key: a constant one makes SQLite build
+/// a temporary B-tree instead of reading the index.
 pub(crate) const fn order_by(sort: SortMode) -> &'static str {
     match sort {
         SortMode::Newest => "status_rank ASC, created_at DESC, id DESC",
         SortMode::Custom => "status_rank ASC, sort_rank ASC, id ASC",
         SortMode::Priority | SortMode::Difficulty => {
-            "status_rank ASC, sort_rank DESC, created_at DESC, id DESC"
+            "done_rank ASC, sort_rank DESC, status_rank ASC, created_at DESC, id DESC"
         }
     }
+}
+
+/// Schema v28 (owner, batch 5): the Priority and Difficulty sorts read
+/// unfinished Tasks by level across In Progress and Ready, so their indexes
+/// lead with `DONE_RANK` and keep `STATUS_RANK` as the tie-break. The old
+/// group-first indexes serve nothing any more and go.
+pub(crate) fn migrate_v28(migration: &Transaction) -> Result<(), TaskError> {
+    migration.execute_batch(&format!(
+        "DROP INDEX IF EXISTS tasks_status_priority_order;
+         DROP INDEX IF EXISTS tasks_status_difficulty_order;
+         CREATE INDEX IF NOT EXISTS tasks_open_priority_order ON tasks (
+             {DONE_RANK} ASC, {PRIORITY_RANK} DESC, {STATUS_RANK} ASC,
+             created_at DESC, id DESC
+         );
+         CREATE INDEX IF NOT EXISTS tasks_open_difficulty_order ON tasks (
+             {DONE_RANK} ASC, {DIFFICULTY_RANK} DESC, {STATUS_RANK} ASC,
+             created_at DESC, id DESC
+         );
+         PRAGMA user_version = 28;"
+    ))?;
+    Ok(())
 }
 
 /// Schema v5: the Task Removed disposition plus FTS5 indexes kept in sync by
@@ -501,11 +530,14 @@ fn page_sql(
                 )
             } else {
                 let rank = bind(Value::Integer(after.rank));
+                let done = bind(Value::Integer(i64::from(after.status == 2)));
                 format!(
-                    "(status_rank > {status}
-                      OR (status_rank = {status} AND sort_rank < {rank})
-                      OR (status_rank = {status} AND sort_rank = {rank} AND created_at < {time})
-                      OR (status_rank = {status} AND sort_rank = {rank}
+                    "(done_rank > {done}
+                      OR (done_rank = {done} AND sort_rank < {rank})
+                      OR (done_rank = {done} AND sort_rank = {rank} AND status_rank > {status})
+                      OR (done_rank = {done} AND sort_rank = {rank} AND status_rank = {status}
+                          AND created_at < {time})
+                      OR (done_rank = {done} AND sort_rank = {rank} AND status_rank = {status}
                           AND created_at = {time} AND id < {id}))"
                 )
             }
@@ -539,10 +571,10 @@ mod difficulty_rank_tests {
         sql.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// `DIFFICULTY_RANK`, `Difficulty::rank` (cursors) and the v17 index
+    /// `DIFFICULTY_RANK`, `Difficulty::rank` (cursors) and the v28 index
     /// expression rank alike, so they cannot drift apart unnoticed.
     #[test]
-    fn the_difficulty_rank_agrees_with_difficulty_rank_and_the_v17_index() {
+    fn the_difficulty_rank_agrees_with_difficulty_rank_and_the_v28_index() {
         let dir = tempfile::tempdir().unwrap();
         let store = TaskStore::open(&dir.path().join("t.db")).unwrap();
         let conn = store.connect().unwrap();
@@ -561,7 +593,7 @@ mod difficulty_rank_tests {
 
         let index: String = conn
             .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = 'tasks_status_difficulty_order'",
+                "SELECT sql FROM sqlite_master WHERE name = 'tasks_open_difficulty_order'",
                 [],
                 |row| row.get(0),
             )
@@ -593,7 +625,40 @@ mod difficulty_rank_tests {
                 .collect::<rusqlite::Result<_>>()
                 .unwrap();
             let plan = plan.join("\n");
-            assert!(plan.contains("tasks_status_difficulty_order"), "{plan}");
+            assert!(plan.contains("tasks_open_difficulty_order"), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        }
+    }
+
+    /// Batch 5: the Priority sort, unfinished Tasks mixed, is read from its
+    /// v28 index with no sort of its own, from the start and after a cursor.
+    #[test]
+    fn the_priority_sort_is_served_by_its_v28_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(&dir.path().join("t.db")).unwrap();
+        let conn = store.connect().unwrap();
+        for after in [
+            None,
+            Some(After {
+                status: 0,
+                rank: 4,
+                time: 1,
+                id: Uuid::nil().to_string(),
+            }),
+        ] {
+            let query = TaskQuery {
+                sort: SortMode::Priority,
+                ..TaskQuery::default()
+            };
+            let (sql, values) = page_sql(&query, Vec::new(), None, false, after.as_ref(), 50);
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = statement
+                .query_map(params_from_iter(values), |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let plan = plan.join("\n");
+            assert!(plan.contains("tasks_open_priority_order"), "{plan}");
             assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         }
     }

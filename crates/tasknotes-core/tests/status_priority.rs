@@ -225,7 +225,7 @@ fn v1_database_migrates_without_losing_tasks() {
 }
 
 #[test]
-fn group_then_priority_sort_and_cursor_preserve_all_records() {
+fn priority_across_unfinished_and_cursor_preserve_all_records() {
     use std::collections::HashSet;
     use tasknotes_core::tasks::SortMode;
 
@@ -267,10 +267,11 @@ fn group_then_priority_sort_and_cursor_preserve_all_records() {
         Priority::High,
     );
 
+    // Batch 5: the unfinished mix by Priority; Completed stays below.
     let expected = [
+        "ready very high",
         "in progress high",
         "in progress low",
-        "ready very high",
         "ready very low",
         "completed high",
     ];

@@ -3,12 +3,32 @@ import {
   Circle, LoaderCircle, Minus, Signal, SignalHigh, SignalLow, SignalMedium, SignalZero,
   SquareDashed, X, type LucideIcon,
 } from "lucide-react";
-import type { CheckAction, Difficulty, Priority, StatusChoice, Task, WorkStatus } from "./task-api";
+import type { CheckAction, Difficulty, Priority, SortMode, StatusChoice, Task, WorkStatus } from "./task-api";
 
 export const STATUS_ORDER: WorkStatus[] = ["in_progress", "ready", "completed"];
-/** Tasks in the order the list shows them: grouped In Progress, Ready, Completed, each group in page order. */
-export function shownOrder<T extends { status: WorkStatus }>(tasks: readonly T[]): T[] {
-  return STATUS_ORDER.flatMap((status) => tasks.filter((task) => task.status === status));
+/**
+ * A group of the Task list: a work status, or, under the Priority and Difficulty
+ * sorts, every unfinished Task together (owner, batch 5, 2026-12-09; ADR 0014).
+ */
+export type TaskGroup = WorkStatus | "unfinished";
+/** Whether `sort` lists In Progress and Ready together, by its level, Completed below. */
+export function mixesUnfinished(sort: SortMode): boolean {
+  return sort === "priority" || sort === "difficulty";
+}
+/** The groups the list shows, in order. */
+export function groupOrder(mixed: boolean): TaskGroup[] {
+  return mixed ? ["unfinished", "completed"] : STATUS_ORDER;
+}
+/** The group a Task shows in. */
+export function groupOf(task: { status: WorkStatus }, mixed: boolean): TaskGroup {
+  return mixed && task.status !== "completed" ? "unfinished" : task.status;
+}
+/**
+ * Tasks in the order the list shows them: each group in page order, the groups In
+ * Progress, Ready, Completed, or unfinished then Completed when `mixed`.
+ */
+export function shownOrder<T extends { status: WorkStatus }>(tasks: readonly T[], mixed = false): T[] {
+  return groupOrder(mixed).flatMap((group) => tasks.filter((task) => groupOf(task, mixed) === group));
 }
 export const STATUS_VIEW: Record<WorkStatus, { label: string; icon: LucideIcon }> = {
   in_progress: { label: "In Progress", icon: LoaderCircle },
