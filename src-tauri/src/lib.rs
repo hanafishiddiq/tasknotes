@@ -44,6 +44,8 @@ mod shell;
 mod shell_settings;
 #[cfg(desktop)]
 mod shell_state;
+#[cfg(desktop)]
+mod window_place;
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -681,6 +683,10 @@ pub fn run() {
         .menu(quit::menu)
         .on_menu_event(quit::on_menu_event)
         .on_window_event(|window, event| {
+            // The main window's place is followed and written before anything
+            // below hides it or quits.
+            #[cfg(desktop)]
+            window_place::on_window_event(window, event);
             // With menu-bar mode on, closing hides the window instead of quitting.
             #[cfg(desktop)]
             if shell::on_window_event(window, event) {
@@ -702,6 +708,8 @@ pub fn run() {
             let store = TaskStore::open(&app_data_dir.join("tasknotes.db"))?;
             data::start_daily_backups(store.clone());
             app.manage(store);
+            #[cfg(desktop)]
+            window_place::start(app.handle(), &app_data_dir);
             #[cfg(desktop)]
             shell::start(app.handle(), app_data_dir);
             Ok(())
@@ -813,12 +821,14 @@ pub fn run() {
 
 /// Clicking the Dock icon brings back a window hidden to the menu bar. Other
 /// systems reopen from the tray item, so there is nothing to do there. As the
-/// app ends, however it quits, a running Pomodoro Session is stored.
+/// app ends, however it quits, a running Pomodoro Session and the window's
+/// place are stored.
 #[cfg_attr(not(desktop), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     #[cfg(desktop)]
     if let tauri::RunEvent::Exit = event {
         pomodoro::save_on_quit(app);
+        window_place::save_on_quit(app);
         return;
     }
     #[cfg(target_os = "macos")]
