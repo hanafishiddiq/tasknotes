@@ -1,4 +1,5 @@
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::note_folders::{CreateNoteFolder, NoteFolder};
 use tasknotes_core::notes::{
@@ -6,8 +7,8 @@ use tasknotes_core::notes::{
 };
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn folder(store: &TaskStore, name: &str, parent: Option<&NoteFolder>) -> NoteFolder {
@@ -55,8 +56,7 @@ fn pin(store: &TaskStore, note: &Note, pinned: bool) -> Note {
 
 #[test]
 fn a_folder_lists_only_the_notes_directly_in_it_and_all_notes_lists_every_note() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("folders.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = folder(&store, "Work", None);
     let meetings = folder(&store, "Meetings", Some(&work));
@@ -99,8 +99,8 @@ fn a_folder_lists_only_the_notes_directly_in_it_and_all_notes_lists_every_note()
 
 #[test]
 fn moving_a_note_changes_its_folder_but_not_its_text_revision_or_edit_time() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("move.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let home = folder(&store, "Home", None);
     let note = note_in(&store, "Receipts", Some(&work));
@@ -157,8 +157,7 @@ fn moving_a_note_changes_its_folder_but_not_its_text_revision_or_edit_time() {
 
 #[test]
 fn pinned_notes_come_first_and_pinning_is_kept_without_counting_as_an_edit() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("pins.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = folder(&store, "Work", None);
     let oldest = note_in(&store, "Oldest", Some(&work));
@@ -201,8 +200,8 @@ fn pinned_notes_come_first_and_pinning_is_kept_without_counting_as_an_edit() {
 
 #[test]
 fn pages_across_pinned_and_unpinned_notes_never_repeat_or_skip() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("pages.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let mut expected_pinned = Vec::new();
     let mut expected_rest = Vec::new();
@@ -248,8 +247,8 @@ fn pages_across_pinned_and_unpinned_notes_never_repeat_or_skip() {
 
 #[test]
 fn a_move_naming_a_stale_revision_is_refused_and_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let note = note_in(&store, "# Synthetic agenda", None);
     let edited = store

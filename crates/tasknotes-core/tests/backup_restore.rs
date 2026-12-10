@@ -2,6 +2,9 @@
 //! Every test works in its own temporary data directory with synthetic data;
 //! nothing here can reach a real Tasknotes database.
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#![cfg(not(target_arch = "wasm32"))]
+
 mod support;
 use support::BEFORE_V29;
 

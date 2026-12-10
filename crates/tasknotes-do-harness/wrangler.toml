@@ -13,6 +13,14 @@ command = "worker-build --release"
 name = "HARNESS"
 class_name = "Harness"
 
+[[durable_objects.bindings]]
+name = "TESTS"
+class_name = "Tests"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Harness"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Tests"]

@@ -1,4 +1,141 @@
-//! Shared by the tests that fake an older database from a new one.
+//! What the integration tests share.
+//!
+//! - [`TestDb`]: one synthetic database per test. Natively it is a file in a
+//!   temporary folder. Inside a Durable Object (`crates/tasknotes-do-harness`
+//!   runs every test there too) it is the object's own storage, a fresh one
+//!   for each test. Open it with [`open`] or [`open_as`]; read or change its
+//!   rows directly with [`sql`], which speaks the core's storage seam on
+//!   both.
+//! - [`BEFORE_V29`]: for the tests that fake an older file.
+//!
+//! A test that can only run on a file is marked
+//! `#[cfg(not(target_arch = "wasm32"))]`, with a comment saying why.
+#![allow(dead_code)]
+
+#[allow(unused_imports)]
+pub use tasknotes_core::audit::Interface;
+#[allow(unused_imports)]
+pub use tasknotes_core::db::{
+    Connection, Error as SqlError, OptionalExtension, Result as SqlResult, params, params_from_iter,
+};
+use tasknotes_core::tasks::{TaskError, TaskStore};
+
+/// One isolated synthetic database.
+pub struct TestDb {
+    #[cfg(not(target_arch = "wasm32"))]
+    dir: tempfile::TempDir,
+    #[cfg(target_arch = "wasm32")]
+    storage: wasm_bindgen::JsValue,
+}
+
+impl TestDb {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().expect("a temporary folder for a synthetic database"),
+        }
+    }
+
+    /// Inside a Durable Object a test has exactly one database: its own.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new() -> Self {
+        Self {
+            storage: durable::take(),
+        }
+    }
+
+    /// The database file. Only a file has one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("tasknotes.db")
+    }
+
+    /// The temporary folder the file is in, for tests that write next to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn folder(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
+/// Opens the database for the desktop, migrating it like the app does.
+pub fn open(db: &TestDb) -> Result<TaskStore, TaskError> {
+    open_as(db, Interface::Desktop)
+}
+
+/// Opens the database for one interface.
+pub fn open_as(db: &TestDb, interface: Interface) -> Result<TaskStore, TaskError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return TaskStore::open_as(&db.path(), interface);
+    #[cfg(target_arch = "wasm32")]
+    return TaskStore::on_durable_object(db.storage.clone(), interface);
+}
+
+/// A raw connection, to read or change rows the way no interface would.
+pub fn sql(db: &TestDb) -> SqlResult<Connection> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return Connection::open(&db.path());
+    #[cfg(target_arch = "wasm32")]
+    return tasknotes_core::db::Database::from_storage(db.storage.clone()).connect();
+}
+
+/// Times what a test prints about itself: `std::time::Instant` natively,
+/// the Durable Object's clock inside one (where `Instant` does not exist).
+pub struct Stopwatch {
+    #[cfg(not(target_arch = "wasm32"))]
+    started: std::time::Instant,
+    #[cfg(target_arch = "wasm32")]
+    started_ms: f64,
+}
+
+impl Stopwatch {
+    pub fn start() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            started: std::time::Instant::now(),
+            #[cfg(target_arch = "wasm32")]
+            started_ms: js_sys::Date::now(),
+        }
+    }
+
+    pub fn elapsed(&self) -> std::time::Duration {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.started.elapsed();
+        #[cfg(target_arch = "wasm32")]
+        return std::time::Duration::from_secs_f64(
+            (js_sys::Date::now() - self.started_ms) / 1000.0,
+        );
+    }
+}
+
+/// The schema version a file records for older Tasknotes (`user_version`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn user_version(db: &TestDb) -> i64 {
+    rusqlite::Connection::open(db.path())
+        .and_then(|conn| conn.pragma_query_value(None, "user_version", |row| row.get(0)))
+        .expect("read user_version")
+}
+
+/// The harness hands each test its Durable Object's storage.
+#[cfg(target_arch = "wasm32")]
+pub mod durable {
+    use std::cell::RefCell;
+    use wasm_bindgen::JsValue;
+
+    thread_local! {
+        static STORAGE: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+    }
+
+    /// Called by the harness before it runs one test.
+    pub fn give(storage: JsValue) {
+        STORAGE.with(|slot| *slot.borrow_mut() = Some(storage));
+    }
+
+    pub(super) fn take() -> JsValue {
+        STORAGE
+            .with(|slot| slot.borrow_mut().take())
+            .expect("a test inside a Durable Object has one database: TestDb::new ran twice")
+    }
+}
 
 /// What schema v29 (`schema_meta`) and v30 (the change feed) added: a
 /// fixture runs it before setting an older `user_version`, because a file

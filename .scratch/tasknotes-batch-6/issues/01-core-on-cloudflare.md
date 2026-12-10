@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0, the storage seam, migrations, commands and feed, and the Worker API done; the full suite on the Durable Object, time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
+**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, and the Worker API done; time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -19,7 +19,7 @@ Write the results to the ticket's Comments with the evidence (commands, output).
 
 ## Acceptance criteria
 
-- [ ] **Storage seam.** A `Db` seam in the core with two backends: rusqlite (native, unchanged behaviour) and Durable Object `SqlStorage` (wasm32). No module outside the backends names rusqlite or `SqlStorage`. The full existing core suite passes on rusqlite, and runs green against the Durable Object backend through a Miniflare harness. Tests that only exist for file backups are marked native-only, with a reason.
+- [x] **Storage seam.** A `Db` seam in the core with two backends: rusqlite (native, unchanged behaviour) and Durable Object `SqlStorage` (wasm32). No module outside the backends names rusqlite or `SqlStorage`. The full existing core suite passes on rusqlite, and runs green against the Durable Object backend through a Miniflare harness. Tests that only exist for file backups are marked native-only, with a reason.
 - [x] **Migrations.** The version lives in a `schema_meta` table on both backends. A v28 database opened by the new core upgrades without changing any row, as with every earlier migration.
 - [x] **Commands and feed.** (The Restore hook is ready; the Snapshot restore calls it when Snapshots land.)
   - A command envelope `{command, args, read_revision, client_change_id}` runs one core write in one transaction.
@@ -283,6 +283,40 @@ cd ../tasknotes-do-harness && npm test
 
 **Still open in this ticket:**
 - the full test suite on the Durable Object;
+- the panic guard;
+- time zone;
+- images on R2;
+- Snapshots, which call `mark_feed_restored`;
+- audit `web`;
+- the 5,000-Task numbers;
+- ADR 0020 note.
+
+### 2026-12-10 · The full suite inside Durable Objects
+
+**Done.** The core's integration tests now run in two places: natively on files, and inside Durable Objects in Miniflare, each test in a fresh object with an empty database.
+- **One way to open a test database.** `crates/tasknotes-core/tests/support` gives every test `TestDb`, `open`, `open_as` and `sql`. On a file that is a temporary folder; in a Durable Object it is the object's own storage. Direct SQL goes through the core's seam (`tasknotes_core::db::Connection`), not rusqlite, so it works on both. All 40 test files moved onto it.
+- **The harness.** `crates/tasknotes-do-harness/build.rs` copies each test file with `syn`, keeping every line in place, so a failure points at the original line. It also builds a list of the tests. `run-tests.mjs` runs each test in its own Durable Object. A panic stops the wasm instance without answering, so the harness logs `TEST-PANIC` with the message, and the runner reads it. `npm test` runs the conformance scenario, then the suite.
+- **Native only, 105 tests,** each marked `#[cfg(not(target_arch = "wasm32"))]` with a reason:
+  - 42 for file Backups and restore, until Snapshots (ADR 0020);
+  - 38 for upgrades of older file versions: an Account's database starts at the current schema;
+  - 17 for exports written to files;
+  - 4 for the AI access file;
+  - 2 that need the clock to move between two writes: a Durable Object's clock stands still while one request runs, and online each write is a request of its own;
+  - 2 with several writers at once.
+
+  This goes beyond the acceptance line, which names only file Backups. Every other group exists only for files today.
+- **Unit tests inside `src/`** (71) stay native. 51 touch no storage. 20 test private storage helpers on files, including the native seam's own nested transactions.
+- **Seam change.** The native `Connection` gains `write_transaction`, the same call as on a Durable Object, so one test takes the online write path on both.
+
+**Evidence (all local, synthetic data):**
+- Inside Durable Objects: 310 passed, 0 failed (34 s), 105 native-only. Natively the core passes 487 tests with conformance. CLI 71, MCP 55, e2e 8 and bench 3 pass, and the Tauri crate checks clean. Clippy has 0 errors on native, all-features and wasm32, for the core, the Worker and the harness; fmt has 0 diffs. The conformance scenario still matches (28 lines), and the Worker API passes 8 of 8.
+- **The first run found no bug in the core:** 307 passed, 4 failed, and all 4 were test-environment gaps. `SystemTime::now`, `sleep` and threads do not exist in wasm. One test now takes its time from the feed; the other three are marked native-only with their reasons. One upgrade-marked test only read the version, and now reads `schema_meta`, so it runs online too.
+- **Mutation checks:**
+  - With a rehearsal that commits, 14 or more tests fail inside Durable Objects.
+  - With the deferred-key check removed (Step 0 rule 1), the whole suite first still passed: no test reached that path online. The new test `storage_seam::a_write_that_leaves_a_deferred_key_broken_is_refused_and_undone` closes the gap, and it fails under that mutation.
+- **Failures read clearly:** a deliberately failing assertion was reported in 145 ms, with its message and its original line (117), and the next tests still ran.
+
+**Still open in this ticket:**
 - the panic guard;
 - time zone;
 - images on R2;

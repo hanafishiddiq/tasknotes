@@ -3,6 +3,9 @@
 //! a gap-free feed, and a repeated `client_change_id` is answered from the
 //! first result. Synthetic data only.
 
+mod support;
+use support::*;
+
 use serde_json::{Value, json};
 use tasknotes_core::audit::Interface;
 use tasknotes_core::commands::{
@@ -11,17 +14,17 @@ use tasknotes_core::commands::{
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: TestDb,
     desktop: TaskStore,
     mcp: TaskStore,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("account.db");
+    let dir = TestDb::new();
+    let path = &dir;
     World {
-        desktop: TaskStore::open(&path).unwrap(),
-        mcp: TaskStore::open_as(&path, Interface::Mcp).unwrap(),
+        desktop: open(path).unwrap(),
+        mcp: open_as(path, Interface::Mcp).unwrap(),
         _dir: dir,
     }
 }
@@ -259,10 +262,9 @@ fn a_reader_older_than_thirty_days_is_told_to_resync() {
     for i in 0..3 {
         new_task(&w.desktop, &format!("T{i}"), &format!("c-{i}"));
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    // The newest entry's time, from the store's own clock (a Durable Object
+    // has no `SystemTime`).
+    let now = entries(&w.desktop, 0).last().unwrap().at;
     let later = now + FEED_KEPT_MS + 1;
     w.desktop.prune_feed_at(later).unwrap();
     assert!(matches!(

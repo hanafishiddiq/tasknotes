@@ -1,17 +1,17 @@
 mod support;
 use std::collections::HashSet;
 use support::BEFORE_V29;
+use support::*;
 
-use rusqlite::Connection;
 use tasknotes_core::tasks::{CreateTask, Priority, TaskStore, UpdateTask, WorkStatus};
 
-fn new_store(dir: &tempfile::TempDir) -> TaskStore {
-    TaskStore::open(&dir.path().join("tasknotes.db")).expect("open local SQLite")
+fn new_store(dir: &TestDb) -> TaskStore {
+    open(dir).expect("open local SQLite")
 }
 
 #[test]
 fn user_creates_edits_and_reopens_a_task_without_duplication() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDb::new();
     let store = new_store(&dir);
 
     let created = store
@@ -50,7 +50,7 @@ fn user_creates_edits_and_reopens_a_task_without_duplication() {
 
 #[test]
 fn invalid_creates_and_edits_do_not_leave_partial_records() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDb::new();
     let store = new_store(&dir);
     assert!(
         store
@@ -84,7 +84,7 @@ fn invalid_creates_and_edits_do_not_leave_partial_records() {
 
 #[test]
 fn page_cursors_limit_results_and_never_repeat_ids() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDb::new();
     let store = new_store(&dir);
     for i in 0..5 {
         store
@@ -118,7 +118,7 @@ fn page_cursors_limit_results_and_never_repeat_ids() {
 
 #[test]
 fn stale_edit_is_rejected_instead_of_overwriting_recent_text() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDb::new();
     let store = new_store(&dir);
     let first = store
         .create_task(CreateTask {
@@ -144,22 +144,27 @@ fn stale_edit_is_rejected_instead_of_overwriting_recent_text() {
     assert_eq!(store.get_task(&first.id).unwrap().unwrap(), winning);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn newer_incompatible_schema_is_refused_without_mutating_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasknotes.db");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.pragma_update(None, "user_version", 99).unwrap();
+    let path = TestDb::new();
+    let connection = sql(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA user_version = 99")
+        .unwrap();
     drop(connection);
-    let error = TaskStore::open(&path).unwrap_err();
+    let error = open(&path).unwrap_err();
     assert!(error.to_string().contains("schema"));
-    let connection = rusqlite::Connection::open(&path).unwrap();
+    let connection = sql(&path).unwrap();
     let version: u32 = connection
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 99);
 }
 
+// Native only: it needs eight openers at once, and a Durable Object runs one request at a time.
+#[cfg(not(target_arch = "wasm32"))]
 /// Several processes may open the same database at the same moment: the app
 /// and an MCP client started together, on a fresh folder or after an update.
 /// One upgrades it; the others wait and find it done. Threads stand in for
@@ -183,11 +188,11 @@ fn stores_opening_at_the_same_moment_all_succeed() {
         ),
     ] {
         for _round in 0..10 {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("tasknotes.db");
-            if let Some(sql) = older {
-                drop(TaskStore::open(&path).unwrap());
-                Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+            let dir = TestDb::new();
+            let path = dir.path();
+            if let Some(older) = older {
+                drop(open(&dir).unwrap());
+                sql(&dir).unwrap().execute_batch(older).unwrap();
             }
             let start = std::sync::Arc::new(std::sync::Barrier::new(8));
             let openers: Vec<_> = (0..8)

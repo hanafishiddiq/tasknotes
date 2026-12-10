@@ -64,7 +64,7 @@ jobs:
       - run: cargo clippy --manifest-path crates/tasknotes-worker/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path crates/tasknotes-do-harness/Cargo.toml --all -- --check
       - run: cargo clippy --manifest-path crates/tasknotes-do-harness/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
-      - name: The Durable Object answers as the file does
+      - name: The conformance scenario and the core's tests inside Durable Objects
         working-directory: crates/tasknotes-do-harness
         run: npm ci && npm test
       - name: The Worker API

@@ -4,7 +4,8 @@
 //! Custom Order for it. Removing it from one List only takes it out of that
 //! List. Synthetic data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::audit::Interface;
 use tasknotes_core::tasks::{
@@ -12,8 +13,8 @@ use tasknotes_core::tasks::{
     TaskQuery, TaskStore, TaskView, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn list(store: &TaskStore, name: &str) -> List {
@@ -77,8 +78,8 @@ fn titles_in(store: &TaskStore, list: &List, sort: SortMode) -> Vec<String> {
 
 #[test]
 fn a_task_shown_in_a_second_list_is_the_same_task_in_both() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
     let trip = task_in(&store, "Synthetic trip", &personal);
@@ -133,8 +134,8 @@ fn a_task_shown_in_a_second_list_is_the_same_task_in_both() {
 
 #[test]
 fn removing_it_from_one_list_leaves_it_in_the_others() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
     let work = list(&store, "Synthetic Work");
@@ -167,8 +168,8 @@ fn removing_it_from_one_list_leaves_it_in_the_others() {
 
 #[test]
 fn showing_it_where_it_already_is_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
     let trip = task_in(&store, "Synthetic trip", &personal);
@@ -197,8 +198,8 @@ fn showing_it_where_it_already_is_changes_nothing() {
 
 #[test]
 fn moving_it_to_a_list_it_is_also_in_makes_that_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
     let trip = task_in(&store, "Synthetic trip", &personal);
@@ -219,8 +220,8 @@ fn moving_it_to_a_list_it_is_also_in_makes_that_its_own() {
 
 #[test]
 fn each_list_keeps_its_own_custom_order_for_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
     // Newer first at the top: c, b, a in Big Task.
@@ -272,8 +273,7 @@ fn each_list_keeps_its_own_custom_order_for_it() {
 
 #[test]
 fn a_removed_list_takes_no_task_and_changes_are_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let store = store_at(&path);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
@@ -288,7 +288,7 @@ fn a_removed_list_takes_no_task_and_changes_are_audited() {
     assert_eq!(show(&store, &trip, &big).unwrap_err().code(), "removed");
 
     let other = list(&store, "Synthetic Other");
-    let cli = TaskStore::open_as(&path, Interface::Cli).unwrap();
+    let cli = open_as(&path, Interface::Cli).unwrap();
     let trip = show(&cli, &trip, &other).unwrap();
     hide(&cli, &trip, &other).unwrap();
     let actions: Vec<String> = store
@@ -307,8 +307,8 @@ fn a_removed_list_takes_no_task_and_changes_are_audited() {
 
 #[test]
 fn a_list_in_removed_is_never_where_it_goes_nor_a_list_it_is_shown_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let personal = list(&store, "Synthetic Personal");
     let big = list(&store, "Synthetic Big Task");
     let trip = task_in(&store, "Synthetic trip", &personal);

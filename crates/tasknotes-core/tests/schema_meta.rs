@@ -3,6 +3,9 @@
 //! `PRAGMA user_version`; v30 adds the change feed (ADR 0016). Neither
 //! changes a row of the user's data. Synthetic data only.
 
+// Native only: these upgrade files of older versions; an Account's database is created at the current schema.
+#![cfg(not(target_arch = "wasm32"))]
+
 mod support;
 use support::BEFORE_V29;
 

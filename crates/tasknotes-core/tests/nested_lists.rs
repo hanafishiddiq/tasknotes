@@ -3,11 +3,7 @@
 //! rule of ADR 0002 for Removed. Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
-
-use std::path::Path;
-
-use rusqlite::Connection;
+use support::*;
 
 use tasknotes_core::audit::Interface;
 use tasknotes_core::bulk::{ApprovalKind, BulkAction};
@@ -22,17 +18,17 @@ use tasknotes_core::tasks::{
 use tasknotes_core::tree::MAX_DEPTH;
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: TestDb,
     desktop: TaskStore,
     ai: TaskStore,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nested.db");
+    let dir = TestDb::new();
+    let path = &dir;
     World {
-        desktop: TaskStore::open(&path).unwrap(),
-        ai: TaskStore::open_as(&path, Interface::Mcp).unwrap(),
+        desktop: open(path).unwrap(),
+        ai: open_as(path, Interface::Mcp).unwrap(),
         _dir: dir,
     }
 }
@@ -641,6 +637,8 @@ fn moves_are_revisioned_and_audited_as_list_move_or_reorder() {
     );
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn exports_keep_the_nesting() {
     let w = world();
@@ -681,11 +679,13 @@ fn exports_keep_the_nesting() {
     assert!(reports_file.contains("Synthetic weekly report"));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// Puts a database back as schema v20 left it: no Pomodoro Sessions (v22),
 /// Lists had no parent, and their names were unique among all Lists not in
 /// Removed. Tasks keep the Custom Order v20 gave them.
-fn back_to_v20(db: &Path) {
-    Connection::open(db)
+fn back_to_v20(db: &TestDb) {
+    sql(db)
         .unwrap()
         .execute_batch(&format!(
             "DROP TABLE pomodoro_sessions;
@@ -699,11 +699,12 @@ fn back_to_v20(db: &Path) {
         .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_keeps_every_list_at_the_top_in_its_order_with_its_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade.db");
-    let store = TaskStore::open(&db).unwrap();
+    let db = TestDb::new();
+    let store = open(&db).unwrap();
     let a = top(&store, "Alpha");
     let b = top(&store, "Bravo");
     task_in(&store, "Synthetic in Bravo", &b);
@@ -718,10 +719,10 @@ fn upgrading_keeps_every_list_at_the_top_in_its_order_with_its_tasks() {
     drop(store);
     back_to_v20(&db);
 
-    let store = TaskStore::open(&db).unwrap();
-    let version: i64 = Connection::open(&db)
+    let store = open(&db).unwrap();
+    let version: i64 = sql(&db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     assert_eq!(shape(&store), ["Bravo", "Alpha"]);
@@ -742,13 +743,14 @@ fn upgrading_keeps_every_list_at_the_top_in_its_order_with_its_tasks() {
     ));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// v21 touches only `lists`: every List's Custom Order (ADR 0010, v20) and
 /// the sort each view remembers come through the upgrade as they were.
 #[test]
 fn upgrading_keeps_each_lists_custom_order_and_remembered_sort() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade-custom.db");
-    let store = TaskStore::open(&db).unwrap();
+    let db = TestDb::new();
+    let store = open(&db).unwrap();
     let work = top(&store, "Synthetic Work");
     let one = task_in(&store, "One", &work);
     task_in(&store, "Two", &work);
@@ -788,7 +790,7 @@ fn upgrading_keeps_each_lists_custom_order_and_remembered_sort() {
     drop(store);
     back_to_v20(&db);
 
-    let store = TaskStore::open(&db).unwrap();
+    let store = open(&db).unwrap();
     assert_eq!(custom(&store), ["Two", "One", "Three"]);
     assert_eq!(store.view_sorts().unwrap(), sorts);
     // A Sub-List made after the upgrade starts its own Custom Order.

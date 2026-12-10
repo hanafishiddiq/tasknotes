@@ -2,13 +2,16 @@
 //! given keeps its current value, and the caller's revision is still checked.
 //! Synthetic data only.
 
+mod support;
+use support::*;
+
 use tasknotes_core::tasks::{
     CreateTask, PatchTask, PatchTaskDetails, Task, TaskError, TaskStore, UpdateTaskDetails,
 };
 
-fn fixture() -> (tempfile::TempDir, TaskStore, Task) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("t.db")).unwrap();
+fn fixture() -> (TestDb, TaskStore, Task) {
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let task = store
         .create_task(CreateTask {
             title: "Water the plants".into(),

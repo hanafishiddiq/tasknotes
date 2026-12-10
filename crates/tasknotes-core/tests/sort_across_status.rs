@@ -2,15 +2,17 @@
 //! highest level first across In Progress and Ready together; Completed
 //! stays below. Newest and Custom keep the three work-status groups.
 
+mod support;
+use support::*;
+
 use std::collections::HashSet;
-use std::path::Path;
 
 use tasknotes_core::tasks::{
     ChangeTask, CreateTask, Difficulty, Priority, SortMode, Task, TaskQuery, TaskStore, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn make(
@@ -82,8 +84,8 @@ fn sample(store: &TaskStore) {
 
 #[test]
 fn priority_puts_very_high_first_whatever_the_unfinished_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("priority.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sample(&store);
     let expected = vec![
         // In Progress before Ready at the same level, then the newest.
@@ -105,8 +107,8 @@ fn priority_puts_very_high_first_whatever_the_unfinished_status() {
 
 #[test]
 fn difficulty_puts_very_hard_first_whatever_the_unfinished_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("difficulty.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sample(&store);
     let expected = vec![
         "Ready high",
@@ -128,8 +130,8 @@ fn difficulty_puts_very_hard_first_whatever_the_unfinished_status() {
 
 #[test]
 fn newest_keeps_the_three_groups() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("newest.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sample(&store);
     assert_eq!(
         titles(&store, SortMode::Newest, 2),
@@ -146,8 +148,8 @@ fn newest_keeps_the_three_groups() {
 
 #[test]
 fn mixed_pages_never_repeat_or_skip() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("paging.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let statuses = [
         WorkStatus::Ready,
         WorkStatus::InProgress,

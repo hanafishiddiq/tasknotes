@@ -2,11 +2,8 @@
 //! work status (ADR 0008). Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
+use support::*;
 
-use std::path::Path;
-
-use rusqlite::{Connection, params};
 use serde_json::Value;
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
 use tasknotes_core::bulk::{BulkAction, StatusTarget};
@@ -17,8 +14,8 @@ use tasknotes_core::tasks::{
     TaskStore, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -78,8 +75,8 @@ fn transition_message(error: &TaskError) -> &'static str {
 
 #[test]
 fn a_new_task_is_not_wont_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Synthetic chore");
     assert!(!created.wont_do);
     assert!(!store.get_task(&created.id).unwrap().unwrap().wont_do);
@@ -87,8 +84,8 @@ fn a_new_task_is_not_wont_do() {
 
 #[test]
 fn marking_wont_do_completes_the_task_keeps_its_progress_and_records_a_progress_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = at_progress(&store, "Synthetic draft", 40);
 
     let set_aside = wont_do(&store, &started).unwrap();
@@ -123,8 +120,8 @@ fn marking_wont_do_completes_the_task_keeps_its_progress_and_records_a_progress_
 
 #[test]
 fn a_ready_task_can_be_wont_do_at_zero_percent() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ready = task(&store, "Synthetic idea");
     let set_aside = wont_do(&store, &ready).unwrap();
     assert_eq!(
@@ -135,8 +132,8 @@ fn a_ready_task_can_be_wont_do_at_zero_percent() {
 
 #[test]
 fn wont_do_may_name_completed_but_no_other_status_or_a_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = at_progress(&store, "Synthetic plan", 30);
     for refused in [
         ChangeTask {
@@ -182,8 +179,8 @@ fn wont_do_may_name_completed_but_no_other_status_or_a_progress() {
 
 #[test]
 fn a_finished_task_is_not_set_aside_and_marking_twice_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let finished = at_progress(&store, "Synthetic done", 100);
     assert_eq!(finished.status, WorkStatus::Completed);
     let error = wont_do(&store, &finished).unwrap_err();
@@ -196,8 +193,8 @@ fn a_finished_task_is_not_set_aside_and_marking_twice_changes_nothing() {
 
 #[test]
 fn reopening_through_the_status_clears_wont_do_by_the_usual_progress_rules() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
 
     // In Progress returns to the progress the Task kept.
     let started = wont_do(&store, &at_progress(&store, "Synthetic started", 40)).unwrap();
@@ -259,8 +256,8 @@ fn reopening_through_the_status_clears_wont_do_by_the_usual_progress_rules() {
 
 #[test]
 fn clearing_wont_do_alone_reopens_to_ready_or_in_progress_by_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let clear = ChangeTask {
         wont_do: Some(false),
         ..change()
@@ -290,8 +287,8 @@ fn clearing_wont_do_alone_reopens_to_ready_or_in_progress_by_progress() {
 /// it to the work status it had before it was set aside.
 #[test]
 fn reopening_returns_the_task_to_the_work_status_it_had_before_wont_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let clear = ChangeTask {
         wont_do: Some(false),
         ..change()
@@ -380,8 +377,8 @@ fn reopening_returns_the_task_to_the_work_status_it_had_before_wont_do() {
 
 #[test]
 fn changing_progress_reopens_and_a_normal_complete_clears_wont_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
 
     let lowered = wont_do(&store, &at_progress(&store, "Synthetic lowered", 50)).unwrap();
     let reopened = apply(
@@ -437,8 +434,8 @@ fn changing_progress_reopens_and_a_normal_complete_clears_wont_do() {
 
 #[test]
 fn priority_and_notes_on_a_wont_do_task_keep_it_wont_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let set_aside = wont_do(&store, &at_progress(&store, "Synthetic kept", 10)).unwrap();
     let prioritized = apply(
         &store,
@@ -471,8 +468,8 @@ fn priority_and_notes_on_a_wont_do_task_keep_it_wont_do() {
 
 #[test]
 fn a_stale_revision_or_a_removed_task_cannot_be_marked_wont_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = at_progress(&store, "Synthetic stale", 10);
     let mut stale = started.clone();
     stale.revision -= 1;
@@ -501,8 +498,8 @@ fn a_stale_revision_or_a_removed_task_cannot_be_marked_wont_do() {
 
 #[test]
 fn a_query_filters_by_wont_do_and_keeps_it_in_the_completed_group() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     at_progress(&store, "Synthetic finished", 100);
     let set_aside = wont_do(&store, &at_progress(&store, "Synthetic set aside", 30)).unwrap();
     at_progress(&store, "Synthetic open", 30);
@@ -564,8 +561,8 @@ fn the_desktop_change_reads_wont_do_in_camel_case() {
 /// Ready only to one that never started.
 #[test]
 fn a_wont_do_task_names_the_work_status_it_returns_to() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = at_progress(&store, "Synthetic started", 10);
     assert_eq!(started.wont_do_from, None);
     let set_aside = wont_do(&store, &started).unwrap();
@@ -586,9 +583,11 @@ fn a_wont_do_task_names_the_work_status_it_returns_to() {
     );
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// Puts a database back exactly as schema v17 left it.
-fn back_to_v17(db: &Path) {
-    let conn = Connection::open(db).unwrap();
+fn back_to_v17(db: &TestDb) {
+    let conn = sql(db).unwrap();
     conn.execute_batch(
         &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
@@ -608,10 +607,11 @@ fn back_to_v17(db: &Path) {
     .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_from_v17_leaves_every_task_and_entry_not_wont_do_and_changes_nothing_else() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let finished = at_progress(&store, "Synthetic finished", 100);
     let open = at_progress(&store, "Synthetic open", 40);
@@ -632,10 +632,10 @@ fn upgrading_from_v17_leaves_every_task_and_entry_not_wont_do_and_changes_nothin
                 ))
             })
             .unwrap()
-            .collect::<rusqlite::Result<_>>()
+            .collect::<SqlResult<_>>()
             .unwrap()
     };
-    let before = snapshot(&Connection::open(&db).unwrap());
+    let before = snapshot(&sql(&db).unwrap());
 
     let store = store_at(&db);
     const { assert!(SCHEMA_VERSION >= 19) };
@@ -645,9 +645,9 @@ fn upgrading_from_v17_leaves_every_task_and_entry_not_wont_do_and_changes_nothin
             assert_eq!((entry.previous_wont_do, entry.wont_do), (false, false));
         }
     }
-    let conn = Connection::open(&db).unwrap();
+    let conn = sql(&db).unwrap();
     let version: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     assert_eq!(snapshot(&conn), before);
@@ -670,15 +670,17 @@ fn upgrading_from_v17_leaves_every_task_and_entry_not_wont_do_and_changes_nothin
     assert!(completed_origin.is_err());
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn exports_include_wont_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let finished = at_progress(&store, "Synthetic finished", 100);
     let set_aside = wont_do(&store, &at_progress(&store, "Synthetic set aside", 30)).unwrap();
-    let desktop = TaskStore::open_as(&dir.path().join("t.db"), Interface::Desktop).unwrap();
+    let desktop = open_as(&dir, Interface::Desktop).unwrap();
 
-    let json = dir.path().join("export.json");
+    let json = dir.folder().join("export.json");
     desktop
         .export_data(ExportRequest {
             format: ExportFormat::Json,
@@ -711,7 +713,7 @@ fn exports_include_wont_do() {
         (false.into(), true.into())
     );
 
-    let markdown = dir.path().join("Markdown export");
+    let markdown = dir.folder().join("Markdown export");
     desktop
         .export_data(ExportRequest {
             format: ExportFormat::Markdown,
@@ -730,10 +732,9 @@ fn exports_include_wont_do() {
 
 #[test]
 fn a_bulk_status_request_can_mark_wont_do_after_approval() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let desktop = store_at(&path);
-    let ai = TaskStore::open_as(&path, Interface::Mcp).unwrap();
+    let ai = open_as(&path, Interface::Mcp).unwrap();
     let a = at_progress(&ai, "Synthetic bulk a", 25);
     let b = task(&ai, "Synthetic bulk b");
 

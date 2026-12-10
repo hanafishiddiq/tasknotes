@@ -4,17 +4,15 @@
 //! Removing an item is reversible, never a deletion. Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
-
-use std::path::Path;
+use support::*;
 
 use tasknotes_core::audit::Interface;
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::subtasks::{AddSubtask, MoveSubtask, Subtask, UpdateSubtask};
 use tasknotes_core::tasks::{CreateTask, Task, TaskError, TaskStore, WorkStatus};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -60,8 +58,8 @@ fn set_done(store: &TaskStore, item: &Subtask, done: bool) -> Result<Subtask, Ta
 
 #[test]
 fn items_are_added_in_order_and_the_task_counts_the_done_ones() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let trip = task(&store, "Synthetic trip");
     let first = add(&store, &trip, "Book the train");
     add(&store, &trip, "  Pack the bag  ");
@@ -86,8 +84,8 @@ fn items_are_added_in_order_and_the_task_counts_the_done_ones() {
 
 #[test]
 fn text_is_long_or_short_but_never_empty() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plan = task(&store, "Synthetic plan");
     let long = "a".repeat(10_000);
     assert_eq!(add(&store, &plan, &long).text.chars().count(), 10_000);
@@ -116,8 +114,8 @@ fn text_is_long_or_short_but_never_empty() {
 
 #[test]
 fn edits_name_the_revision_they_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plan = task(&store, "Synthetic plan");
     let item = add(&store, &plan, "Draft");
     let edited = store
@@ -163,8 +161,8 @@ fn edits_name_the_revision_they_read() {
 
 #[test]
 fn an_item_moves_to_another_place_in_the_checklist() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plan = task(&store, "Synthetic plan");
     let a = add(&store, &plan, "A");
     add(&store, &plan, "B");
@@ -200,8 +198,8 @@ fn an_item_moves_to_another_place_in_the_checklist() {
 
 #[test]
 fn removing_an_item_is_reversible_and_it_comes_back_in_its_place() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plan = task(&store, "Synthetic plan");
     add(&store, &plan, "A");
     let b = set_done(&store, &add(&store, &plan, "B"), true).unwrap();
@@ -236,8 +234,8 @@ fn removing_an_item_is_reversible_and_it_comes_back_in_its_place() {
 
 #[test]
 fn a_removed_task_keeps_its_checklist_but_takes_no_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plan = task(&store, "Synthetic plan");
     let item = add(&store, &plan, "A");
     store
@@ -260,8 +258,8 @@ fn a_removed_task_keeps_its_checklist_but_takes_no_changes() {
 
 #[test]
 fn a_checklist_holds_at_most_500_items() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plan = task(&store, "Synthetic plan");
     for index in 0..500 {
         add(&store, &plan, &format!("Item {index}"));
@@ -288,12 +286,11 @@ fn a_checklist_holds_at_most_500_items() {
 
 #[test]
 fn every_change_is_in_the_audit_history_and_the_window_hears_of_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let desktop = store_at(&path);
     let plan = task(&desktop, "Synthetic plan");
     let seen = desktop.outside_changes(None).unwrap().latest;
-    let cli = TaskStore::open_as(&path, Interface::Cli).unwrap();
+    let cli = open_as(&path, Interface::Cli).unwrap();
     let item = add(&cli, &plan, "From the CLI");
     let done = set_done(&cli, &item, true).unwrap();
     let removed = cli.remove_subtask(&done.id, done.revision).unwrap();
@@ -320,20 +317,21 @@ fn every_change_is_in_the_audit_history_and_the_window_hears_of_it() {
     }
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v24_database_gains_checklists_and_keeps_its_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let plan = task(&store_at(&path), "Synthetic older plan");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         conn.execute_batch(&format!(
             "DROP TABLE task_subtasks; {BEFORE_V29} PRAGMA user_version = 24;"
         ))
         .unwrap();
     }
     let store = store_at(&path);
-    let version: i64 = rusqlite::Connection::open(&path)
+    let version: i64 = sql(&path)
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();

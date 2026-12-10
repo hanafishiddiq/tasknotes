@@ -325,6 +325,19 @@ impl Connection {
         })
     }
 
+    /// `body` in one write transaction, committed when it returns `Ok`: the
+    /// same call as on a Durable Object, so a test can take the online path
+    /// on both.
+    pub fn write_transaction<T, E: From<Error>>(
+        &self,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = self.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = body(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
     /// Runs `f` as one unit. On a file each write transaction inside already
     /// is one; the boundary only matters on a Durable Object.
     pub fn boundary<T, E: From<Error>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {

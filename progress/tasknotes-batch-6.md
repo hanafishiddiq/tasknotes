@@ -24,7 +24,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Han menyetujui vonis GO dan 5 aturannya ("Yes, go on to step 1", 2026-12-09)
     - [x] Step 1: seam `Db` (rusqlite + Durable Object), `schema_meta` (v29), 5 aturan, core jalan di dalam Durable Object (skenario conformance di Miniflare sama persis dengan native; 463 tes native hijau)
     - [x] Command envelope dan change feed (schema v30): satu command = satu transaksi, feed tanpa celah, `client_change_id` tidak pernah diterapkan dua kali, resync setelah 30 hari atau Restore. 483 tes native hijau; conformance Durable Object sama persis (28 baris)
-    - [ ] Seluruh tes core jalan di Durable Object (lewat Worker API)
+    - [x] Seluruh tes core jalan di Durable Object (2026-12-10): 310 tes integrasi lulus di Miniflare, tiap tes di Durable Object baru; 105 khusus file dengan alasan tertulis (Backup, upgrade file lama, ekspor ke file, file akses AI, jam, banyak penulis). Mutation check menangkap rehearsal yang tidak di-rollback dan cek foreign key yang dimatikan
     - [x] Worker API (2026-12-10): `POST /v1/db/<id>/commands`, baca per halaman (`rows`), WebSocket feed yang hibernasi dan lanjut tepat setelah `after`. Sign-in masih stub token lokal; hanya `desktop` boleh baca rows/feed. 8 tes `wrangler dev` hijau, mutation check menangkap; belum di-deploy
     - [ ] Pengaman panic (request yang panic belum dijawab 500; database tetap utuh)
     - [ ] Gambar ke R2 dan Snapshot

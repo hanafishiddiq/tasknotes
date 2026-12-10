@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node run.mjs"
+    "test": "node run.mjs && node run-tests.mjs",
+    "conformance": "node run.mjs",
+    "core-tests": "node run-tests.mjs"
   },
   "devDependencies": {
     "wrangler": "4.172.1"

@@ -2,11 +2,7 @@
 //! person put them. Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
-
-use std::path::Path;
-
-use rusqlite::{Connection, params};
+use support::*;
 
 use tasknotes_core::note_folders::{
     CreateNoteFolder, FolderParent, MAX_FOLDER_DEPTH, MoveNoteFolder, NoteFolder, PlaceNoteFolder,
@@ -18,8 +14,8 @@ use tasknotes_core::tasks::{
     TaskError, TaskStore,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn list(store: &TaskStore, name: &str) -> List {
@@ -88,9 +84,11 @@ fn place(
     })
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// Puts a database back exactly as schema v15 left it, for the upgrade tests.
-fn back_to_v15(db: &Path) {
-    let conn = Connection::open(db).unwrap();
+fn back_to_v15(db: &TestDb) {
+    let conn = sql(db).unwrap();
     conn.execute_batch(
         &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC);
@@ -111,10 +109,11 @@ fn back_to_v15(db: &Path) {
     .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_from_v15_keeps_every_list_in_the_order_it_showed_newest_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade-lists.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let oldest = list(&store, "Oldest");
     let middle = list(&store, "Middle");
@@ -130,7 +129,7 @@ fn upgrading_from_v15_keeps_every_list_in_the_order_it_showed_newest_first() {
     drop(store);
     back_to_v15(&db);
     {
-        let conn = Connection::open(&db).unwrap();
+        let conn = sql(&db).unwrap();
         for (item, created_at) in [
             (&oldest, 100),
             (&middle, 200),
@@ -145,14 +144,14 @@ fn upgrading_from_v15_keeps_every_list_in_the_order_it_showed_newest_first() {
         }
     }
     let before: Vec<(String, i64, i64)> = {
-        let conn = Connection::open(&db).unwrap();
+        let conn = sql(&db).unwrap();
         let mut statement = conn
             .prepare("SELECT id, revision, updated_at FROM lists ORDER BY id")
             .unwrap();
         statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap()
-            .collect::<rusqlite::Result<_>>()
+            .collect::<SqlResult<_>>()
             .unwrap()
     };
 
@@ -167,9 +166,9 @@ fn upgrading_from_v15_keeps_every_list_in_the_order_it_showed_newest_first() {
         .map(|item| item.name)
         .collect();
     assert_eq!(all, ["Newest", "In Removed", "Middle", "Oldest"]);
-    let conn = Connection::open(&db).unwrap();
+    let conn = sql(&db).unwrap();
     let version: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     // Upgrading changes nothing anyone made: no revision or time moves.
@@ -179,15 +178,16 @@ fn upgrading_from_v15_keeps_every_list_in_the_order_it_showed_newest_first() {
     let after: Vec<(String, i64, i64)> = statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
+        .collect::<SqlResult<_>>()
         .unwrap();
     assert_eq!(after, before);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_from_v15_keeps_each_folders_children_in_name_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade-folders.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let zebra = folder(&store, "Zebra", None);
     folder(&store, "apple", None);
@@ -205,8 +205,8 @@ fn upgrading_from_v15_keeps_each_folders_children_in_name_order() {
 
 #[test]
 fn a_new_list_or_folder_lands_at_the_bottom() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("new.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     list(&store, "First");
     list(&store, "Second");
     list(&store, "Third");
@@ -222,8 +222,7 @@ fn a_new_list_or_folder_lands_at_the_bottom() {
 
 #[test]
 fn reordering_a_list_survives_reopening_and_only_the_moved_list_gets_a_new_revision() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("reorder.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let a = list(&store, "A");
     let b = list(&store, "B");
@@ -258,8 +257,8 @@ fn reordering_a_list_survives_reopening_and_only_the_moved_list_gets_a_new_revis
 
 #[test]
 fn a_stale_revision_is_refused_and_leaves_the_order_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("stale.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let a = list(&store, "A");
     let b = list(&store, "B");
     store
@@ -291,10 +290,11 @@ fn a_stale_revision_is_refused_and_leaves_the_order_alone() {
     );
 }
 
+// Native only: it needs two writers at once, and a Durable Object runs one request at a time.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn two_writers_with_the_same_revision_cannot_both_move_a_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("race.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let a = list(&store, "A");
     let b = list(&store, "B");
@@ -333,8 +333,8 @@ fn two_writers_with_the_same_revision_cannot_both_move_a_list() {
 
 #[test]
 fn placing_after_a_list_that_is_gone_says_the_view_is_stale() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("anchor.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let a = list(&store, "A");
     let b = list(&store, "B");
     let c = list(&store, "C");
@@ -362,8 +362,8 @@ fn placing_after_a_list_that_is_gone_says_the_view_is_stale() {
 
 #[test]
 fn a_move_that_changes_nothing_shown_is_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("unchanged.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let a = list(&store, "A");
     let hidden = list(&store, "Hidden");
     let c = list(&store, "C");
@@ -393,8 +393,8 @@ fn a_move_that_changes_nothing_shown_is_unchanged() {
 
 #[test]
 fn a_removed_list_cannot_be_moved_and_comes_back_where_it_was() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("removed.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let a = list(&store, "A");
     let b = list(&store, "B");
     let c = list(&store, "C");
@@ -428,8 +428,8 @@ fn a_removed_list_cannot_be_moved_and_comes_back_where_it_was() {
 
 #[test]
 fn list_pages_walk_the_manual_order_without_repeats_or_gaps() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("pages.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let items: Vec<List> = (0..7).map(|n| list(&store, &format!("L{n}"))).collect();
     reorder(&store, &items[6], None).unwrap();
     reorder(&store, &items[0], Some(&items[3])).unwrap();
@@ -460,8 +460,7 @@ fn list_pages_walk_the_manual_order_without_repeats_or_gaps() {
 
 #[test]
 fn folders_reorder_among_siblings_and_survive_reopening() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("folders.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let a = folder(&store, "A", None);
     let b = folder(&store, "B", None);
@@ -497,8 +496,8 @@ fn folders_reorder_among_siblings_and_survive_reopening() {
 
 #[test]
 fn placing_a_folder_under_another_parent_changes_parent_and_order_together() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("parents.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let home = folder(&store, "Home", None);
     let one = folder(&store, "One", Some(&work));
@@ -526,8 +525,8 @@ fn placing_a_folder_under_another_parent_changes_parent_and_order_together() {
 
 #[test]
 fn placing_a_folder_keeps_every_tree_rule() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("rules.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let top = folder(&store, "Top", None);
     let inner = folder(&store, "Inner", Some(&top));
     let other = folder(&store, "Other", None);
@@ -588,8 +587,8 @@ fn placing_a_folder_keeps_every_tree_rule() {
 
 #[test]
 fn moving_a_folder_to_another_parent_lands_it_at_the_bottom() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("move.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let home = folder(&store, "Aaa", None);
     folder(&store, "Zed", Some(&work));
@@ -607,8 +606,8 @@ fn moving_a_folder_to_another_parent_lands_it_at_the_bottom() {
 
 #[test]
 fn folder_pages_walk_the_manual_order_without_repeats_or_gaps() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("folder-pages.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let items: Vec<NoteFolder> = (0..5)
         .map(|n| folder(&store, &format!("F{n}"), None))
         .collect();
@@ -632,8 +631,8 @@ fn folder_pages_walk_the_manual_order_without_repeats_or_gaps() {
 
 #[test]
 fn a_folder_cannot_land_after_a_removed_sibling_and_comes_back_where_it_was() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("folder-removed.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let a = folder(&store, "A", None);
     let b = folder(&store, "B", None);
     let c = folder(&store, "C", None);
@@ -669,8 +668,8 @@ fn a_folder_cannot_land_after_a_removed_sibling_and_comes_back_where_it_was() {
 
 #[test]
 fn reordering_without_naming_a_parent_stays_under_the_parent_it_has_at_that_moment() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("stay.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let one = folder(&store, "One", Some(&work));
     let two = folder(&store, "Two", Some(&work));
@@ -716,8 +715,8 @@ fn reordering_without_naming_a_parent_stays_under_the_parent_it_has_at_that_mome
 
 #[test]
 fn reordering_under_a_named_parent_moves_the_folder_there_in_one_step() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("named.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let one = folder(&store, "One", Some(&work));
     let loose = folder(&store, "Loose", None);

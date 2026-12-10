@@ -1,6 +1,9 @@
 //! Q47: an AI-facing interface works only after the person has explicitly
 //! authorized it. Temporary data directories only.
 
+// Native only: the AI access authorization is a file next to the database.
+#![cfg(not(target_arch = "wasm32"))]
+
 use tasknotes_core::ai_access::{
     ACCESS_FILE, DATABASE_FILE, is_authorized, open_authorized, set_authorized,
 };

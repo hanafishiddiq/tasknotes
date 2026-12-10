@@ -64,6 +64,10 @@ A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with acce
   5. The storage layer neither unwraps nor panics. The domain code has one `expect`: it reads the Style allow-list that is compiled into the binary, and a test checks that list. Slice indexing is not audited. The Worker step still needs a guard that answers a request even after a panic.
 - **Native only.** These stay native, until Snapshots on R2 replace them (ADR 0020): file Backups and restore, exports written to files, the AI access file and the upgrade lock.
 - **Proof.** One scenario, `tasknotes_core::conformance`, runs on a file (`tests/conformance.rs`) and inside a Durable Object in Miniflare (`crates/tasknotes-do-harness`). Both runs must produce the same report, line for line.
+- **The whole suite runs online too (2026-12-10).** The core's integration tests open their database through one seam, `tests/support` (`TestDb`). The harness's `build.rs` brings them into a Durable Object. Each test then runs in a fresh object, in Miniflare.
+  - 310 run there, and 105 stay native-only. Each of those carries `#[cfg(not(target_arch = "wasm32"))]` and a reason: file Backups, upgrades of older files, exports to files, the AI access file, a clock that must move between two writes, and several writers at once.
+  - A Durable Object's clock stands still while one request runs. Online, every write is its own request, so time still moves between writes.
+  - `tests/storage_seam.rs` checks Step 0 rule 1 on both backends, through the same `write_transaction` call.
 
 ### The Worker (Ticket 01, 2026-12-10)
 

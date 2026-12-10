@@ -3,11 +3,8 @@
 //! data only.
 
 mod support;
-use support::BEFORE_V29;
+use support::*;
 
-use std::path::Path;
-
-use rusqlite::{Connection, params};
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
 use tasknotes_core::export::{ExportFormat, ExportRequest};
 use tasknotes_core::removed::SetRemoved;
@@ -17,13 +14,13 @@ use tasknotes_core::tasks::{
     TaskQuery, TaskStore, TaskView, ViewSort, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
-fn fresh() -> (tempfile::TempDir, TaskStore) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("custom.db"));
+fn fresh() -> (TestDb, TaskStore) {
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     (dir, store)
 }
 
@@ -219,12 +216,11 @@ fn a_move_never_crosses_a_work_status_group_or_a_list() {
 
 #[test]
 fn a_stale_revision_is_refused_and_recorded_and_an_applied_move_is_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("audit.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
     let one = task_in(&desktop, "One", None);
     let two = task_in(&desktop, "Two", None);
-    let cli = TaskStore::open_as(&db, Interface::Cli).unwrap();
+    let cli = open_as(&db, Interface::Cli).unwrap();
 
     let stale = cli
         .reorder_task(ReorderTask {
@@ -328,8 +324,7 @@ fn a_drag_under_another_sort_starts_custom_from_that_order_and_switches_the_list
 
 #[test]
 fn each_view_remembers_its_sort_across_restarts_and_only_the_desktop_sets_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("sorts.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = list(&store, "Synthetic Work");
     let home = list(&store, "Synthetic Home");
@@ -383,7 +378,7 @@ fn each_view_remembers_its_sort_across_restarts_and_only_the_desktop_sets_it() {
     expected.sort_by_key(|item| format!("{:?}", item.view));
     assert_eq!(sorts, expected);
 
-    let mcp = TaskStore::open_as(&db, Interface::Mcp).unwrap();
+    let mcp = open_as(&db, Interface::Mcp).unwrap();
     let err = mcp
         .set_view_sort(&TaskView::Inbox, SortMode::Priority)
         .unwrap_err();
@@ -507,13 +502,15 @@ fn a_restored_task_comes_back_to_its_place() {
     let _ = two;
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn exports_carry_each_tasks_position() {
     let (dir, store) = fresh();
     let one = task_in(&store, "One", None);
     let two = task_in(&store, "Two", None);
     after(&store, &two, Some(&one)).unwrap();
-    let destination = dir.path().join("export.json");
+    let destination = dir.folder().join("export.json");
     store
         .export_data(ExportRequest {
             format: ExportFormat::Json,
@@ -536,10 +533,12 @@ fn exports_carry_each_tasks_position() {
     assert!(position(&one.id) < position(&two.id));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// Puts a database back as schema v19 left it: without the Pomodoro Sessions
 /// of v22, the nested Lists of v21 and the Custom Order of v20.
-fn back_to_v19(db: &Path) {
-    Connection::open(db)
+fn back_to_v19(db: &TestDb) {
+    sql(db)
         .unwrap()
         .execute_batch(&format!(
             "DROP TABLE pomodoro_sessions;
@@ -554,10 +553,11 @@ fn back_to_v19(db: &Path) {
         .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_from_v19_starts_custom_order_newest_first_and_changes_nothing_else() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = list(&store, "Synthetic Work");
     for title in ["W1", "W2", "W3"] {
@@ -569,22 +569,22 @@ fn upgrading_from_v19_starts_custom_order_newest_first_and_changes_nothing_else(
     drop(store);
     back_to_v19(&db);
     let rows = || -> Vec<(String, i64, i64)> {
-        let conn = Connection::open(&db).unwrap();
+        let conn = sql(&db).unwrap();
         let mut statement = conn
             .prepare("SELECT id, revision, updated_at FROM tasks ORDER BY id")
             .unwrap();
         statement
             .query_map(params![], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap()
-            .collect::<rusqlite::Result<_>>()
+            .collect::<SqlResult<_>>()
             .unwrap()
     };
     let before = rows();
 
     let store = store_at(&db);
-    let version: i64 = Connection::open(&db)
+    let version: i64 = sql(&db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     assert_eq!(custom(&store, Some(&work)), ["W3", "W2", "W1"]);
@@ -607,7 +607,7 @@ fn set_priority(store: &TaskStore, task: &Task, priority: Priority) {
 /// A List whose Tasks differ in every way a sort looks at: work status,
 /// priority, Difficulty, and creation times that tie, so the id decides.
 /// One Task is in Removed; it keeps a place no one sees.
-fn mixed_list(store: &TaskStore, db: &Path, name: &str) -> (List, Vec<Task>) {
+fn mixed_list(store: &TaskStore, db: &TestDb, name: &str) -> (List, Vec<Task>) {
     let work = list(store, name);
     let mut made = Vec::new();
     for n in 0..12 {
@@ -640,7 +640,7 @@ fn mixed_list(store: &TaskStore, db: &Path, name: &str) -> (List, Vec<Task>) {
         made.push(task);
     }
     // Pairs created in the same millisecond: the id settles their order.
-    Connection::open(db)
+    sql(db)
         .unwrap()
         .execute(
             "UPDATE tasks SET created_at = 1000 + (rowid / 2) WHERE list_id = ?1",
@@ -664,8 +664,7 @@ fn mixed_list(store: &TaskStore, db: &Path, name: &str) -> (List, Vec<Task>) {
 /// List can show.
 #[test]
 fn custom_starts_from_exactly_the_order_each_sort_lists() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("seed.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     for sort in SortMode::ALL.into_iter().filter(|s| *s != SortMode::Custom) {
         let (chosen, _) = mixed_list(&store, &db, &format!("Chosen {sort:?}"));
@@ -767,8 +766,7 @@ fn choosing_custom_starts_from_the_order_on_screen_then_keeps_that_order() {
 /// the Custom Order the AI read. A refused move switches nothing.
 #[test]
 fn a_move_from_any_interface_switches_its_list_to_custom() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("q37.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
     let work = list(&desktop, "Synthetic Work");
     let one = task_in(&desktop, "One", Some(&work));
@@ -779,7 +777,7 @@ fn a_move_from_any_interface_switches_its_list_to_custom() {
     desktop.set_view_sort(&view, SortMode::Priority).unwrap();
 
     for interface in [Interface::Cli, Interface::Mcp] {
-        let ai = TaskStore::open_as(&db, interface).unwrap();
+        let ai = open_as(&db, interface).unwrap();
         // Refused: nothing moves and the List keeps its sort.
         let err = after(&ai, &two, Some(&three)).unwrap_err();
         assert_eq!(err.code(), "unchanged");
@@ -805,13 +803,12 @@ fn a_move_from_any_interface_switches_its_list_to_custom() {
 /// a slow machine still passes, and the time is printed for the record.
 #[test]
 fn switching_a_list_of_5000_tasks_to_custom_is_quick() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("large.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let chosen = list(&store, "Synthetic Large Chosen");
     let dragged = list(&store, "Synthetic Large Dragged");
     {
-        let mut conn = Connection::open(&db).unwrap();
+        let conn = sql(&db).unwrap();
         let tx = conn.transaction().unwrap();
         let mut insert = tx
             .prepare(
@@ -847,7 +844,7 @@ fn switching_a_list_of_5000_tasks_to_custom_is_quick() {
     let view = view_of(Some(&chosen));
     let listed = titles(&store, view.clone(), SortMode::Priority);
 
-    let started = std::time::Instant::now();
+    let started = Stopwatch::start();
     store.set_view_sort(&view, SortMode::Custom).unwrap();
     let choose = started.elapsed();
     assert_eq!(titles(&store, view, SortMode::Custom), listed);
@@ -867,7 +864,7 @@ fn switching_a_list_of_5000_tasks_to_custom_is_quick() {
         .items;
     let (first, second) = (&page[0], &page[1]);
     assert_eq!(first.status, second.status);
-    let started = std::time::Instant::now();
+    let started = Stopwatch::start();
     reorder(&store, second, None, Some(first), Some(SortMode::Priority)).unwrap();
     let drag = started.elapsed();
     assert_eq!(sort_of(&store, &view), Some(SortMode::Custom));
@@ -904,8 +901,8 @@ fn list_now(store: &TaskStore, list: &List) -> List {
 }
 
 /// Each Task of the List as stored: its place, revision and update time.
-fn stored_tasks(db: &Path, list: &List) -> Vec<(String, i64, i64, i64)> {
-    let conn = Connection::open(db).unwrap();
+fn stored_tasks(db: &TestDb, list: &List) -> Vec<(String, i64, i64, i64)> {
+    let conn = sql(db).unwrap();
     let mut statement = conn
         .prepare(
             "SELECT id, position, revision, updated_at FROM tasks WHERE list_id = ?1 ORDER BY id",
@@ -916,14 +913,13 @@ fn stored_tasks(db: &Path, list: &List) -> Vec<(String, i64, i64, i64)> {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
+        .collect::<SqlResult<_>>()
         .unwrap()
 }
 
 #[test]
 fn a_list_inside_a_list_keeps_a_custom_order_of_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("nested-custom.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = list(&store, "Synthetic Work");
     let p1 = task_in(&store, "P1", Some(&work));
@@ -971,8 +967,7 @@ fn a_list_inside_a_list_keeps_a_custom_order_of_its_own() {
 
 #[test]
 fn moving_a_list_to_another_parent_keeps_its_custom_order_and_its_sort() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("moved-custom.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = list(&store, "Synthetic Work");
     let home = list(&store, "Synthetic Home");

@@ -1,11 +1,8 @@
 //! Ticket 09: an optional Difficulty beside Priority. Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
+use support::*;
 
-use std::path::Path;
-
-use rusqlite::{Connection, params};
 use serde_json::Value;
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
 use tasknotes_core::export::{ExportFormat, ExportRequest};
@@ -14,8 +11,8 @@ use tasknotes_core::tasks::{
     TaskError, TaskQuery, TaskStore, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -55,8 +52,8 @@ fn titles(store: &TaskStore, query: &TaskQuery, limit: u32) -> Vec<String> {
 
 #[test]
 fn a_new_task_has_no_difficulty_and_every_level_serializes_by_its_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Synthetic chore");
     assert_eq!(created.difficulty, None);
     assert_eq!(
@@ -75,8 +72,8 @@ fn a_new_task_has_no_difficulty_and_every_level_serializes_by_its_name() {
 
 #[test]
 fn setting_and_clearing_difficulty_is_a_revisioned_audited_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Synthetic report");
 
     let hard = change(&store, &created, Some(Difficulty::Hard)).unwrap();
@@ -119,8 +116,8 @@ fn setting_and_clearing_difficulty_is_a_revisioned_audited_change() {
 
 #[test]
 fn difficulty_and_priority_change_together_in_one_revision() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Synthetic migration");
     let changed = store
         .change_task(ChangeTask {
@@ -138,8 +135,8 @@ fn difficulty_and_priority_change_together_in_one_revision() {
 
 #[test]
 fn a_removed_task_cannot_change_difficulty() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Synthetic removed");
     let removed = store
         .set_task_removed(tasknotes_core::removed::SetRemoved {
@@ -180,8 +177,8 @@ fn sorted_world(store: &TaskStore) {
 
 #[test]
 fn sorting_by_difficulty_puts_very_hard_first_and_no_difficulty_last_among_unfinished() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sorted_world(&store);
     let query = TaskQuery {
         sort: SortMode::Difficulty,
@@ -205,8 +202,8 @@ fn sorting_by_difficulty_puts_very_hard_first_and_no_difficulty_last_among_unfin
 
 #[test]
 fn a_cursor_from_another_sort_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sorted_world(&store);
     let priority_page = store.query_tasks(&TaskQuery::default(), 2, None).unwrap();
     let cursor = priority_page.next_cursor.unwrap();
@@ -225,8 +222,8 @@ fn a_cursor_from_another_sort_is_refused() {
 
 #[test]
 fn filtering_by_difficulty_keeps_only_that_level() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sorted_world(&store);
     let query = TaskQuery {
         difficulty: Some(DifficultyFilter::Is(Difficulty::Hard)),
@@ -243,8 +240,8 @@ fn filtering_by_difficulty_keeps_only_that_level() {
 
 #[test]
 fn filtering_by_no_difficulty_keeps_only_tasks_without_one_and_any_keeps_all() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     sorted_world(&store);
     let none = TaskQuery {
         difficulty: Some(DifficultyFilter::NoDifficulty),
@@ -298,9 +295,11 @@ fn a_difficulty_filter_reads_and_writes_a_level_name_or_none() {
     assert_eq!(query.difficulty, Some(DifficultyFilter::NoDifficulty));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// Puts a database back exactly as schema v16 left it.
-fn back_to_v16(db: &Path) {
-    let conn = Connection::open(db).unwrap();
+fn back_to_v16(db: &TestDb) {
+    let conn = sql(db).unwrap();
     conn.execute_batch(
         &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
@@ -317,24 +316,25 @@ fn back_to_v16(db: &Path) {
     .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_from_v16_gives_every_task_no_difficulty_and_changes_nothing_else() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let a = task(&store, "Synthetic one");
     let b = task(&store, "Synthetic two");
     drop(store);
     back_to_v16(&db);
     let before: Vec<(String, i64, i64)> = {
-        let conn = Connection::open(&db).unwrap();
+        let conn = sql(&db).unwrap();
         let mut statement = conn
             .prepare("SELECT id, revision, updated_at FROM tasks ORDER BY id")
             .unwrap();
         statement
             .query_map(params![], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap()
-            .collect::<rusqlite::Result<_>>()
+            .collect::<SqlResult<_>>()
             .unwrap()
     };
 
@@ -343,9 +343,9 @@ fn upgrading_from_v16_gives_every_task_no_difficulty_and_changes_nothing_else() 
     for id in [&a.id, &b.id] {
         assert_eq!(store.get_task(id).unwrap().unwrap().difficulty, None);
     }
-    let conn = Connection::open(&db).unwrap();
+    let conn = sql(&db).unwrap();
     let version: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     let mut statement = conn
@@ -354,7 +354,7 @@ fn upgrading_from_v16_gives_every_task_no_difficulty_and_changes_nothing_else() 
     let after: Vec<(String, i64, i64)> = statement
         .query_map(params![], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
+        .collect::<SqlResult<_>>()
         .unwrap();
     assert_eq!(after, before);
     // The column refuses anything but the five names.
@@ -365,16 +365,18 @@ fn upgrading_from_v16_gives_every_task_no_difficulty_and_changes_nothing_else() 
     assert!(invalid.is_err());
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn exports_include_difficulty() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plain = task(&store, "Synthetic plain");
     let hard = task(&store, "Synthetic hard");
     change(&store, &hard, Some(Difficulty::VeryHard)).unwrap();
-    let ai = TaskStore::open_as(&dir.path().join("t.db"), Interface::Desktop).unwrap();
+    let ai = open_as(&dir, Interface::Desktop).unwrap();
 
-    let json = dir.path().join("export.json");
+    let json = dir.folder().join("export.json");
     ai.export_data(ExportRequest {
         format: ExportFormat::Json,
         destination: json.clone(),
@@ -394,7 +396,7 @@ fn exports_include_difficulty() {
     assert_eq!(difficulty(&plain.id), Value::Null);
     assert_eq!(difficulty(&hard.id), Value::from("very_hard"));
 
-    let markdown = dir.path().join("Markdown export");
+    let markdown = dir.folder().join("Markdown export");
     ai.export_data(ExportRequest {
         format: ExportFormat::Markdown,
         destination: markdown.clone(),

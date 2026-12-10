@@ -4,6 +4,9 @@
 //! Folder that holds anything goes through the same approval (decision B).
 //! Synthetic data only.
 
+mod support;
+use support::*;
+
 use tasknotes_core::audit::{AuditEntry, Interface};
 use tasknotes_core::bulk::{
     ApprovalKind, BULK_MAX_ITEMS, BULK_REQUEST_TTL_MS, BulkAction, BulkItem, BulkRequestStatus,
@@ -19,19 +22,19 @@ use tasknotes_core::tasks::{
 };
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: TestDb,
     desktop: TaskStore,
     ai: TaskStore,
     cli: TaskStore,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasknotes.db");
+    let dir = TestDb::new();
+    let path = &dir;
     World {
-        desktop: TaskStore::open(&path).unwrap(),
-        ai: TaskStore::open_as(&path, Interface::Mcp).unwrap(),
-        cli: TaskStore::open_as(&path, Interface::Cli).unwrap(),
+        desktop: open(path).unwrap(),
+        ai: open_as(path, Interface::Mcp).unwrap(),
+        cli: open_as(path, Interface::Cli).unwrap(),
         _dir: dir,
     }
 }
@@ -663,10 +666,9 @@ fn a_folder_holding_only_excluded_notes_needs_approval_without_revealing_them() 
 
 #[test]
 fn a_request_lives_in_the_database_not_the_process() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasknotes.db");
+    let path = TestDb::new();
     let id = {
-        let ai = TaskStore::open_as(&path, Interface::Cli).unwrap();
+        let ai = open_as(&path, Interface::Cli).unwrap();
         let all = tasks(&ai, 1);
         ai.request_bulk(BulkAction::RemoveTasks, ids(&all))
             .unwrap()
@@ -674,7 +676,7 @@ fn a_request_lives_in_the_database_not_the_process() {
             .id
     };
     // The desktop opens later, in another process.
-    let desktop = TaskStore::open(&path).unwrap();
+    let desktop = open(&path).unwrap();
     assert_eq!(desktop.pending_bulk_requests().unwrap()[0].request.id, id);
     assert_eq!(
         desktop.pending_bulk_requests().unwrap()[0]
@@ -692,6 +694,8 @@ fn asked_by_an_ai(desktop: &TaskStore) -> usize {
         .count()
 }
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_restore_keeps_who_asked_for_an_approved_bulk_change() {
     let w = world();
@@ -712,6 +716,8 @@ fn a_restore_keeps_who_asked_for_an_approved_bulk_change() {
     assert_eq!(asked_by_an_ai(&w.desktop), before);
 }
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_store_opened_before_a_restore_can_neither_ask_nor_approve() {
     let w = world();
@@ -722,8 +728,8 @@ fn a_store_opened_before_a_restore_can_neither_ask_nor_approve() {
             .request
             .id;
     let backup = w.desktop.create_backup().unwrap().backup;
-    let path = w._dir.path().join("tasknotes.db");
-    let other_window = TaskStore::open(&path).unwrap();
+    let path = &w._dir;
+    let other_window = open(path).unwrap();
     other_window.restore_backup(&backup.id).unwrap();
 
     assert_eq!(
@@ -743,6 +749,8 @@ fn a_store_opened_before_a_restore_can_neither_ask_nor_approve() {
     assert!(!task_now_in(&other_window, &all[0].id).removed);
 }
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_request_made_after_the_backup_does_not_come_back_from_a_restore() {
     let w = world();
@@ -769,6 +777,8 @@ fn task_now_in(store: &TaskStore, id: &str) -> Task {
     store.get_task(id).unwrap().unwrap()
 }
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#[cfg(not(target_arch = "wasm32"))]
 /// Owner decision, 2026-10-30: a person's decision outlives a restore. Undoing
 /// an approval by restoring must not offer the same request again.
 #[test]
@@ -803,6 +813,8 @@ fn a_decision_stands_through_a_restore() {
     }
 }
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_request_still_waiting_keeps_waiting_through_a_restore() {
     let w = world();

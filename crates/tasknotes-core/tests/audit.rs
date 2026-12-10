@@ -2,9 +2,7 @@
 //! every interface. Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
-
-use std::path::Path;
+use support::*;
 
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
 use tasknotes_core::removed::SetRemoved;
@@ -13,14 +11,14 @@ use tasknotes_core::tasks::{
     SetListRemoved, TaskError, TaskStore, UpdateTask, UpdateTaskDetails,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 #[test]
 fn a_desktop_edit_is_audited_and_a_stale_edit_is_refused_and_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let task = store
         .create_task(CreateTask {
             title: "Draft the quarterly summary".into(),
@@ -98,10 +96,9 @@ fn a_desktop_edit_is_audited_and_a_stale_edit_is_refused_and_audited() {
 
 #[test]
 fn every_task_and_list_change_is_audited_under_the_interface_that_made_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
-    let cli = TaskStore::open_as(&db, Interface::Cli).unwrap();
+    let cli = open_as(&db, Interface::Cli).unwrap();
     assert_eq!(cli.interface(), Interface::Cli);
 
     let list = cli
@@ -253,8 +250,7 @@ fn every_task_and_list_change_is_audited_under_the_interface_that_made_it() {
 
 #[test]
 fn audit_entries_cannot_be_rewritten_or_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     store
         .create_task(CreateTask {
@@ -262,7 +258,7 @@ fn audit_entries_cannot_be_rewritten_or_deleted() {
             description: String::new(),
         })
         .unwrap();
-    let conn = rusqlite::Connection::open(&db).unwrap();
+    let conn = sql(&db).unwrap();
     assert!(
         conn.execute("UPDATE audit_entries SET outcome = 'rejected'", [])
             .is_err()
@@ -292,15 +288,19 @@ fn errors_carry_stable_codes() {
     );
 }
 
-fn version(db: &Path) -> i64 {
-    rusqlite::Connection::open(db)
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
+fn version(db: &TestDb) -> i64 {
+    sql(db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// A database exactly as schema v9 left it, holding one Task.
-fn v9_database(db: &Path) -> String {
+fn v9_database(db: &TestDb) -> String {
     let store = store_at(db);
     let task = store
         .create_task(CreateTask {
@@ -309,7 +309,7 @@ fn v9_database(db: &Path) -> String {
         })
         .unwrap();
     drop(store);
-    rusqlite::Connection::open(db)
+    sql(db)
         .unwrap()
         .execute_batch(
             &format!("DROP TABLE pomodoro_sessions;
@@ -331,10 +331,11 @@ fn v9_database(db: &Path) -> String {
     task.id
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v9_database_keeps_its_tasks_and_gains_the_audit_log() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("v9.db");
+    let db = TestDb::new();
     let id = v9_database(&db);
     assert_eq!(version(&db), 9);
     let store = store_at(&db);
@@ -366,20 +367,21 @@ fn a_v9_database_keeps_its_tasks_and_gains_the_audit_log() {
     );
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_v10_migration_rolls_back_and_keeps_the_database_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("collision.db");
+    let db = TestDb::new();
     let id = v9_database(&db);
     // The table is created first; the index name then collides.
-    rusqlite::Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("CREATE TABLE audit_entries_entity(collision INTEGER);")
         .unwrap();
 
-    assert!(TaskStore::open(&db).is_err());
+    assert!(open(&db).is_err());
     assert_eq!(version(&db), 9);
-    let half_done: bool = rusqlite::Connection::open(&db)
+    let half_done: bool = sql(&db)
         .unwrap()
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'audit_entries')",
@@ -392,7 +394,7 @@ fn a_failed_v10_migration_rolls_back_and_keeps_the_database_usable() {
         "audit_entries must roll back with the migration"
     );
 
-    rusqlite::Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("DROP TABLE audit_entries_entity;")
         .unwrap();
@@ -403,8 +405,8 @@ fn a_failed_v10_migration_rolls_back_and_keeps_the_database_usable() {
 
 #[test]
 fn a_refused_write_naming_no_existing_row_stores_no_caller_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open_as(&dir.path().join("t.db"), Interface::Cli).unwrap();
+    let dir = TestDb::new();
+    let store = open_as(&dir, Interface::Cli).unwrap();
     let invented = "caller-chosen text, not an id";
     let results = [
         store
@@ -482,8 +484,7 @@ fn a_refused_write_naming_no_existing_row_stores_no_caller_text() {
 
 #[test]
 fn a_refusal_that_cannot_be_audited_says_so_and_keeps_its_code() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let task = store
         .create_task(CreateTask {
@@ -492,7 +493,7 @@ fn a_refusal_that_cannot_be_audited_says_so_and_keeps_its_code() {
         })
         .unwrap();
     // Stand-in for a storage failure that outlasts the busy timeout.
-    rusqlite::Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER refuse_rejections BEFORE INSERT ON audit_entries
@@ -525,7 +526,7 @@ fn a_refusal_that_cannot_be_audited_says_so_and_keeps_its_code() {
         "the person still sees the original refusal"
     );
 
-    rusqlite::Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("DROP TRIGGER refuse_rejections;")
         .unwrap();
@@ -536,11 +537,10 @@ fn a_refusal_that_cannot_be_audited_says_so_and_keeps_its_code() {
 
 #[test]
 fn the_window_learns_of_changes_only_from_other_interfaces() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
-    let cli = TaskStore::open_as(&db, Interface::Cli).unwrap();
-    let mcp = TaskStore::open_as(&db, Interface::Mcp).unwrap();
+    let cli = open_as(&db, Interface::Cli).unwrap();
+    let mcp = open_as(&db, Interface::Mcp).unwrap();
     let draft = || CreateTask {
         title: "Draft the quarterly summary".into(),
         description: String::new(),
@@ -596,11 +596,10 @@ fn the_window_learns_of_changes_only_from_other_interfaces() {
 fn the_window_learns_which_tasks_were_created_outside() {
     // Batch 3, Ticket 02 (Q10): a Task the CLI or an MCP client creates gets the
     // new Task mark; the window's own Tasks and other outside changes do not.
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
-    let cli = TaskStore::open_as(&db, Interface::Cli).unwrap();
-    let mcp = TaskStore::open_as(&db, Interface::Mcp).unwrap();
+    let cli = open_as(&db, Interface::Cli).unwrap();
+    let mcp = open_as(&db, Interface::Mcp).unwrap();
     let draft = |title: &str| CreateTask {
         title: title.into(),
         description: String::new(),
@@ -649,21 +648,19 @@ fn the_window_learns_which_tasks_were_created_outside() {
 
 #[test]
 fn only_the_window_may_ask_about_outside_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     store_at(&db);
     for interface in [Interface::Cli, Interface::Mcp] {
-        let store = TaskStore::open_as(&db, interface).unwrap();
+        let store = open_as(&db, interface).unwrap();
         assert!(store.outside_changes(None).is_err());
     }
 }
 
 #[test]
 fn a_refused_outside_call_is_not_an_outside_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
-    let cli = TaskStore::open_as(&db, Interface::Cli).unwrap();
+    let cli = open_as(&db, Interface::Cli).unwrap();
     let task = desktop
         .create_task(CreateTask {
             title: "Draft the quarterly summary".into(),

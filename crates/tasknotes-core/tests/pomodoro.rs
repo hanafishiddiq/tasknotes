@@ -3,11 +3,8 @@
 //! Synthetic data only.
 
 mod support;
-use support::BEFORE_V29;
+use support::*;
 
-use std::path::Path;
-
-use rusqlite::Connection;
 use tasknotes_core::audit::{AuditAction, Interface};
 use tasknotes_core::pomodoro::{EndedSession, SessionOutcome};
 use tasknotes_core::removed::SetRemoved;
@@ -21,8 +18,8 @@ const START: i64 = 1_800_000_000_000;
 /// The Mac's clock in Jakarta when the focus started, UTC+7.
 const JAKARTA: i32 = 7 * 3600;
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -72,8 +69,8 @@ fn ended_early(task_id: Option<&str>) -> EndedSession {
 
 #[test]
 fn a_focus_ended_early_adds_its_minutes_as_a_progress_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Sketch the page");
     let recorded = store
         .record_pomodoro_session(ended_early(Some(&created.id)))
@@ -90,8 +87,8 @@ fn a_focus_ended_early_adds_its_minutes_as_a_progress_entry() {
 
 #[test]
 fn a_session_without_a_task_is_stored_with_its_start_length_overtime_and_outcome() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let recorded = store.record_pomodoro_session(finished(None, 135)).unwrap();
     assert!(recorded.task.is_none());
 
@@ -112,8 +109,8 @@ fn a_session_without_a_task_is_stored_with_its_start_length_overtime_and_outcome
 
 #[test]
 fn a_stopped_session_keeps_its_focus_before_stop_and_its_offset() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let new_york = EndedSession {
         utc_offset_seconds: -5 * 3600,
         stopped_after_seconds: Some(746),
@@ -130,8 +127,8 @@ fn a_stopped_session_keeps_its_focus_before_stop_and_its_offset() {
 
 #[test]
 fn a_finished_session_for_a_task_adds_one_progress_entry_and_keeps_its_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Write the report");
     let started = store
         .change_task(ChangeTask {
@@ -165,8 +162,8 @@ fn a_finished_session_for_a_task_adds_one_progress_entry_and_keeps_its_status() 
 
 #[test]
 fn a_ready_task_stays_ready_after_a_finished_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Plan the week");
     let recorded = store
         .record_pomodoro_session(finished(Some(&created.id), 0))
@@ -181,8 +178,8 @@ fn a_ready_task_stays_ready_after_a_finished_session() {
 
 #[test]
 fn a_stopped_session_is_stored_but_adds_no_progress_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Read the paper");
     let recorded = store
         .record_pomodoro_session(stopped(Some(&created.id)))
@@ -202,8 +199,8 @@ fn a_stopped_session_is_stored_but_adds_no_progress_entry() {
 
 #[test]
 fn a_session_for_a_task_in_removed_is_kept_without_a_progress_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Old idea");
     let removed = store
         .set_task_removed(SetRemoved {
@@ -234,8 +231,8 @@ fn a_session_for_a_task_in_removed_is_kept_without_a_progress_entry() {
 /// Removed, so the session keeps its Task id and adds no Progress Entry.
 #[test]
 fn a_session_for_a_task_in_a_sub_list_of_a_removed_list_is_kept_without_a_progress_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let parent = store
         .create_list(CreateList {
             name: "Synthetic parent".into(),
@@ -289,10 +286,12 @@ fn a_session_for_a_task_in_a_sub_list_of_a_removed_list_is_kept_without_a_progre
     assert_eq!(store.list_pomodoro_sessions(0, i64::MAX).unwrap().len(), 1);
 }
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_session_whose_task_is_gone_after_a_restore_is_kept_without_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let backup = store.create_backup().unwrap().backup;
     // The focus was for a Task made after the backup the person then restored.
     let created = task(&store, "Made after the backup");
@@ -312,8 +311,8 @@ fn a_session_whose_task_is_gone_after_a_restore_is_kept_without_it() {
 
 #[test]
 fn a_session_for_an_unknown_task_is_kept_without_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let recorded = store
         .record_pomodoro_session(stopped(Some("no-such-task")))
         .unwrap();
@@ -326,8 +325,8 @@ fn a_session_for_an_unknown_task_is_kept_without_it() {
 
 #[test]
 fn impossible_sessions_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let stopped_with_overtime = EndedSession {
         overtime_seconds: 30,
         ..stopped(None)
@@ -405,8 +404,8 @@ fn impossible_sessions_are_refused() {
 
 #[test]
 fn recording_is_audited_without_user_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Audited");
     let recorded = store
         .record_pomodoro_session(finished(Some(&created.id), 0))
@@ -425,11 +424,10 @@ fn recording_is_audited_without_user_text() {
 
 #[test]
 fn only_the_desktop_records_sessions() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     store_at(&path);
     for interface in [Interface::Cli, Interface::Mcp] {
-        let store = TaskStore::open_as(&path, interface).unwrap();
+        let store = open_as(&path, interface).unwrap();
         let error = store
             .record_pomodoro_session(finished(None, 0))
             .unwrap_err();
@@ -441,8 +439,8 @@ fn only_the_desktop_records_sessions() {
 
 #[test]
 fn sessions_are_listed_by_start_within_the_asked_range() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     for offset in [0, 60, 30] {
         let session = EndedSession {
             started_at: START + offset * MINUTE,
@@ -462,11 +460,10 @@ fn sessions_are_listed_by_start_within_the_asked_range() {
 
 #[test]
 fn stored_sessions_cannot_be_rewritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let store = store_at(&path);
     store.record_pomodoro_session(finished(None, 0)).unwrap();
-    let db = Connection::open(&path).unwrap();
+    let db = sql(&path).unwrap();
     assert!(
         db.execute("UPDATE pomodoro_sessions SET overtime_seconds = 999", [])
             .is_err()
@@ -478,7 +475,7 @@ fn stored_sessions_cannot_be_rewritten() {
             "INSERT INTO pomodoro_sessions (id, started_at, planned_seconds, outcome, ended_at,
                utc_offset_seconds, stopped_after_seconds, created_at)
              VALUES (lower(hex(randomblob(8))), 0, 1500, ?1, 0, ?2, ?3, 0)",
-            rusqlite::params![outcome, offset, after],
+            params![outcome, offset, after],
         )
     };
     assert!(insert(64_801, "finished", None).is_err());
@@ -492,14 +489,15 @@ fn stored_sessions_cannot_be_rewritten() {
     assert!(insert(0, "ended_early", Some(60)).is_ok());
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     drop(store_at(&path));
     {
         // Back to v23, as batch 2 left it, with one session of each kind.
-        let db = Connection::open(&path).unwrap();
+        let db = sql(&path).unwrap();
         db.execute_batch(
             &format!("DROP TABLE pomodoro_sessions;
              CREATE TABLE pomodoro_sessions (
@@ -538,15 +536,15 @@ fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
                    (id, started_at, planned_seconds, outcome, ended_at, created_at,
                     utc_offset_seconds, stopped_after_seconds)
                  VALUES (?1, ?2, 1500, ?3, ?2 + 600000, ?2, 25200, ?4)",
-                rusqlite::params![id, START, outcome, after],
+                params![id, START, outcome, after],
             )
             .unwrap();
         }
     }
     let store = store_at(&path);
-    let db = Connection::open(&path).unwrap();
+    let db = sql(&path).unwrap();
     let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     let finished = store.get_pomodoro_session("v23-finished").unwrap().unwrap();
@@ -571,14 +569,15 @@ fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
     assert_eq!(&order[..2], ["v23-finished", "v23-stopped"]);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v22_database_keeps_its_sessions_without_an_offset_or_stop_time() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     drop(store_at(&path));
     {
         // Back to v22, as Ticket 02 left it, with one session of each kind.
-        let db = Connection::open(&path).unwrap();
+        let db = sql(&path).unwrap();
         db.execute_batch(&format!(
             "ALTER TABLE pomodoro_sessions DROP COLUMN stopped_after_seconds;
              ALTER TABLE pomodoro_sessions DROP COLUMN utc_offset_seconds;
@@ -590,15 +589,15 @@ fn a_v22_database_keeps_its_sessions_without_an_offset_or_stop_time() {
                 "INSERT INTO pomodoro_sessions
                    (id, started_at, planned_seconds, outcome, ended_at, created_at)
                  VALUES (?1, ?2, 1500, ?3, ?2 + 600000, ?2)",
-                rusqlite::params![id, START, outcome],
+                params![id, START, outcome],
             )
             .unwrap();
         }
     }
     let store = store_at(&path);
-    let db = Connection::open(&path).unwrap();
+    let db = sql(&path).unwrap();
     let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 23) };
@@ -620,17 +619,18 @@ fn a_v22_database_keeps_its_sessions_without_an_offset_or_stop_time() {
     assert_eq!(recorded.session.stopped_after_seconds, Some(600));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let store = store_at(&path);
     let created = task(&store, "Before the upgrade");
     drop(store);
     {
         // Back to v19, as a database from before Tickets 13, 12 and 02 has
         // it: no Custom Order (v20), no nested Lists (v21), no sessions (v22).
-        let db = Connection::open(&path).unwrap();
+        let db = sql(&path).unwrap();
         db.execute_batch(&format!(
             "DROP TABLE pomodoro_sessions;
              DROP INDEX lists_parent; DROP INDEX lists_manual_order;
@@ -645,9 +645,9 @@ fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
         .unwrap();
     }
     let store = store_at(&path);
-    let db = Connection::open(&path).unwrap();
+    let db = sql(&path).unwrap();
     let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 22) };
@@ -657,8 +657,8 @@ fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
 
 #[test]
 fn a_task_completed_during_the_session_gets_the_entry_and_stays_completed() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Finished mid-session");
     let done = store
         .change_task(ChangeTask {
