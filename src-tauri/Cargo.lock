@@ -1067,8 +1067,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 6.0.0",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3190,6 +3192,8 @@ name = "tasknotes-core"
 version = "0.1.0"
 dependencies = [
  "caseless",
+ "getrandom 0.4.3",
+ "js-sys",
  "libc",
  "rusqlite",
  "serde",
@@ -3198,6 +3202,7 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-normalization",
  "uuid",
+ "wasm-bindgen",
 ]
 
 [[package]]
