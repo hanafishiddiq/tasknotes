@@ -1,5 +1,8 @@
 //! Ticket 09: Removed is a reversible disposition (ADR-0002). Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use tasknotes_core::note_folders::{
@@ -283,7 +286,7 @@ fn v8_database(db: &Path) -> (String, String) {
     rusqlite::Connection::open(db)
         .unwrap()
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX notes_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX notes_removed_order;
              DROP INDEX lists_removed_order; DROP INDEX note_folders_removed_order;
              DROP INDEX note_folders_sibling_name;
              ALTER TABLE notes DROP COLUMN removed_at;
@@ -298,7 +301,7 @@ fn v8_database(db: &Path) -> (String, String) {
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
              DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 8;",
+             {BEFORE_V29} PRAGMA user_version = 8;"),
         )
         .unwrap();
     (travel.id, packing.id)

@@ -338,7 +338,7 @@ impl TaskStore {
     }
 
     pub fn get_note_folder(&self, id: &str) -> Result<Option<NoteFolder>, TaskError> {
-        get_folder(&self.connect()?, id)
+        get_folder(&*self.connect()?, id)
     }
 
     pub fn rename_note_folder(&self, input: RenameNoteFolder) -> Result<NoteFolder, TaskError> {

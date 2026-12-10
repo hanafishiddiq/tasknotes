@@ -1,4 +1,6 @@
+mod support;
 use std::path::Path;
+use support::BEFORE_V29;
 
 use rusqlite::Connection;
 
@@ -265,7 +267,7 @@ fn v5_database(db: &Path) -> Task {
     Connection::open(db)
         .unwrap()
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts; DROP TABLE notes; DROP TABLE note_folders;
              DROP TABLE IF EXISTS audit_entries; DROP TABLE IF EXISTS bulk_requests; DROP TABLE IF EXISTS retired_revisions; DROP TABLE IF EXISTS pomodoro_sessions;
              DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC); ALTER TABLE tasks DROP COLUMN difficulty; ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
@@ -273,7 +275,7 @@ fn v5_database(db: &Path) -> Task {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 5;",
+             {BEFORE_V29} PRAGMA user_version = 5;"),
         )
         .unwrap();
     task

@@ -1,6 +1,9 @@
 //! Ticket 01: an optional icon and colour for each List and Note Folder.
 //! Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::{Connection, params};
@@ -436,7 +439,7 @@ fn emoji_names_stay_as_typed_and_a_rename_keeps_the_look() {
 fn back_to_v18(db: &Path) {
     let conn = Connection::open(db).unwrap();
     conn.execute_batch(
-        "DROP TABLE pomodoro_sessions;
+        &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);
@@ -445,7 +448,7 @@ fn back_to_v18(db: &Path) {
          ALTER TABLE lists DROP COLUMN color;
          ALTER TABLE note_folders DROP COLUMN icon;
          ALTER TABLE note_folders DROP COLUMN color;
-         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 18;",
+         {BEFORE_V29} PRAGMA user_version = 18;"),
     )
     .unwrap();
 }

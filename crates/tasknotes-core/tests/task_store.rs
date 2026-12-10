@@ -1,4 +1,6 @@
+mod support;
 use std::collections::HashSet;
+use support::BEFORE_V29;
 
 use rusqlite::Connection;
 use tasknotes_core::tasks::{CreateTask, Priority, TaskStore, UpdateTask, WorkStatus};
@@ -167,7 +169,7 @@ fn stores_opening_at_the_same_moment_all_succeed() {
     for older in [
         None,
         Some(
-            "DROP TABLE pomodoro_sessions;
+            &format!("DROP TABLE pomodoro_sessions;
                  DROP TABLE retired_revisions;
                  DROP TABLE bulk_requests;
                  ALTER TABLE audit_entries DROP COLUMN requested_by;
@@ -177,7 +179,7 @@ fn stores_opening_at_the_same_moment_all_succeed() {
              DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC); ALTER TABLE tasks DROP COLUMN difficulty; ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
              DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position; DROP TABLE view_sorts; ALTER TABLE tasks DROP COLUMN wont_do_from; ALTER TABLE tasks DROP COLUMN wont_do; ALTER TABLE progress_entries DROP COLUMN previous_wont_do;
              ALTER TABLE progress_entries DROP COLUMN wont_do;
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 13;",
+             {BEFORE_V29} PRAGMA user_version = 13;"),
         ),
     ] {
         for _round in 0..10 {

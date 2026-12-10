@@ -301,7 +301,7 @@ impl TaskStore {
         limit: u32,
         cursor: Option<&str>,
     ) -> Result<LinkPage<LinkedTask>, TaskError> {
-        let mut conn = self.connect()?;
+        let conn = self.connect()?;
         // One read transaction: the page comes from the state the check saw.
         // Nothing is written, so dropping it needs no commit.
         let tx = conn.transaction()?;

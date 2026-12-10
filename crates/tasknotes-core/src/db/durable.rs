@@ -237,12 +237,12 @@ impl Connection {
     /// A read transaction: one request runs alone in its Durable Object, so
     /// reads are consistent without one. A write needs `write_transaction`;
     /// one made here is kept only if a `boundary` around it succeeds.
-    pub fn transaction(&mut self) -> Result<Transaction<'_>> {
+    pub fn transaction(&self) -> Result<Transaction<'_>> {
         Ok(Transaction { conn: self })
     }
 
     pub fn transaction_with_behavior(
-        &mut self,
+        &self,
         _behavior: TransactionBehavior,
     ) -> Result<Transaction<'_>> {
         self.transaction()

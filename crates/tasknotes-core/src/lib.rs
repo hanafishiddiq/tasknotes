@@ -89,6 +89,7 @@ pub mod audit;
 pub mod backup;
 pub mod bulk;
 pub mod calendar;
+pub mod commands;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 mod custom_order;

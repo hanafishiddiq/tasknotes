@@ -1,6 +1,10 @@
 //! Batch 6, Ticket 01 (ADR 0015): from v29 the schema version lives in a
 //! `schema_meta` table, because a Durable Object refuses
-//! `PRAGMA user_version`. Synthetic data only.
+//! `PRAGMA user_version`; v30 adds the change feed (ADR 0016). Neither
+//! changes a row of the user's data. Synthetic data only.
+
+mod support;
+use support::BEFORE_V29;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -61,52 +65,116 @@ fn a_new_database_keeps_its_version_in_schema_meta_and_user_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("new.db");
     TaskStore::open(&db).unwrap();
-    assert_eq!(SCHEMA_VERSION, 29);
-    assert_eq!(versions(&db), (29, Some(29)));
+    assert_eq!(SCHEMA_VERSION, 30);
+    assert_eq!(versions(&db), (30, Some(30)));
+}
+
+fn synthetic_database(db: &Path) {
+    let store = TaskStore::open(db).unwrap();
+    let list = store
+        .create_list(CreateList {
+            name: "Synthetic".into(),
+        })
+        .unwrap();
+    for i in 0..3 {
+        store
+            .create_task_in_list(
+                CreateTask {
+                    title: format!("Synthetic task {i}"),
+                    description: "Synthetic".into(),
+                },
+                Some(list.id.as_str()),
+            )
+            .unwrap();
+    }
+    store
+        .create_note(CreateNote {
+            markdown: "# Synthetic note\n\ncafé".into(),
+            folder_id: None,
+        })
+        .unwrap();
+}
+
+/// Upgrades the file and checks that every table it had keeps every row,
+/// and that the feed's own tables start empty but for its one state row.
+fn upgrades_without_changing_any_row(db: &Path, from: i64) {
+    let before = every_row(db);
+    TaskStore::open(db).unwrap();
+    assert_eq!(versions(db), (SCHEMA_VERSION, Some(SCHEMA_VERSION)));
+    let mut after = every_row(db);
+    for (table, rows) in &before {
+        assert_eq!(
+            after.remove(table).as_ref(),
+            Some(rows),
+            "{table} changed (from v{from})"
+        );
+    }
+    let added: Vec<&str> = after.keys().map(String::as_str).collect();
+    let mut expected = vec![
+        "change_feed",
+        "command_results",
+        "feed_capture",
+        "feed_state",
+    ];
+    expected.sort();
+    assert_eq!(added, expected, "from v{from}");
+    assert_eq!(
+        after["feed_state"],
+        ["Integer(1)|Integer(0)|Integer(0)|Integer(0)|Integer(0)"]
+    );
+    assert!(after["change_feed"].is_empty() && after["command_results"].is_empty());
 }
 
 #[test]
 fn a_v28_database_upgrades_without_changing_any_row() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("v28.db");
-    {
-        let store = TaskStore::open(&db).unwrap();
-        let list = store
-            .create_list(CreateList {
-                name: "Synthetic".into(),
-            })
-            .unwrap();
-        for i in 0..3 {
-            store
-                .create_task_in_list(
-                    CreateTask {
-                        title: format!("Synthetic task {i}"),
-                        description: "Synthetic".into(),
-                    },
-                    Some(list.id.as_str()),
-                )
-                .unwrap();
-        }
-        store
-            .create_note(CreateNote {
-                markdown: "# Synthetic note\n\ncafé".into(),
-                folder_id: None,
-            })
-            .unwrap();
-    }
-    // As v28 left it: no `schema_meta`, the version in `user_version`.
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch("DROP TABLE schema_meta; PRAGMA user_version = 28;")
-            .unwrap();
-    }
-    let before = every_row(&db);
+    synthetic_database(&db);
+    // As v28 left it: no `schema_meta`, no feed, the version in `user_version`.
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!("{BEFORE_V29} PRAGMA user_version = 28;"))
+        .unwrap();
     assert_eq!(versions(&db), (28, None));
+    upgrades_without_changing_any_row(&db, 28);
+}
 
-    TaskStore::open(&db).unwrap();
-
+#[test]
+fn a_v29_database_gains_an_empty_feed_and_keeps_every_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v29.db");
+    synthetic_database(&db);
+    // As v29 left it: `schema_meta` at 29, no feed.
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(&format!(
+        "{BEFORE_V29} {} INSERT INTO schema_meta (id, version) VALUES (1, 29);
+         PRAGMA user_version = 29;",
+        tasknotes_core::db::SCHEMA_META_SQL.to_string() + ";"
+    ))
+    .unwrap();
+    drop(conn);
     assert_eq!(versions(&db), (29, Some(29)));
-    assert_eq!(every_row(&db), before, "the upgrade changed no row");
+    upgrades_without_changing_any_row(&db, 29);
+}
+
+#[test]
+fn before_v29_takes_out_everything_v29_and_v30_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    TaskStore::open(&db).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(BEFORE_V29).unwrap();
+    let left: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE name = 'schema_meta'
+             OR name LIKE 'feed%' OR name IN ('change_feed', 'command_results')",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -116,11 +184,30 @@ fn a_newer_schema_meta_is_refused() {
     TaskStore::open(&db).unwrap();
     {
         let conn = Connection::open(&db).unwrap();
-        conn.execute("UPDATE schema_meta SET version = 30", [])
+        conn.execute("UPDATE schema_meta SET version = ?1", [SCHEMA_VERSION + 1])
             .unwrap();
     }
     assert!(matches!(
         TaskStore::open(&db),
-        Err(tasknotes_core::tasks::TaskError::UnsupportedSchema(30))
+        Err(tasknotes_core::tasks::TaskError::UnsupportedSchema(v)) if v == SCHEMA_VERSION + 1
     ));
+}
+
+/// A file is as new as the newest version it records: one whose
+/// `user_version` alone is newer (as an older Tasknotes would read it) is
+/// refused too, and left as it was.
+#[test]
+fn a_newer_user_version_is_refused_and_left_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("newer.db");
+    TaskStore::open(&db).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    assert!(matches!(
+        TaskStore::open(&db),
+        Err(tasknotes_core::tasks::TaskError::UnsupportedSchema(99))
+    ));
+    assert_eq!(versions(&db), (99, Some(SCHEMA_VERSION)));
 }

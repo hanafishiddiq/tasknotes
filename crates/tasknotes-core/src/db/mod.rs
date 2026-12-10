@@ -22,12 +22,32 @@ use std::marker::PhantomData;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{Connection, Database, Transaction};
+pub use native::{Conn, Connection, Database, Transaction};
 
 #[cfg(target_arch = "wasm32")]
 mod durable;
 #[cfg(target_arch = "wasm32")]
 pub use durable::{Connection, Database, Transaction};
+/// A connection for one operation. On a Durable Object every connection
+/// already shares the one storage, so nothing needs pinning.
+#[cfg(target_arch = "wasm32")]
+pub struct Conn(Connection);
+
+#[cfg(target_arch = "wasm32")]
+impl std::ops::Deref for Conn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl From<Connection> for Conn {
+    fn from(conn: Connection) -> Self {
+        Conn(conn)
+    }
+}
 
 pub mod placeholders;
 
@@ -581,15 +601,20 @@ pub const SCHEMA_META_SQL: &str =
 /// The schema version a database is at: `schema_meta` once it exists, else
 /// the version an older native file kept in `PRAGMA user_version`, else 0.
 pub fn schema_version(conn: &Connection) -> Result<i64> {
+    let legacy = conn.legacy_user_version()?;
     if conn.has_table("schema_meta")? {
-        return Ok(conn
+        let meta: i64 = conn
             .query_row("SELECT version FROM schema_meta WHERE id = 1", (), |row| {
                 row.get(0)
             })
             .optional()?
-            .unwrap_or(0));
+            .unwrap_or(0);
+        // A file is as new as the newest version it records, so one an
+        // older Tasknotes would read as newer is refused here too. A Durable
+        // Object has no `user_version` (0).
+        return Ok(meta.max(legacy));
     }
-    conn.legacy_user_version()
+    Ok(legacy)
 }
 
 /// The migrations up to v28 end their SQL with `PRAGMA user_version = N;`,
@@ -670,6 +695,77 @@ mod tests {
         assert_eq!((same.as_ref(), version), ("CREATE TABLE t (a)", None));
     }
 
+    fn count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_transaction_inside_another_is_a_savepoint() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (a)").unwrap();
+        let outer = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        outer.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        let kept = outer.transaction().unwrap();
+        kept.execute("INSERT INTO t VALUES (2)", []).unwrap();
+        kept.commit().unwrap();
+        let undone = outer.transaction().unwrap();
+        undone.execute("INSERT INTO t VALUES (3)", []).unwrap();
+        let deeper = undone.transaction().unwrap();
+        deeper.execute("INSERT INTO t VALUES (4)", []).unwrap();
+        deeper.commit().unwrap();
+        undone.rollback().unwrap();
+        let dropped = outer.transaction().unwrap();
+        dropped.execute("INSERT INTO t VALUES (5)", []).unwrap();
+        drop(dropped);
+        assert_eq!(count(&outer), 2);
+        outer.commit().unwrap();
+        assert_eq!(count(&conn), 2);
+    }
+
+    #[test]
+    fn rolling_back_the_outer_transaction_undoes_what_inner_ones_kept() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (a)").unwrap();
+        let outer = conn.transaction().unwrap();
+        let inner = outer.transaction().unwrap();
+        inner.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        inner.commit().unwrap();
+        outer.rollback().unwrap();
+        assert_eq!(count(&conn), 0);
+        // The connection is usable again for a new top-level transaction.
+        let again = conn.transaction().unwrap();
+        again.execute("INSERT INTO t VALUES (1)", []).unwrap();
+        again.commit().unwrap();
+        assert_eq!(count(&conn), 1);
+    }
+
+    #[test]
+    fn a_broken_key_is_refused_when_an_inner_transaction_commits() {
+        let conn = keyed();
+        let outer = conn.transaction().unwrap();
+        let inner = outer.transaction().unwrap();
+        inner.defer_foreign_keys().unwrap();
+        inner
+            .execute("UPDATE tags SET name = 'b' WHERE name = 'a'", [])
+            .unwrap();
+        let refused = inner.commit().unwrap_err();
+        assert!(matches!(
+            refused,
+            Error::Sqlite {
+                code: ErrorCode::Constraint,
+                ..
+            }
+        ));
+        drop(outer);
+        let name: String = conn
+            .query_row("SELECT name FROM tags", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(name, "a");
+    }
+
     fn keyed() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.enable_foreign_keys().unwrap();
@@ -685,7 +781,7 @@ mod tests {
 
     #[test]
     fn a_key_left_broken_after_deferring_is_refused_before_commit() {
-        let mut conn = keyed();
+        let conn = keyed();
         let tx = conn.transaction().unwrap();
         tx.defer_foreign_keys().unwrap();
         tx.execute("UPDATE task_tags SET tag_name = 'b'", ())
@@ -700,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_key_mended_before_commit_commits() {
-        let mut conn = keyed();
+        let conn = keyed();
         let tx = conn.transaction().unwrap();
         tx.defer_foreign_keys().unwrap();
         tx.execute("UPDATE task_tags SET tag_name = 'b'", ())

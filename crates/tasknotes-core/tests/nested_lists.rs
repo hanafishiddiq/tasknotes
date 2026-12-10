@@ -2,6 +2,9 @@
 //! Folder tree rule, each List showing only its own Tasks, and the container
 //! rule of ADR 0002 for Removed. Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -684,15 +687,15 @@ fn exports_keep_the_nesting() {
 fn back_to_v20(db: &Path) {
     Connection::open(db)
         .unwrap()
-        .execute_batch(
+        .execute_batch(&format!(
             "DROP TABLE pomodoro_sessions;
              DROP INDEX lists_parent; DROP INDEX lists_manual_order;
              DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
              CREATE UNIQUE INDEX lists_active_name ON lists(name COLLATE NOCASE)
                WHERE removed_at IS NULL;
              CREATE INDEX lists_manual_order ON lists(position, id);
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 20;",
-        )
+             {BEFORE_V29} PRAGMA user_version = 20;"
+        ))
         .unwrap();
 }
 

@@ -181,11 +181,13 @@ pub struct UpdateTaskDetails {
 /// A partial Tags/Deadline edit: `None` keeps the current value,
 /// `tags: Some(vec![])` clears the Tags and `due_date: Some(None)` clears the
 /// Deadline.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PatchTaskDetails {
     pub id: String,
     pub expected_revision: i64,
     pub tags: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "crate::tasks::present")]
     pub due_date: Option<Option<String>>,
 }
 

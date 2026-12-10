@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0 done; step 1, the storage seam and migrations, done except the full suite on the Durable Object; commands and feed, Worker API, time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
+**Implementation:** in progress (Step 0, the storage seam, migrations, and commands and feed done; the full suite on the Durable Object, Worker API, time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -21,7 +21,7 @@ Write the results to the ticket's Comments with the evidence (commands, output).
 
 - [ ] **Storage seam.** A `Db` seam in the core with two backends: rusqlite (native, unchanged behaviour) and Durable Object `SqlStorage` (wasm32). No module outside the backends names rusqlite or `SqlStorage`. The full existing core suite passes on rusqlite, and runs green against the Durable Object backend through a Miniflare harness. Tests that only exist for file backups are marked native-only, with a reason.
 - [x] **Migrations.** The version lives in a `schema_meta` table on both backends. A v28 database opened by the new core upgrades without changing any row, as with every earlier migration.
-- [ ] **Commands and feed.**
+- [x] **Commands and feed.** (The Restore hook is ready; the Snapshot restore calls it when Snapshots land.)
   - A command envelope `{command, args, read_revision, client_change_id}` runs one core write in one transaction.
   - The applied change appends its changed rows to a change feed with a gap-free sequence number.
   - A repeated `client_change_id` is answered from the first result, never applied twice.
@@ -211,4 +211,50 @@ The two reports must be equal. A mutation check proves the harness can fail: wit
 **Not done in this step**
 - **The full 463-test suite does not run on the Durable Object yet.** The tests open files directly. Running them online needs a store that sends each call through the Worker's command envelope (the next step), so this box stays open.
 - The other acceptance items are not started: commands and feed, the Worker API, time zone, images on R2, Snapshots, audit `web`, and the 5,000-Task numbers.
+
+### 2026-12-10 · Commands and the change feed
+
+**Done**, in `crates/tasknotes-core/src/commands.rs` with schema v30. The design is recorded in ADR 0016's Implementation section.
+- `TaskStore::run_command(Envelope)` runs one of 46 core writes in one transaction.
+  - The core's own writes nest in it as savepoints. A native `Transaction` inside another is now a savepoint, and a command pins one connection for its length.
+  - The rows it changed (captured by triggers on the 16 data tables) become one feed entry, numbered with no gaps.
+  - The outcome is kept under `client_change_id` for 30 days, so a repeat is answered from it and nothing runs again.
+- `feed_after(after, limit)` pages the feed and resumes exactly after `after`. It answers `resync` past the 30 days and to anyone who read before a Restore (`mark_feed_restored`). An envelope read before a Restore is refused with `database_restored`, which is what the CLI and MCP keep answering.
+
+**Decided by the agent** (easy to change; say so if you would rather have it otherwise):
+- **`read_revision` is the client's feed sequence**, not an item revision. Item revisions stay in the arguments (`expectedRevision`), as the window sends them now.
+- **A refusal by the core is kept and fed like an applied change.** It already writes a rejected Audit Entry, so a repeat answers the same refusal instead of writing a second one. Storage failures are not kept.
+- **Changes are captured by triggers**, not written per command, so a new command cannot forget its rows. An image's bytes are left out of feed rows; copies fetch them from R2 (ADR 0020).
+- **A command that changed nothing gets no feed entry** (`seq: null`).
+
+**Evidence**
+```bash
+cd crates/tasknotes-core
+cargo test --features conformance     # 483 passed, 0 failed (14 in tests/commands.rs)
+cd ../tasknotes-do-harness && npm test
+# conformance: the Durable Object report matches the native one (28 lines)
+```
+- **The conformance scenario now also covers:**
+  - a command sent twice;
+  - a refused stale change from MCP;
+  - a Tag respelled under deferred keys inside a command;
+  - an MCP Bulk Change rehearsed and then approved;
+  - the whole feed, entry by entry, with each entry's tables;
+  - paging, a Restore, and the coverage check.
+
+  Inside the Durable Object every line equals native, so nested `transactionSync`, the triggers, `pragma_table_info` and `json_object` all behave as on a file.
+- **Mutation check:** with a Durable Object rehearsal no longer rolled back, the harness fails (`stale_preview`).
+- **Size:** the Worker wasm is now 1,295,916 bytes, or 415,128 gzipped (was 297,069). Most of the growth is the JSON readers and writers of the 46 commands' arguments and answers. The Workers limit is 3 MB compressed on Free.
+
+**A step 1 slip, fixed.** Since v29 the core read its version only from `schema_meta`. A file whose `user_version` alone is newer (as an older Tasknotes reads it) was therefore opened instead of refused. CI's `rust (tasknotes-cli)` job caught it on PR #71 (`a_newer_database_is_refused_and_left_untouched`). On a file the version is now the newer of the two, so such a file is refused and left untouched again; `tests/schema_meta.rs` has the case. After step 1 I had checked that the CLI, MCP, e2e and bench crates build, but had not run their tests. This time all of them ran: CLI 71, MCP 55, e2e 8, bench 3, all passing; the Tauri crate checks clean.
+
+**Still open in this ticket:**
+- the full test suite on the Durable Object;
+- the Worker API (`POST /v1/db/<id>/commands`, paged reads, the feed WebSocket);
+- time zone;
+- images on R2;
+- Snapshots, which call `mark_feed_restored`;
+- audit `web`;
+- the 5,000-Task numbers;
+- README.
 

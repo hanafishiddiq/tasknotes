@@ -227,7 +227,7 @@ impl TaskStore {
 
     /// `create_backup` with the clock given, for tests.
     pub fn create_backup_at(&self, clock: Clock) -> Result<NewBackup, TaskError> {
-        let backup = self.snapshot(&self.connect()?, BackupKind::Manual, clock.now_ms)?;
+        let backup = self.snapshot(&*self.connect()?, BackupKind::Manual, clock.now_ms)?;
         Ok(NewBackup {
             backup,
             retention_error: self
@@ -259,7 +259,7 @@ impl TaskStore {
             self.prune(BackupKind::Daily, clock.zone)?;
             return Ok(None);
         }
-        let backup = self.snapshot(&self.connect()?, BackupKind::Daily, clock.now_ms)?;
+        let backup = self.snapshot(&*self.connect()?, BackupKind::Daily, clock.now_ms)?;
         Ok(Some(NewBackup {
             backup,
             retention_error: self
@@ -683,7 +683,7 @@ impl Staging {
         backup_id: &str,
         interface: Interface,
     ) -> Result<String, TaskError> {
-        let mut conn = open_connection(&self.path)?;
+        let conn = open_connection(&self.path)?;
         conn.execute(
             "ATTACH DATABASE ?1 AS live",
             params![live.to_string_lossy()],
@@ -961,7 +961,7 @@ mod tests {
         let store = TaskStore::open(&dir.path().join("tasknotes.db")).unwrap();
         let insert = "INSERT INTO lists (id, name, revision, created_at, updated_at)
                       VALUES (lower(hex(randomblob(8))), 'Synthetic', 1, 0, 0)";
-        let mut conn = store.connect().unwrap();
+        let conn = store.connect().unwrap();
         assert!(conn.execute(insert, []).is_err(), "autocommit write");
         {
             let deferred = conn.transaction().unwrap();
@@ -976,7 +976,7 @@ mod tests {
             .unwrap();
         assert_eq!(lists, 0);
         store.create_backup().unwrap();
-        let tx = store.begin_write(&mut conn).unwrap();
+        let tx = store.begin_write(&conn).unwrap();
         tx.execute(insert, []).unwrap();
         tx.commit().unwrap();
     }

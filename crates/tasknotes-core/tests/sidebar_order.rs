@@ -1,6 +1,9 @@
 //! Manual sidebar order (ADR-0007): Lists and Note Folders stay where the
 //! person put them. Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::{Connection, params};
@@ -89,7 +92,7 @@ fn place(
 fn back_to_v15(db: &Path) {
     let conn = Connection::open(db).unwrap();
     conn.execute_batch(
-        "DROP TABLE pomodoro_sessions;
+        &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC);
          ALTER TABLE tasks DROP COLUMN difficulty;
          ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
@@ -103,7 +106,7 @@ fn back_to_v15(db: &Path) {
          ALTER TABLE lists DROP COLUMN position;
          ALTER TABLE note_folders DROP COLUMN position;
          CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 15;",
+         {BEFORE_V29} PRAGMA user_version = 15;"),
     )
     .unwrap();
 }

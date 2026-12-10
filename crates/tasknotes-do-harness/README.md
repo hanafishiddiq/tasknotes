@@ -20,6 +20,8 @@ Needs the `wasm32-unknown-unknown` target and `worker-build` 0.9
 (`cargo install worker-build --version 0.9.0`). `actual/` holds the last
 Durable Object report.
 
-The harness is known to catch a broken backend: with integers bound as
-JavaScript numbers (rule 4 switched off), the run fails with
-"column 2 holds real, not integer".
+The harness is known to catch a broken backend:
+- with integers bound as JavaScript numbers (rule 4 switched off), the run
+  fails with "column 2 holds real, not integer";
+- with a Bulk Change rehearsal no longer rolled back inside a command, it
+  fails with `stale_preview`.

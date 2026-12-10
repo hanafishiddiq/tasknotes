@@ -2,6 +2,9 @@
 //! work-status group of one List; each List remembers its sort. Synthetic
 //! data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::{Connection, params};
@@ -538,7 +541,7 @@ fn exports_carry_each_tasks_position() {
 fn back_to_v19(db: &Path) {
     Connection::open(db)
         .unwrap()
-        .execute_batch(
+        .execute_batch(&format!(
             "DROP TABLE pomodoro_sessions;
              DROP INDEX lists_parent; DROP INDEX lists_manual_order;
              DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
@@ -546,8 +549,8 @@ fn back_to_v19(db: &Path) {
                WHERE removed_at IS NULL;
              CREATE INDEX lists_manual_order ON lists(position, id);
              DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position;
-             DROP TABLE view_sorts; DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 19;",
-        )
+             DROP TABLE view_sorts; {BEFORE_V29} PRAGMA user_version = 19;"
+        ))
         .unwrap();
 }
 

@@ -2,6 +2,9 @@
 //! tied to a Task adds one Progress Entry without changing its status.
 //! Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -498,7 +501,7 @@ fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
         // Back to v23, as batch 2 left it, with one session of each kind.
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
-            "DROP TABLE pomodoro_sessions;
+            &format!("DROP TABLE pomodoro_sessions;
              CREATE TABLE pomodoro_sessions (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
@@ -523,7 +526,7 @@ fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
              ALTER TABLE pomodoro_sessions ADD COLUMN stopped_after_seconds INTEGER
                CHECK (stopped_after_seconds IS NULL
                       OR (outcome = 'stopped' AND stopped_after_seconds BETWEEN 0 AND planned_seconds));
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 23;",
+             {BEFORE_V29} PRAGMA user_version = 23;"),
         )
         .unwrap();
         for (id, outcome, after) in [
@@ -576,11 +579,11 @@ fn a_v22_database_keeps_its_sessions_without_an_offset_or_stop_time() {
     {
         // Back to v22, as Ticket 02 left it, with one session of each kind.
         let db = Connection::open(&path).unwrap();
-        db.execute_batch(
+        db.execute_batch(&format!(
             "ALTER TABLE pomodoro_sessions DROP COLUMN stopped_after_seconds;
              ALTER TABLE pomodoro_sessions DROP COLUMN utc_offset_seconds;
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 22;",
-        )
+             {BEFORE_V29} PRAGMA user_version = 22;"
+        ))
         .unwrap();
         for (id, outcome) in [("old-finished", "finished"), ("old-stopped", "stopped")] {
             db.execute(
@@ -628,7 +631,7 @@ fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
         // Back to v19, as a database from before Tickets 13, 12 and 02 has
         // it: no Custom Order (v20), no nested Lists (v21), no sessions (v22).
         let db = Connection::open(&path).unwrap();
-        db.execute_batch(
+        db.execute_batch(&format!(
             "DROP TABLE pomodoro_sessions;
              DROP INDEX lists_parent; DROP INDEX lists_manual_order;
              DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
@@ -637,8 +640,8 @@ fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
              CREATE INDEX lists_manual_order ON lists(position, id);
              DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position;
              DROP TABLE view_sorts;
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 19;",
-        )
+             {BEFORE_V29} PRAGMA user_version = 19;"
+        ))
         .unwrap();
     }
     let store = store_at(&path);

@@ -241,7 +241,7 @@ impl TaskStore {
         if destination.symlink_metadata().is_ok() {
             return Err(TaskError::ExportDestinationExists);
         }
-        let mut conn = self.connect()?;
+        let conn = self.connect()?;
         let document = {
             // One read transaction: the whole export is one consistent state.
             let tx = conn.transaction()?;

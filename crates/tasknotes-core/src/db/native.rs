@@ -1,8 +1,11 @@
 //! The native backend: rusqlite. Used by the desktop's Device Copy, the CLI,
 //! MCP, the tests and the one-time move into an Account (ADR 0015).
 
+use std::cell::RefCell;
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rusqlite::limits::Limit;
@@ -31,8 +34,65 @@ impl Database {
     }
 }
 
+thread_local! {
+    /// The connection each pinned database shares on this thread (`pin`).
+    static PINNED: RefCell<Vec<(PathBuf, Rc<Connection>)>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Database {
+    /// Runs `f` with every connection to this database on this thread being
+    /// `conn`, so a command's own transaction holds the core's writes inside
+    /// it as savepoints, as nested `transactionSync` calls do on a Durable
+    /// Object. Unpinned again when `f` returns or panics.
+    pub fn pin<T>(&self, conn: Connection, f: impl FnOnce() -> T) -> T {
+        struct Unpin;
+        impl Drop for Unpin {
+            fn drop(&mut self) {
+                PINNED.with(|pinned| pinned.borrow_mut().pop());
+            }
+        }
+        PINNED.with(|pinned| pinned.borrow_mut().push((self.path.clone(), Rc::new(conn))));
+        let _unpin = Unpin;
+        f()
+    }
+
+    /// The connection this database is pinned to on this thread, if any.
+    pub fn pinned(&self) -> Option<Conn> {
+        PINNED.with(|pinned| {
+            pinned
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(path, _)| *path == self.path)
+                .map(|(_, conn)| Conn::Shared(Rc::clone(conn)))
+        })
+    }
+}
+
+/// A connection for one operation: its own, or the one a command pinned.
+pub enum Conn {
+    Own(Connection),
+    Shared(Rc<Connection>),
+}
+
+impl Deref for Conn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Conn::Own(conn) => conn,
+            Conn::Shared(conn) => conn,
+        }
+    }
+}
+
+impl From<Connection> for Conn {
+    fn from(conn: Connection) -> Self {
+        Conn::Own(conn)
+    }
+}
+
 /// One open database file.
-#[repr(transparent)]
 pub struct Connection {
     raw: rusqlite::Connection,
 }
@@ -231,23 +291,37 @@ impl Connection {
         })
     }
 
-    pub fn transaction(&mut self) -> Result<Transaction<'_>> {
-        Ok(Transaction {
-            raw: self.raw.transaction()?,
-        })
+    /// A transaction on this connection. Inside another one it is a
+    /// savepoint of it: committing keeps its changes for the outer one to
+    /// commit, rolling back undoes only its own. A command runs the core's
+    /// own writes this way, inside its one transaction (`commands`).
+    pub fn transaction(&self) -> Result<Transaction<'_>> {
+        self.transaction_with_behavior(TransactionBehavior::Deferred)
     }
 
     pub fn transaction_with_behavior(
-        &mut self,
+        &self,
         behavior: TransactionBehavior,
     ) -> Result<Transaction<'_>> {
-        let behavior = match behavior {
-            TransactionBehavior::Deferred => rusqlite::TransactionBehavior::Deferred,
-            TransactionBehavior::Immediate => rusqlite::TransactionBehavior::Immediate,
-            TransactionBehavior::Exclusive => rusqlite::TransactionBehavior::Exclusive,
-        };
+        if !self.raw.is_autocommit() {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let name = format!("tasknotes_{}", NEXT.fetch_add(1, Ordering::Relaxed));
+            self.raw.execute_batch(&format!("SAVEPOINT {name}"))?;
+            return Ok(Transaction {
+                conn: self,
+                savepoint: Some(name),
+                open: true,
+            });
+        }
+        self.raw.execute_batch(match behavior {
+            TransactionBehavior::Deferred => "BEGIN DEFERRED",
+            TransactionBehavior::Immediate => "BEGIN IMMEDIATE",
+            TransactionBehavior::Exclusive => "BEGIN EXCLUSIVE",
+        })?;
         Ok(Transaction {
-            raw: self.raw.transaction_with_behavior(behavior)?,
+            conn: self,
+            savepoint: None,
+            open: true,
         })
     }
 
@@ -259,18 +333,50 @@ impl Connection {
 }
 
 /// A write or read transaction: commit it, or dropping it rolls it back.
+/// The outermost one is `BEGIN … COMMIT`, any inside it a savepoint.
 pub struct Transaction<'conn> {
-    raw: rusqlite::Transaction<'conn>,
+    conn: &'conn Connection,
+    savepoint: Option<String>,
+    open: bool,
 }
 
 impl Transaction<'_> {
-    pub fn commit(self) -> Result<()> {
-        super::check_deferred_foreign_keys(&self)?;
-        Ok(self.raw.commit()?)
+    pub fn commit(mut self) -> Result<()> {
+        super::check_deferred_foreign_keys(self.conn)?;
+        self.open = false;
+        match &self.savepoint {
+            Some(name) => self.conn.raw.execute_batch(&format!("RELEASE {name}"))?,
+            None => self.conn.raw.execute_batch("COMMIT")?,
+        }
+        Ok(())
     }
 
-    pub fn rollback(self) -> Result<()> {
-        Ok(self.raw.rollback()?)
+    pub fn rollback(mut self) -> Result<()> {
+        self.open = false;
+        self.undo()
+    }
+
+    fn undo(&self) -> Result<()> {
+        match &self.savepoint {
+            Some(name) => self
+                .conn
+                .raw
+                .execute_batch(&format!("ROLLBACK TO {name}; RELEASE {name}"))?,
+            // SQLite may already have rolled back after some failures.
+            None if self.conn.raw.is_autocommit() => {}
+            None => self.conn.raw.execute_batch("ROLLBACK")?,
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            // Nothing to report to: a failed rollback leaves the connection
+            // in a transaction, which the next statement on it reveals.
+            let _ = self.undo();
+        }
     }
 }
 
@@ -278,8 +384,6 @@ impl Deref for Transaction<'_> {
     type Target = Connection;
 
     fn deref(&self) -> &Connection {
-        let raw: &rusqlite::Connection = &self.raw;
-        // SAFETY: `Connection` is `repr(transparent)` over `rusqlite::Connection`.
-        unsafe { &*(raw as *const rusqlite::Connection as *const Connection) }
+        self.conn
     }
 }

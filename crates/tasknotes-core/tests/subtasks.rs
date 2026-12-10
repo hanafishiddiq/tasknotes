@@ -3,6 +3,9 @@
 //! Task shows how many are done ("2/5"); its progress stays the person's own.
 //! Removing an item is reversible, never a deletion. Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use tasknotes_core::audit::Interface;
@@ -324,9 +327,9 @@ fn a_v24_database_gains_checklists_and_keeps_its_tasks() {
     let plan = task(&store_at(&path), "Synthetic older plan");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "DROP TABLE task_subtasks; DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 24;",
-        )
+        conn.execute_batch(&format!(
+            "DROP TABLE task_subtasks; {BEFORE_V29} PRAGMA user_version = 24;"
+        ))
         .unwrap();
     }
     let store = store_at(&path);

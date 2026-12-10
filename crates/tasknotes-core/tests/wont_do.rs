@@ -1,6 +1,9 @@
 //! Ticket 10: Won't Do is a resolution of a Completed Task, not a fourth
 //! work status (ADR 0008). Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::{Connection, params};
@@ -587,7 +590,7 @@ fn a_wont_do_task_names_the_work_status_it_returns_to() {
 fn back_to_v17(db: &Path) {
     let conn = Connection::open(db).unwrap();
     conn.execute_batch(
-        "DROP TABLE pomodoro_sessions;
+        &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);
@@ -600,7 +603,7 @@ fn back_to_v17(db: &Path) {
          ALTER TABLE lists DROP COLUMN color;
          ALTER TABLE note_folders DROP COLUMN icon;
          ALTER TABLE note_folders DROP COLUMN color;
-         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 17;",
+         {BEFORE_V29} PRAGMA user_version = 17;"),
     )
     .unwrap();
 }

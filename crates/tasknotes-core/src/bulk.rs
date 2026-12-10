@@ -160,7 +160,8 @@ impl BulkAction {
 /// Few of these exist at once (at most 100 per request), so the Task variant
 /// is not boxed.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BulkItem {
     Task { before: Task, after: Task },
     Note { before: Note, after: Note },
@@ -220,7 +221,7 @@ pub struct BulkRequest {
 }
 
 /// A new request and what it would do (no items for a container).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BulkRequested {
     pub request: BulkRequest,
     pub items: Vec<BulkItem>,
@@ -364,7 +365,7 @@ impl TaskStore {
 
     /// `bulk_request` at the given Unix millisecond.
     pub fn bulk_request_at(&self, id: &str, now: i64) -> Result<BulkRequest, TaskError> {
-        Ok(read_request(&self.connect()?, id, now)?.0)
+        Ok(read_request(&*self.connect()?, id, now)?.0)
     }
 
     /// How many requests wait for the person (the desktop's sidebar count).
@@ -398,7 +399,7 @@ impl TaskStore {
         };
         ids.iter()
             .map(|id| {
-                let (request, plan) = read_request(&self.connect()?, id, now)?;
+                let (request, plan) = read_request(&*self.connect()?, id, now)?;
                 self.approval_preview(request, &plan)
             })
             .collect()

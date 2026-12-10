@@ -13,6 +13,7 @@
 use serde_json::{Value, json};
 
 use crate::bulk::BulkAction;
+use crate::commands::{Envelope, FeedRead};
 use crate::notes::{CreateNote, NoteQuery};
 use crate::organization::UpdateTaskDetails;
 use crate::removed::SetRemoved;
@@ -295,7 +296,169 @@ pub fn run(desktop: &TaskStore, mcp: &TaskStore) -> Result<Vec<(String, Value)>,
         "removed_count",
         json!(desktop.list_removed("", 100, None)?.items.len()),
     );
+
+    commands(desktop, mcp, &mut note)?;
     Ok(report)
+}
+
+/// Command envelopes and the change feed (ADR 0016): each command is one
+/// transaction holding the core's own writes, the feed has no gaps, a
+/// repeated change is answered from the first result, and readers from
+/// before a Restore are told to resync.
+fn commands(
+    desktop: &TaskStore,
+    mcp: &TaskStore,
+    note: &mut impl FnMut(&str, Value),
+) -> Result<(), TaskError> {
+    let send = |store: &TaskStore, command: &str, args: Value, id: &str| {
+        let read_revision = store.feed_last_seq()?;
+        store.run_command(Envelope {
+            command: command.into(),
+            args,
+            read_revision,
+            client_change_id: id.into(),
+        })
+    };
+    // Writes made outside a command, as the desktop makes today, are not fed.
+    note("feed_before_commands", json!(desktop.feed_last_seq()?));
+
+    let create = json!({"title": "Commanded", "description": ""});
+    let made = send(desktop, "create_task", create.clone(), "conformance-1")?;
+    let again = send(desktop, "create_task", create, "conformance-1")?;
+    note(
+        "command_once",
+        json!([
+            made.ok,
+            made.seq,
+            again.replayed,
+            again.seq,
+            again.result == made.result
+        ]),
+    );
+    let made = made.result.ok_or(TaskError::NotFound)?;
+
+    // A refusal by the core: its rejected Audit Entry is kept and fed.
+    let stale = send(
+        mcp,
+        "change_task",
+        json!({"id": made["id"], "expectedRevision": 99, "progress": 10}),
+        "conformance-2",
+    )?;
+    note(
+        "command_refused",
+        json!([stale.ok, stale.error.map(|e| e.code), stale.seq]),
+    );
+
+    // Several core writes in one command: a Tag respelled under deferred
+    // keys, then a Bulk Change rehearsed by MCP and approved.
+    let tagged = send(
+        desktop,
+        "update_task_details",
+        json!({"id": made["id"], "expectedRevision": made["revision"], "tags": ["errand"], "dueDate": null}),
+        "conformance-3",
+    )?;
+    let tagged = tagged.result.ok_or(TaskError::NotFound)?;
+    let respelled = send(
+        desktop,
+        "update_task_details",
+        json!({"id": made["id"], "expectedRevision": tagged["revision"], "tags": ["ERRAND"], "dueDate": null}),
+        "conformance-4",
+    )?;
+    let asked = send(
+        mcp,
+        "request_bulk",
+        json!({"action": {"action": "remove_tasks"}, "ids": [made["id"]]}),
+        "conformance-5",
+    )?;
+    let request = asked
+        .result
+        .as_ref()
+        .map(|r| r["request"]["id"].clone())
+        .ok_or(TaskError::NotFound)?;
+    let approved = send(
+        desktop,
+        "approve_bulk_request",
+        json!({"id": request}),
+        "conformance-6",
+    )?;
+    note(
+        "command_writes",
+        json!([
+            respelled.ok,
+            respelled.seq,
+            asked.ok,
+            asked.seq,
+            approved.ok,
+            approved.seq
+        ]),
+    );
+
+    let FeedRead::Entries { entries, last_seq } = desktop.feed_after(0, 100)? else {
+        return Err(TaskError::InvalidFeedPosition);
+    };
+    let summary: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            let mut tables: Vec<String> = entry
+                .rows
+                .iter()
+                .map(|row| {
+                    let state = if row.row.is_some() { "" } else { " gone" };
+                    format!("{}{state}", row.table)
+                })
+                .collect();
+            tables.sort();
+            json!([entry.seq, entry.command, entry.interface, tables])
+        })
+        .collect();
+    note("feed", json!({"last_seq": last_seq, "entries": summary}));
+    let created = entries
+        .first()
+        .and_then(|e| e.rows.iter().find(|r| r.table == "tasks"))
+        .and_then(|r| r.row.clone())
+        .ok_or(TaskError::NotFound)?;
+    note(
+        "feed_task_row",
+        json!([
+            created["title"],
+            created["revision"],
+            created["progress"],
+            created["status"]
+        ]),
+    );
+    let page = match desktop.feed_after(2, 2)? {
+        FeedRead::Entries { entries, .. } => entries.iter().map(|e| e.seq).collect(),
+        FeedRead::Resync { .. } => Vec::new(),
+    };
+    note("feed_page", json!(page));
+
+    // A Restore: every reader before it resyncs, every command read before
+    // it is refused, and nothing it refused was written.
+    let restored = desktop.mark_feed_restored()?;
+    let before = matches!(desktop.feed_after(0, 10)?, FeedRead::Resync { .. });
+    let refused = desktop
+        .run_command(Envelope {
+            command: "create_task".into(),
+            args: json!({"title": "Too late", "description": ""}),
+            read_revision: restored - 1,
+            client_change_id: "conformance-7".into(),
+        })
+        .err()
+        .map(|e| e.code());
+    note(
+        "restored",
+        json!([restored, before, refused, desktop.feed_last_seq()?]),
+    );
+    let coverage = desktop.feed_coverage()?;
+    note(
+        "feed_coverage",
+        json!([
+            coverage.fed.len(),
+            coverage.unclassified,
+            coverage.missing_triggers
+        ]),
+    );
+    Ok(())
 }
 
 /// The report as text, one `key: value` per line.
@@ -308,7 +471,7 @@ pub fn render(report: &[(String, Value)]) -> String {
 
 impl TaskStore {
     fn schema_version(&self) -> Result<i64, TaskError> {
-        Ok(crate::db::schema_version(&self.connect()?)?)
+        Ok(crate::db::schema_version(&*self.connect()?)?)
     }
 
     /// Rule 4: an integer binds as an integer, exactly, even where column

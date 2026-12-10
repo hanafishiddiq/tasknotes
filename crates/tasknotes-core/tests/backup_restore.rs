@@ -2,6 +2,9 @@
 //! Every test works in its own temporary data directory with synthetic data;
 //! nothing here can reach a real Tasknotes database.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::PathBuf;
 
 use tasknotes_core::audit::{AuditAction, AuditEntry, Interface};
@@ -674,7 +677,10 @@ fn backups_are_private_to_the_persons_account() {
 /// deferred `transaction()` or an autocommit write on it fails), and this
 /// scan: only `begin_write` opens an IMMEDIATE transaction, and connections
 /// that bypass `connect()` are opened only by the store itself (`tasks.rs`:
-/// open, migrate, adopt) and by restore's own steps (`backup.rs`).
+/// open, migrate, adopt), by restore's own steps (`backup.rs`) and by a
+/// command (`commands.rs`). A command's connection is the one `connect()`
+/// then hands out (pinned); its writes still start in `begin_write`, which
+/// checks the epoch under the lock, and run inside that one transaction.
 #[test]
 fn every_write_transaction_checks_the_restore_epoch() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -706,7 +712,7 @@ fn every_write_transaction_checks_the_restore_epoch() {
     assert!(opened[0].starts_with("tasks.rs:"), "{opened:?}");
     assert_eq!(
         raw.into_iter().collect::<Vec<_>>(),
-        ["backup.rs", "tasks.rs"],
+        ["backup.rs", "commands.rs", "tasks.rs"],
         "a connection that skips connect() skips the epoch check"
     );
 }
@@ -1010,7 +1016,7 @@ fn a_backup_from_an_older_schema_is_upgraded_on_restore() {
                  CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
                  DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
                  {older}
-                 DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = {version};"
+                 {BEFORE_V29} PRAGMA user_version = {version};"
             ))
             .unwrap();
         reseal(&fx, &backup);

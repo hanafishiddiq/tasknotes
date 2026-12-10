@@ -1,4 +1,6 @@
+mod support;
 use std::path::Path;
+use support::BEFORE_V29;
 
 use rusqlite::Connection;
 use tasknotes_core::links::{LinkedNote, LinkedTask};
@@ -308,7 +310,7 @@ fn v6_database(db: &Path) -> (Task, Note) {
         // Undo v7 (links), v8 (folders, pins, Note search) and v9 (Removed
         // indexes): notes back in its v6 shape.
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts;
              CREATE TABLE notes_v6 (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -328,7 +330,7 @@ fn v6_database(db: &Path) -> (Task, Note) {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 6;",
+             {BEFORE_V29} PRAGMA user_version = 6;"),
         )
         .unwrap();
     kept

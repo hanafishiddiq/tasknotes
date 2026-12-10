@@ -1,6 +1,9 @@
 //! Ticket 10: append-only Audit Entries (ADR-0005), written by the core for
 //! every interface. Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
@@ -309,7 +312,7 @@ fn v9_database(db: &Path) -> String {
     rusqlite::Connection::open(db)
         .unwrap()
         .execute_batch(
-            "DROP TABLE pomodoro_sessions;
+            &format!("DROP TABLE pomodoro_sessions;
              DROP TRIGGER audit_entries_append_only_update;
              DROP TRIGGER audit_entries_append_only_delete;
              DROP TABLE audit_entries;
@@ -322,7 +325,7 @@ fn v9_database(db: &Path) -> String {
              DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC); ALTER TABLE tasks DROP COLUMN difficulty; ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
              DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position; DROP TABLE view_sorts; ALTER TABLE tasks DROP COLUMN wont_do_from; ALTER TABLE tasks DROP COLUMN wont_do; ALTER TABLE progress_entries DROP COLUMN previous_wont_do;
              ALTER TABLE progress_entries DROP COLUMN wont_do;
-             DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 9;",
+             {BEFORE_V29} PRAGMA user_version = 9;"),
         )
         .unwrap();
     task.id

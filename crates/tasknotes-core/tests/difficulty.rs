@@ -1,5 +1,8 @@
 //! Ticket 09: an optional Difficulty beside Priority. Synthetic data only.
 
+mod support;
+use support::BEFORE_V29;
+
 use std::path::Path;
 
 use rusqlite::{Connection, params};
@@ -299,7 +302,7 @@ fn a_difficulty_filter_reads_and_writes_a_level_name_or_none() {
 fn back_to_v16(db: &Path) {
     let conn = Connection::open(db).unwrap();
     conn.execute_batch(
-        "DROP TABLE pomodoro_sessions;
+        &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);
@@ -309,7 +312,7 @@ fn back_to_v16(db: &Path) {
          ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
          DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position; DROP TABLE view_sorts; ALTER TABLE tasks DROP COLUMN wont_do_from; ALTER TABLE tasks DROP COLUMN wont_do; ALTER TABLE progress_entries DROP COLUMN previous_wont_do;
          ALTER TABLE progress_entries DROP COLUMN wont_do;
-         DROP TABLE IF EXISTS schema_meta; PRAGMA user_version = 16;",
+         {BEFORE_V29} PRAGMA user_version = 16;"),
     )
     .unwrap();
 }

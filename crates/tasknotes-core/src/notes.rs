@@ -555,7 +555,7 @@ impl TaskStore {
             filters.join(" AND ")
         );
 
-        let mut conn = self.connect()?;
+        let conn = self.connect()?;
         // One read transaction: snippets come from the state the page was
         // chosen in, so a Note excluded from AI meanwhile cannot show its new
         // text. Nothing is written, so dropping it needs no commit.

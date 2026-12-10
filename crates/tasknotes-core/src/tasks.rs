@@ -211,6 +211,10 @@ pub enum TaskError {
         "Tasknotes data was restored from a backup since this was opened; reload Tasknotes to continue"
     )]
     DatabaseRestored,
+    #[error("This command cannot run: {0}")]
+    InvalidCommand(String),
+    #[error("That feed position does not exist")]
+    InvalidFeedPosition,
     #[error("Backup not found")]
     BackupNotFound,
     #[error("This backup cannot be restored: {0}. Your current data was not changed")]
@@ -316,6 +320,8 @@ impl TaskError {
             NotAuthorized => "not_trusted",
             DesktopOnly | RestoreNotAllowed | PrivateExportDesktopOnly => "desktop_only",
             DatabaseRestored => "database_restored",
+            InvalidCommand(_) => "invalid_input",
+            InvalidFeedPosition => "invalid_cursor",
             BackupNotFound => "not_found",
             InvalidBackup(_) => "invalid_backup",
             ExportDestinationExists | InvalidExportDestination => "invalid_input",
@@ -597,7 +603,8 @@ pub struct UpdateTask {
 
 /// A partial title/description edit: `None` keeps the current value. The
 /// AI adapters (CLI, MCP) use it so neither re-implements the merge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PatchTask {
     pub id: String,
     pub expected_revision: i64,
@@ -1007,7 +1014,7 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1288,6 +1295,11 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         migrate_v29(&migration)?;
         migration.commit()?;
     }
+    if version < 30 {
+        let migration = connection.transaction()?;
+        crate::commands::migrate_v30(&migration)?;
+        migration.commit()?;
+    }
     Ok(())
 }
 
@@ -1398,6 +1410,11 @@ impl TaskStore {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn db(&self) -> &crate::db::Database {
+        &self.db
+    }
+
     pub fn interface(&self) -> Interface {
         self.interface
     }
@@ -1424,7 +1441,13 @@ impl TaskStore {
     /// the data was restored from a backup after this store was opened.
     /// It is read-only (`query_only`) until `begin_write` opens a checked
     /// write transaction on it, so no write can skip the Restore Epoch.
-    pub(crate) fn connect(&self) -> Result<Connection, TaskError> {
+    pub(crate) fn connect(&self) -> Result<crate::db::Conn, TaskError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pinned) = self.db.pinned() {
+            // A command's own connection, already in its write transaction.
+            self.require_current_epoch(&pinned)?;
+            return Ok(pinned);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let connection = open_connection(self.path())?;
         #[cfg(target_arch = "wasm32")]
@@ -1432,7 +1455,7 @@ impl TaskStore {
         connection.enable_foreign_keys()?;
         connection.set_query_only(true)?;
         self.require_current_epoch(&connection)?;
-        Ok(connection)
+        Ok(connection.into())
     }
 
     /// Every write transaction starts here: it takes the write lock first
@@ -1446,7 +1469,7 @@ impl TaskStore {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn begin_write<'c>(
         &self,
-        conn: &'c mut Connection,
+        conn: &'c Connection,
     ) -> Result<Transaction<'c>, TaskError> {
         // Taking the write lock is itself a write to a `query_only`
         // connection. If it fails, the caller returns the error and drops
@@ -1468,8 +1491,8 @@ impl TaskStore {
         &self,
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
-        let mut conn = self.connect()?;
-        self.write_on(&mut conn, body)
+        let conn = self.connect()?;
+        self.write_on(&conn, body)
     }
 
     /// Runs `body` in a checked write transaction and always rolls it back:
@@ -1478,8 +1501,7 @@ impl TaskStore {
         &self,
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut conn = self.connect()?;
+        let conn = self.connect()?;
         #[cfg(target_arch = "wasm32")]
         return conn.rehearse_transaction(|tx| {
             self.require_current_epoch(tx)?;
@@ -1487,7 +1509,7 @@ impl TaskStore {
         });
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let tx = self.begin_write(&mut conn)?;
+            let tx = self.begin_write(&conn)?;
             let value = body(&tx);
             tx.rollback()?;
             value
@@ -1497,7 +1519,7 @@ impl TaskStore {
     /// As `write`, on a connection the caller already holds.
     pub(crate) fn write_on<T>(
         &self,
-        conn: &mut Connection,
+        conn: &Connection,
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
         #[cfg(target_arch = "wasm32")]
@@ -1627,7 +1649,7 @@ impl TaskStore {
     }
 
     pub fn get_task(&self, id: &str) -> Result<Option<Task>, TaskError> {
-        read_task_with_tags(&self.connect()?, id)
+        read_task_with_tags(&*self.connect()?, id)
     }
 
     /// The Task inside the caller's transaction, or `NotFound`.

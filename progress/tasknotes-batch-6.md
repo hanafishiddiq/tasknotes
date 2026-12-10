@@ -23,7 +23,9 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Step 0 go/no-go: **GO** (2026-12-09). `transactionSync` dari Rust, FTS5 aksen, dan semua query core lolos di Durable Object sungguhan (lokal dan akun Cloudflare Han, Worker uji sudah dihapus). Ada 5 aturan desain untuk step 1, bukti di Comments tiket 01 dan `spike-01-go-no-go/evidence/`
     - [x] Han menyetujui vonis GO dan 5 aturannya ("Yes, go on to step 1", 2026-12-09)
     - [x] Step 1: seam `Db` (rusqlite + Durable Object), `schema_meta` (v29), 5 aturan, core jalan di dalam Durable Object (skenario conformance di Miniflare sama persis dengan native; 463 tes native hijau)
-    - [ ] Seluruh 463 tes jalan di Durable Object (butuh command envelope)
+    - [x] Command envelope dan change feed (schema v30): satu command = satu transaksi, feed tanpa celah, `client_change_id` tidak pernah diterapkan dua kali, resync setelah 30 hari atau Restore. 483 tes native hijau; conformance Durable Object sama persis (28 baris)
+    - [ ] Seluruh tes core jalan di Durable Object (lewat Worker API)
+    - [ ] Worker API: `POST /v1/db/<id>/commands`, baca per halaman, WebSocket feed
     - [ ] Command envelope dan change feed (WebSocket)
     - [ ] Gambar ke R2 dan Snapshot
     - [ ] Zona waktu, audit `web`, ukuran wasm dan angka 5.000 Task, dokumentasi
