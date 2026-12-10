@@ -245,7 +245,8 @@ impl TaskStore {
         let document = {
             // One read transaction: the whole export is one consistent state.
             let tx = conn.transaction()?;
-            let document = self.read_document(&tx, request.include_private_notes)?;
+            let document =
+                self.read_document(&tx, request.include_private_notes, &|_: &str| None)?;
             tx.commit()?;
             document
         };
@@ -284,10 +285,30 @@ impl TaskStore {
         Ok(summary)
     }
 
+    /// The JSON export as bytes, for a host that has no files: the Worker,
+    /// which reads each image the database does not hold from R2 and gives
+    /// it through `images` (ADR 0020). Every image is embedded; one whose
+    /// bytes neither holds is `TaskImageElsewhere`, and nothing is exported.
+    pub fn export_json(
+        &self,
+        include_private_notes: bool,
+        images: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, TaskError> {
+        if include_private_notes && self.hides_private() {
+            return Err(TaskError::PrivateExportDesktopOnly);
+        }
+        let conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let document = self.read_document(&tx, include_private_notes, images)?;
+        tx.commit()?;
+        serde_json::to_vec_pretty(&document).map_err(|e| TaskError::InvalidCommand(e.to_string()))
+    }
+
     fn read_document(
         &self,
         conn: &Connection,
         include_private: bool,
+        images: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<Document, TaskError> {
         // An AI interface never gets here with `include_private` (refused
         // above), so it always reads only what is shared with AI.
@@ -471,17 +492,26 @@ impl TaskStore {
             "SELECT id, task_id, media_type, created_at, bytes FROM task_images
              ORDER BY created_at, id",
             |row| {
-                let bytes: Vec<u8> = row.get(4)?;
-                Ok(ImageRecord {
-                    id: row.get(0)?,
-                    task_id: row.get(1)?,
-                    media_type: row.get(2)?,
-                    created_at: row.get(3)?,
-                    data_base64: base64(&bytes),
-                    bytes,
-                })
+                let id: String = row.get(0)?;
+                let bytes: Option<Vec<u8>> = row.get(4)?;
+                Ok((id, bytes, row.get(1)?, row.get(2)?, row.get(3)?))
             },
-        )?;
+        )?
+        .into_iter()
+        .map(|(id, bytes, task_id, media_type, created_at)| {
+            let bytes = bytes
+                .or_else(|| images(&id))
+                .ok_or(TaskError::TaskImageElsewhere)?;
+            Ok(ImageRecord {
+                id,
+                task_id,
+                media_type,
+                created_at,
+                data_base64: base64(&bytes),
+                bytes,
+            })
+        })
+        .collect::<Result<Vec<_>, TaskError>>()?;
         Ok(Document {
             format: "tasknotes-export",
             format_version: EXPORT_FORMAT_VERSION,

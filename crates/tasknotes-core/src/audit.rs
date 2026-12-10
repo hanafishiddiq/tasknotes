@@ -275,9 +275,9 @@ fn insert(
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Record, in the data a restore brings back, that it was restored: which
-/// Backup (its id is the entity) and through which interface. No user text.
+/// Backup or Snapshot (its id is the entity) and through which interface.
+/// No user text.
 pub(crate) fn record_restore(
     conn: &Connection,
     interface: Interface,

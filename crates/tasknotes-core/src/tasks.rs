@@ -146,6 +146,12 @@ pub enum TaskError {
     InvalidTaskImage,
     #[error("Image not found")]
     TaskImageNotFound,
+    #[error("This image's bytes are kept outside the database")]
+    TaskImageElsewhere,
+    #[error("A Snapshot can only be loaded into an Account that holds nothing yet")]
+    AccountNotEmpty,
+    #[error("This Snapshot is not one this version of Tasknotes can restore")]
+    SnapshotNotUsable,
     #[error("This Task is in this List only; move it to Removed instead")]
     TaskInOneListOnly,
     #[error("Invalid Note Link page cursor")]
@@ -307,6 +313,9 @@ impl TaskError {
             | InvalidListCursor => "invalid_cursor",
             NotFound | ListNotFound | NoteNotFound | NoteFolderNotFound | LinkNotFound
             | SubtaskNotFound | TaskImageNotFound | BulkRequestNotFound => "not_found",
+            TaskImageElsewhere => "image_elsewhere",
+            AccountNotEmpty => "account_not_empty",
+            SnapshotNotUsable => "snapshot_not_usable",
             RevisionConflict
             | NoteRevisionConflict
             | NoteFolderRevisionConflict
@@ -1023,7 +1032,7 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1312,6 +1321,11 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
     if version < 31 {
         let migration = connection.transaction()?;
         crate::account_settings::migrate_v31(&migration)?;
+        migration.commit()?;
+    }
+    if version < 32 {
+        let migration = connection.transaction()?;
+        crate::task_images::migrate_v32(&migration)?;
         migration.commit()?;
     }
     Ok(())

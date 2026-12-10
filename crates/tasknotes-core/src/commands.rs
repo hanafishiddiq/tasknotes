@@ -393,24 +393,60 @@ impl TaskStore {
     /// core is an `Ok` outcome that is not `ok`, kept and fed like any other,
     /// with the rejected Audit Entry the core wrote for it.
     pub fn run_command(&self, envelope: Envelope) -> Result<Outcome, TaskError> {
-        let id = envelope.client_change_id.clone();
+        let call = parse(&envelope.command, envelope.args.clone())?;
+        self.run_call(
+            &envelope.command,
+            envelope.read_revision,
+            envelope.client_change_id,
+            call,
+        )
+    }
+
+    /// Records an image whose bytes the Worker has just stored in R2
+    /// (ADR 0020), as the command `add_stored_task_image`: fed, audited and
+    /// answered once per `client_change_id` like any other. Not in
+    /// [`COMMANDS`]: only the Worker, which holds the bytes, may say so.
+    pub fn run_stored_image(
+        &self,
+        image: crate::task_images::StoredImage,
+        read_revision: i64,
+        client_change_id: String,
+    ) -> Result<Outcome, TaskError> {
+        let call: Call = Box::new(move |s: &TaskStore| {
+            let now = current_millis()?;
+            answer(s.write(|tx| crate::task_images::record_stored(s, tx, &image, now)))
+        });
+        self.run_call(
+            "add_stored_task_image",
+            read_revision,
+            client_change_id,
+            call,
+        )
+    }
+
+    fn run_call(
+        &self,
+        command: &str,
+        read_revision: i64,
+        id: String,
+        call: Call,
+    ) -> Result<Outcome, TaskError> {
         if id.is_empty() || id.chars().count() > CLIENT_CHANGE_ID_MAX {
             return Err(TaskError::InvalidCommand(
                 "client_change_id must be 1–100 characters".into(),
             ));
         }
-        let call = parse(&envelope.command, envelope.args.clone())?;
         let now = current_millis()?;
         self.in_one_command(|| {
             self.write(|tx| {
                 let state = feed_state(tx)?;
-                if envelope.read_revision < 0 || envelope.read_revision > state.last_seq {
+                if read_revision < 0 || read_revision > state.last_seq {
                     return Err(TaskError::InvalidCommand(format!(
                         "read_revision must be between 0 and {}",
                         state.last_seq
                     )));
                 }
-                if envelope.read_revision < state.restored_at {
+                if read_revision < state.restored_at {
                     return Err(TaskError::DatabaseRestored);
                 }
                 prune(tx, now)?;
@@ -430,7 +466,7 @@ impl TaskStore {
                 let seq = if rows.is_empty() {
                     None
                 } else {
-                    Some(append(tx, now, &envelope.command, Some(&id), self, &rows)?)
+                    Some(append(tx, now, command, Some(&id), self, &rows)?)
                 };
                 let outcome = match answer {
                     Ok(result) => Outcome {
@@ -616,14 +652,7 @@ impl TaskStore {
     /// sequence numbers never go back. Returns the marker's sequence.
     pub fn mark_feed_restored(&self) -> Result<i64, TaskError> {
         let now = current_millis()?;
-        self.write(|tx| {
-            let seq = append(tx, now, "restore", None, self, &[])?;
-            tx.execute(
-                "UPDATE feed_state SET restored_at = ?1 WHERE id = 1",
-                params![seq],
-            )?;
-            Ok(seq)
-        })
+        self.write(|tx| mark_restored_in(tx, self, now))
     }
 
     /// Checks that every table is fed or named as kept apart, and that each
@@ -760,16 +789,49 @@ fn row_select(tx: &Transaction, table: &str, key: &[&str]) -> Result<String, Tas
     ))
 }
 
-/// `json_object(...)` of every column of `table` but blobs.
-fn row_values(tx: &Transaction, table: &str) -> Result<String, TaskError> {
+/// Every column of `table` but blobs, in order: what the feed and a
+/// Snapshot carry of a row.
+pub(crate) fn row_columns(tx: &Transaction, table: &str) -> Result<Vec<String>, TaskError> {
     let mut stmt = tx.prepare_cached(
         "SELECT name FROM pragma_table_info(?1) WHERE upper(type) <> 'BLOB' ORDER BY cid",
     )?;
     let columns = stmt
         .query_map(params![table], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    let pairs: Vec<String> = columns.iter().map(|c| format!("'{c}', \"{c}\"")).collect();
+    Ok(columns)
+}
+
+/// `json_object(...)` of every column of `table` but blobs.
+pub(crate) fn row_values(tx: &Transaction, table: &str) -> Result<String, TaskError> {
+    let pairs: Vec<String> = row_columns(tx, table)?
+        .iter()
+        .map(|c| format!("'{c}', \"{c}\""))
+        .collect();
     Ok(format!("json_object({})", pairs.join(", ")))
+}
+
+/// The tables a Snapshot holds (ADR 0020), parents first, with their keys:
+/// every fed table but the Account's settings, which a Restore keeps.
+pub(crate) fn snapshot_tables() -> Vec<(&'static str, &'static [&'static str])> {
+    FED_TABLES
+        .iter()
+        .filter(|(name, _)| *name != "account_settings")
+        .copied()
+        .collect()
+}
+
+/// `mark_feed_restored` inside a transaction the caller holds.
+pub(crate) fn mark_restored_in(
+    tx: &Transaction,
+    store: &TaskStore,
+    now: i64,
+) -> Result<i64, TaskError> {
+    let seq = append(tx, now, "restore", None, store, &[])?;
+    tx.execute(
+        "UPDATE feed_state SET restored_at = ?1 WHERE id = 1",
+        params![seq],
+    )?;
+    Ok(seq)
 }
 
 fn append(

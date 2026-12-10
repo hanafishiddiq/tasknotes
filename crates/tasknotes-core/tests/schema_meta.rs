@@ -1,8 +1,9 @@
 //! Batch 6, Ticket 01 (ADR 0015): from v29 the schema version lives in a
 //! `schema_meta` table, because a Durable Object refuses
 //! `PRAGMA user_version`; v30 adds the change feed (ADR 0016); v31 the
-//! Account's settings with its time zone. None changes a row of the user's
-//! data. Synthetic data only.
+//! Account's settings with its time zone; v32 gives each image its size and
+//! SHA-256 (ADR 0020). None changes a row of the user's data. Synthetic data
+//! only.
 
 // Native only: these upgrade files of older versions; an Account's database is created at the current schema.
 #![cfg(not(target_arch = "wasm32"))]
@@ -70,8 +71,8 @@ fn a_new_database_keeps_its_version_in_schema_meta_and_user_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("new.db");
     TaskStore::open(&db).unwrap();
-    assert_eq!(SCHEMA_VERSION, 31);
-    assert_eq!(versions(&db), (31, Some(31)));
+    assert_eq!(SCHEMA_VERSION, 32);
+    assert_eq!(versions(&db), (32, Some(32)));
 }
 
 fn synthetic_database(db: &Path) {
@@ -215,6 +216,64 @@ fn a_v30_database_gains_the_accounts_settings_and_feeds_them() {
         )
         .unwrap();
     assert_eq!(fed, 1);
+}
+
+#[test]
+fn a_v31_database_keeps_its_images_and_gains_their_size_and_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v31.db");
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    let image = {
+        let store = TaskStore::open(&db).unwrap();
+        let task = store
+            .create_task(CreateTask {
+                title: "Synthetic shelf".into(),
+                description: String::new(),
+            })
+            .unwrap();
+        store
+            .add_task_image(tasknotes_core::task_images::AddTaskImage {
+                task_id: task.id,
+                media_type: "image/png".into(),
+                bytes: png.to_vec(),
+            })
+            .unwrap()
+    };
+    // As v31 left it: bytes required, no size, no digest.
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE old_images (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+                 media_type TEXT NOT NULL,
+                 bytes BLOB NOT NULL CHECK(length(bytes) BETWEEN 1 AND 10485760),
+                 created_at INTEGER NOT NULL
+             );
+             INSERT INTO old_images SELECT id, task_id, media_type, bytes, created_at
+               FROM task_images;
+             DROP TABLE task_images;
+             ALTER TABLE old_images RENAME TO task_images;
+             CREATE INDEX task_images_task ON task_images(task_id, created_at);
+             UPDATE schema_meta SET version = 31;
+             PRAGMA user_version = 31;",
+        )
+        .unwrap();
+    assert_eq!(versions(&db), (31, Some(31)));
+    let before = every_row(&db);
+    let store = TaskStore::open(&db).unwrap();
+    assert_eq!(versions(&db), (32, Some(32)));
+    let (kept, bytes) = store.read_task_image(&image.id).unwrap();
+    assert_eq!(bytes, png);
+    assert_eq!(kept, image);
+    // Every other table is as it was, and the rebuilt one is fed again.
+    let mut after = every_row(&db);
+    after.remove("task_images");
+    let mut before = before;
+    before.remove("task_images");
+    assert_eq!(before, after);
+    let coverage = store.feed_coverage().unwrap();
+    assert!(coverage.missing_triggers.is_empty(), "{coverage:?}");
 }
 
 #[test]
