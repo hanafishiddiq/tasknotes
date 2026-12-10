@@ -3,13 +3,15 @@
 # workers.dev address. Sign-in is a stub (TASKNOTES_DEV_TOKEN in a local
 # `.dev.vars`, never committed); Ticket 02 replaces it.
 name = "tasknotes"
-main = "build/index.js"
+# The panic guard (src/entry.mjs) wraps the Rust Worker and Durable Object.
+main = "src/entry.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
 
 [build]
-command = "worker-build --release"
+# The tests add `--features panic-probe` through this variable.
+command = "worker-build --release $TASKNOTES_WORKER_BUILD_FLAGS"
 
 [[durable_objects.bindings]]
 name = "ACCOUNT"

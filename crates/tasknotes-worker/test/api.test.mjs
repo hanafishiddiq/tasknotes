@@ -21,7 +21,11 @@ before(async () => {
   dev = spawn(
     "npx",
     ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      // The probe route that panics on purpose exists only in this build.
+      env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features panic-probe" },
+    },
   );
   dev.stdout.on("data", (d) => (log += d));
   dev.stderr.on("data", (d) => (log += d));
@@ -257,4 +261,25 @@ test("two open sockets each get every new entry once", async () => {
   assert.deepEqual(entrySeqs(b.messages), [1, 2, 3]);
   a.socket.close();
   b.socket.close();
+});
+
+test("a panic answers 500 at once, saves nothing, and the next request runs", async () => {
+  const db = newDb();
+  await newTask(db, "Before", "c-1");
+  const started = Date.now();
+  const response = await fetch(`${base}/v1/db/${db}/panic`, {
+    method: "POST",
+    headers: headers(),
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).error.code, "internal");
+  assert.ok(Date.now() - started < 5_000, "answered at once");
+  // The probe moved the feed on by 1000 before panicking: rolled back.
+  const tables = await call(`/v1/db/${db}/rows`);
+  assert.equal(tables.json.last_seq, 1);
+  await newTask(db, "After", "c-2");
+  const rows = await call(`/v1/db/${db}/rows?table=tasks`);
+  assert.deepEqual(rows.json.rows.map((r) => r.row.title).sort(), ["After", "Before"]);
+  await newTask(newDb(), "Elsewhere", "c-1");
 });

@@ -32,9 +32,14 @@ const ENVELOPE_MAX: usize = 2 * 1024 * 1024;
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    let ["v1", "db", id, "commands" | "rows" | "feed"] = parts.as_slice() else {
+    let ["v1", "db", id, action] = parts.as_slice() else {
         return refuse(404, "not_found", "No such address");
     };
+    let known = matches!(*action, "commands" | "rows" | "feed")
+        || (cfg!(feature = "panic-probe") && *action == "panic");
+    if !known {
+        return refuse(404, "not_found", "No such address");
+    }
     if !valid_account_id(id) {
         return refuse(404, "not_found", "No such database");
     }
@@ -279,6 +284,14 @@ fn catch_up(store: &TaskStore, socket: &WebSocket) -> Result<()> {
     }
 }
 
+#[cfg(feature = "panic-probe")]
+fn sql_probe(state: &State) -> tasknotes_core::db::Connection {
+    let storage: JsValue = state.storage().as_raw().into();
+    tasknotes_core::db::Database::from_storage(storage)
+        .connect()
+        .expect("a Durable Object connection")
+}
+
 fn interface_of(req: &Request) -> Option<Interface> {
     match req
         .headers()
@@ -311,6 +324,19 @@ impl DurableObject for Account {
         let action = path.rsplit('/').next().unwrap_or_default().to_owned();
         let own_device = interface == Interface::Desktop;
         match (req.method(), action.as_str()) {
+            #[cfg(feature = "panic-probe")]
+            (Method::Post, "panic") => {
+                // Inside a transaction, as a bug in the core would be.
+                let conn = sql_probe(&self.state);
+                conn.write_transaction(|tx| -> std::result::Result<(), TaskError> {
+                    tx.execute(
+                        "UPDATE feed_state SET last_seq = last_seq + 1000 WHERE id = 1",
+                        tasknotes_core::db::params![],
+                    )?;
+                    panic!("panic probe")
+                })
+                .map_or_else(|error| refused(&error), |()| Response::empty())
+            }
             (Method::Post, "commands") => self.command(req, store).await,
             (Method::Get, "rows" | "feed") if !own_device => refuse(
                 403,
