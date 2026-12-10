@@ -90,9 +90,47 @@ impl DurableObject for Tests {
             console_error!("TEST-PANIC {line}");
         }));
         support::durable::give(self.state.storage().as_raw().into());
+        ticking_clock();
         test();
         Response::ok("ok")
     }
+}
+
+/// A Durable Object's clock barely moves while one request runs, so two
+/// writes of one test could share a millisecond and tie on `created_at`,
+/// which no test means. Online each write is its own request and time moves
+/// between them; natively a file write takes long enough. For the tests
+/// only, `Date.now()` here never answers the same millisecond twice: it
+/// answers the real time, or one past the last answer.
+fn ticking_clock() {
+    use std::cell::Cell;
+    use wasm_bindgen::closure::Closure;
+    thread_local!(static TICKING: Cell<bool> = const { Cell::new(false) });
+    if TICKING.with(|ticking| ticking.replace(true)) {
+        return;
+    }
+    let global = js_sys::global();
+    let Ok(date) = js_sys::Reflect::get(&global, &"Date".into()) else {
+        return;
+    };
+    let Ok(real) = js_sys::Reflect::get(&date, &"now".into()) else {
+        return;
+    };
+    let real = js_sys::Function::from(real);
+    let this = date.clone();
+    let last = Cell::new(f64::MIN);
+    let now = Closure::<dyn Fn() -> f64>::new(move || {
+        let real = real
+            .call0(&this)
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let next = real.max(last.get() + 1.0);
+        last.set(next);
+        next
+    });
+    let _ = js_sys::Reflect::set(&date, &"now".into(), now.as_ref());
+    now.forget();
 }
 
 #[event(fetch)]
