@@ -65,3 +65,21 @@ A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with acce
 - **Native only.** These stay native, until Snapshots on R2 replace them (ADR 0020): file Backups and restore, exports written to files, the AI access file and the upgrade lock.
 - **Proof.** One scenario, `tasknotes_core::conformance`, runs on a file (`tests/conformance.rs`) and inside a Durable Object in Miniflare (`crates/tasknotes-do-harness`). Both runs must produce the same report, line for line.
 
+### The Worker (Ticket 01, 2026-12-10)
+
+- **The crate.** `crates/tasknotes-worker` (workers-rs 0.9) has one Durable Object class, `Account`, named by the database id. Each request builds a `TaskStore` on `ctx.storage` for its interface and calls one core function:
+  - `run_command` for `POST …/commands`;
+  - `rows_page` for `GET …/rows`;
+  - `feed_after` for the feed.
+
+  The Worker holds no rule.
+- **Feed sockets** use the hibernation API.
+  - Each socket keeps its read position as an attachment, so the position survives hibernation.
+  - The backlog is sent before the upgrade request ends, and a command cannot run in between. The first entry a socket gets is therefore exactly the one after its `after`.
+  - After each command that changed something, every open socket is caught up from its own position.
+- **Sign-in is a stub** until Ticket 02: a bearer token from the `TASKNOTES_DEV_TOKEN` secret, checked in constant time. A Worker without the secret, or with one shorter than 32 characters, refuses every request.
+- **Not deployed.** `wrangler.toml` has no route and `workers_dev = false`.
+- **Tests.**
+  - `npm test` runs 8 API tests against `wrangler dev`, and CI runs them in the `worker` job.
+  - A mutation that stops the live sending makes 2 of them fail.
+

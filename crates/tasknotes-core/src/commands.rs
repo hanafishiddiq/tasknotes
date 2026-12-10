@@ -101,6 +101,25 @@ pub enum FeedRead {
     },
 }
 
+/// One page of one table's rows, for a copy built from scratch. Read the
+/// tables in [`fed_tables`] order, each page by page with `next_after`,
+/// then follow the feed from the `last_seq` of the first page: replaying it
+/// brings every row read meanwhile up to date.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RowsPage {
+    pub table: String,
+    pub rows: Vec<FeedRow>,
+    /// The key to read the next page after; none on the last page.
+    pub next_after: Option<Value>,
+    /// The feed sequence this page was read at.
+    pub last_seq: i64,
+}
+
+/// Every table a copy is built from, parents first.
+pub fn fed_tables() -> Vec<&'static str> {
+    FED_TABLES.iter().map(|(table, _)| *table).collect()
+}
+
 /// Which tables the feed covers, and whether their triggers are all there.
 #[derive(Debug, Clone, Default)]
 pub struct FeedCoverage {
@@ -491,6 +510,80 @@ impl TaskStore {
         })
     }
 
+    /// One page of `table` (a name from [`fed_tables`]), in key order after
+    /// `after` (a key as the feed gives it), at most `limit` rows (1–500).
+    pub fn rows_page(
+        &self,
+        table: &str,
+        after: Option<&Value>,
+        limit: u32,
+    ) -> Result<RowsPage, TaskError> {
+        let Some((table, key)) = FED_TABLES.iter().find(|(name, _)| *name == table) else {
+            return Err(TaskError::InvalidCommand(format!(
+                "Unknown table {table:?}"
+            )));
+        };
+        if limit == 0 || limit > FEED_PAGE_MAX {
+            return Err(TaskError::InvalidPageSize);
+        }
+        let after = match after {
+            None => None,
+            Some(Value::Array(parts)) if parts.len() == key.len() => {
+                Some(serde_json::to_string(parts).map_err(|_| TaskError::InvalidCursor)?)
+            }
+            Some(_) => return Err(TaskError::InvalidCursor),
+        };
+        let columns = key
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let bound = (0..key.len())
+            .map(|i| format!("json_extract(?1, '$[{i}]')"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let last_seq = feed_state(&tx)?.last_seq;
+        let values = row_values(&tx, table)?;
+        // Two forms, so SQLite walks the key's index from `after` either way.
+        let from = if after.is_some() {
+            format!("WHERE ({columns}) > ({bound})")
+        } else {
+            "WHERE ?1 IS NULL".to_owned()
+        };
+        let sql = format!(
+            "SELECT json_array({columns}), {values} FROM \"{table}\" {from}
+             ORDER BY {columns} LIMIT ?2"
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        let raw = stmt
+            .query_map(params![after, i64::from(limit) + 1], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let more = raw.len() > limit as usize;
+        let mut rows = Vec::with_capacity(raw.len().min(limit as usize));
+        for (key, row) in raw.into_iter().take(limit as usize) {
+            rows.push(FeedRow {
+                table: (*table).into(),
+                key: serde_json::from_str(&key).map_err(|_| TaskError::InvalidCursor)?,
+                row: Some(serde_json::from_str(&row).map_err(|_| TaskError::InvalidCursor)?),
+            });
+        }
+        let next_after = if more {
+            rows.last().map(|row| row.key.clone())
+        } else {
+            None
+        };
+        Ok(RowsPage {
+            table: (*table).into(),
+            rows,
+            next_after,
+            last_seq,
+        })
+    }
+
     /// The newest feed sequence: what a copy that has everything has read.
     pub fn feed_last_seq(&self) -> Result<i64, TaskError> {
         Ok(feed_state(&*self.connect()?)?.last_seq)
@@ -640,6 +733,20 @@ fn drain_capture(tx: &Transaction) -> Result<Vec<FeedRow>, TaskError> {
 /// JSON array the triggers wrote. Blob columns (an image's bytes) are left
 /// out: copies fetch images on their own (ADR 0020).
 fn row_select(tx: &Transaction, table: &str, key: &[&str]) -> Result<String, TaskError> {
+    let matches: Vec<String> = key
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("\"{c}\" = json_extract(?1, '$[{i}]')"))
+        .collect();
+    Ok(format!(
+        "SELECT {} FROM \"{table}\" WHERE {}",
+        row_values(tx, table)?,
+        matches.join(" AND ")
+    ))
+}
+
+/// `json_object(...)` of every column of `table` but blobs.
+fn row_values(tx: &Transaction, table: &str) -> Result<String, TaskError> {
     let mut stmt = tx.prepare_cached(
         "SELECT name FROM pragma_table_info(?1) WHERE upper(type) <> 'BLOB' ORDER BY cid",
     )?;
@@ -647,16 +754,7 @@ fn row_select(tx: &Transaction, table: &str, key: &[&str]) -> Result<String, Tas
         .query_map(params![table], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     let pairs: Vec<String> = columns.iter().map(|c| format!("'{c}', \"{c}\"")).collect();
-    let matches: Vec<String> = key
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("\"{c}\" = json_extract(?1, '$[{i}]')"))
-        .collect();
-    Ok(format!(
-        "SELECT json_object({}) FROM \"{table}\" WHERE {}",
-        pairs.join(", "),
-        matches.join(" AND ")
-    ))
+    Ok(format!("json_object({})", pairs.join(", ")))
 }
 
 fn append(

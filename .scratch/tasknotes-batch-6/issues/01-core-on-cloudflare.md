@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0, the storage seam, migrations, and commands and feed done; the full suite on the Durable Object, Worker API, time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
+**Implementation:** in progress (Step 0, the storage seam, migrations, commands and feed, and the Worker API done; the full suite on the Durable Object, time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -26,7 +26,7 @@ Write the results to the ticket's Comments with the evidence (commands, output).
   - The applied change appends its changed rows to a change feed with a gap-free sequence number.
   - A repeated `client_change_id` is answered from the first result, never applied twice.
   - The feed is kept 30 days. A reader further behind, and every reader after a Restore, gets a `resync` event; CLI and MCP keep answering `database_restored`.
-- [ ] **Worker API.**
+- [x] **Worker API.**
   - `POST /v1/db/<id>/commands` and paged reads.
   - A hibernating WebSocket at `/v1/db/<id>/feed?after=<seq>` that resumes exactly after the given sequence.
   - Auth is a stub here; Ticket 02 replaces it.
@@ -257,4 +257,37 @@ cd ../tasknotes-do-harness && npm test
 - audit `web`;
 - the 5,000-Task numbers;
 - README.
+
+### 2026-12-10 · The Worker API
+
+**Done.** The crate `crates/tasknotes-worker` (workers-rs 0.9) has one Durable Object class, `Account`, named by the database id (1–64 letters, digits, `-` or `_`). The Worker only routes: each request builds a `TaskStore` on `ctx.storage` and calls one core function.
+- `POST /v1/db/<id>/commands` → `run_command`. A refusal by the core is an outcome with HTTP 200 (it is kept and fed). An envelope the core cannot take answers 400 and changes nothing.
+- `GET /v1/db/<id>/rows` lists the tables in the order a copy is built and gives `last_seq`. `GET /v1/db/<id>/rows?table=&after=&limit=` → the new core function `rows_page`. It reads key-order pages (1–500 rows) through each table's key index, and `EXPLAIN QUERY PLAN` shows a SEARCH, not a scan. Two-column keys page by row-value comparison.
+- `GET /v1/db/<id>/feed?after=<seq>` is a hibernating WebSocket.
+  - The backlog is sent before the upgrade request ends, so no command can come in between. Then `caught_up`, then each new entry after every command that changed something.
+  - Each socket keeps its position as an attachment, so it survives hibernation.
+  - A reader too far behind, or from before a Restore, gets `resync` and the socket closes. A position past the feed is refused before upgrading.
+- **Sign-in stub.** A bearer token equal to the `TASKNOTES_DEV_TOKEN` secret, compared in constant time. A Worker without it, or with one under 32 characters, answers 503 to everything. The interface comes from `X-Tasknotes-Interface` (`desktop` default, `cli`, `mcp`).
+- **Exclude from AI.** Rows and the feed carry every Note, so only `desktop` reads them. `cli` and `mcp` get 403 `desktop_only`.
+- **Not deployed.** `wrangler.toml` has no route, `workers_dev = false` and `preview_urls = false`. The token lives in a local `.dev.vars`, which is ignored by Git; the tests write a random one and delete it afterwards.
+
+**Evidence (all local, synthetic data):**
+- Core: `rows_page` test-first, 2 new tests (pages by key, two-column keys, refused tables, cursors and sizes). The core suite has 486 passing with conformance; CLI 71, MCP 55, e2e 8 and bench 3 pass, and the Tauri crate checks clean. Clippy has 0 errors on native, all-features and wasm32; fmt has 0 diffs.
+- Worker: `npm test` runs 8 tests against `wrangler dev`, all passing: sign-in, unknown addresses, run once and replay, refusals and bad envelopes, paging, `desktop_only`, the feed backlog then live entries, resuming exactly after `after`, and two sockets each getting every entry once.
+- **Mutation check:** with the send after a command taken out, 2 of the 8 fail (the live feed and the two-socket test).
+- The DO harness still matches native (28 lines).
+- Worker wasm: 1,438,868 bytes, or 472,958 gzipped.
+- CI: a new `worker` job (ubuntu, wasm32 target, `worker-build` 0.9.0) runs the native conformance test, wasm clippy and fmt for the core, the harness and the Worker, then both `npm test`s.
+
+**Panic probe (a temporary route, removed after).** A `panic!` inside `transactionSync` gave no answer: the request hung until the client gave up after 30 s. The next command on the same database was applied normally, and the data was intact: the earlier row was kept, and the feed went on at seq 2. So a panic loses that one request but not the database: the worker-build shim resets the wasm instance. The Step 0 rule 5 guard, which answers 500 even after a panic, is still open. Two ways to close it: `worker-build --panic-unwind`, which needs nightly Rust, or a JS wrapper that catches the critical error. Both are for the hardening step.
+
+**Still open in this ticket:**
+- the full test suite on the Durable Object;
+- the panic guard;
+- time zone;
+- images on R2;
+- Snapshots, which call `mark_feed_restored`;
+- audit `web`;
+- the 5,000-Task numbers;
+- ADR 0020 note.
 

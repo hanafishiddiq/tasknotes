@@ -52,6 +52,30 @@ See [planning decisions](docs/planning/DECISIONS.md) and [domain terms](GLOSSARY
 
 **Planning complete:** [Approved v1 specification](.scratch/tasknotes-v1/spec.md) · [18 implementation tickets](.scratch/tasknotes-v1/README.md) · [Architectural decisions](docs/adr/). Tickets 01, 02 and 03 were separately authorized and merged to `main` on 2026-10-13 in dependency order; see [integration evidence](docs/qa/tickets-01-03-postmerge-2026-10-13.md). Additional feature tickets require separate implementation authorization.
 
+## The Worker (batch 6, in development)
+
+Online Accounts (ADR 0015, 0016) run each Account's database as a SQLite-backed Cloudflare Durable Object holding `tasknotes-core`, compiled to wasm. The Worker in `crates/tasknotes-worker` only routes; every rule stays in the core. It runs locally in `wrangler dev` and is **not deployed**: its `wrangler.toml` has no route and no workers.dev address, and a deploy waits for the owner's "ya".
+
+| Address | What it does |
+|---|---|
+| `POST /v1/db/<id>/commands` | Runs one command envelope `{command, args, read_revision, client_change_id}` in one transaction, and answers its outcome. A repeated `client_change_id` is answered from the first result. |
+| `GET /v1/db/<id>/rows` | Lists the tables a copy is built from, with the current feed sequence. |
+| `GET /v1/db/<id>/rows?table=<t>&after=<key>&limit=<n>` | Reads one page of a table, in key order. |
+| `GET /v1/db/<id>/feed?after=<seq>` | A hibernating WebSocket. It sends every change-feed entry after `seq`, then `caught_up`, then each new entry as it is applied. A reader that is too far behind, or that read before a Restore, gets `resync`. |
+
+Until Ticket 02 brings Google sign-in, sign-in is a stub:
+- a bearer token equal to the `TASKNOTES_DEV_TOKEN` secret, kept in a local `.dev.vars` that is never committed;
+- an `X-Tasknotes-Interface` header: `desktop` (the default), `cli` or `mcp`.
+
+Rows and the feed carry every Note, including those excluded from AI. Only `desktop` may read them.
+
+Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo install worker-build --version 0.9.0`) and Node.js.
+
+```bash
+cd crates/tasknotes-worker && npm install && npm test   # the API, in wrangler dev
+cd ../tasknotes-do-harness && npm install && npm test   # the core inside a Durable Object, compared with a file
+```
+
 ## Privacy
 
 This repository is public, **but user tasks, notes, SQLite databases, backups, private exports, secrets, and ambient audio assets with unverified redistribution rights must never be committed**. Never use real personal content in fixtures or screenshots. Development samples must be synthetic.

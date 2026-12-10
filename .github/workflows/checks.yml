@@ -41,6 +41,36 @@ jobs:
       - run: cargo fmt --manifest-path crates/${{ matrix.crate }}/Cargo.toml --all -- --check
       - run: cargo clippy --manifest-path crates/${{ matrix.crate }}/Cargo.toml --all-targets -- -D warnings
 
+  # Batch 6, Ticket 01: the core inside a Durable Object, in Miniflare only
+  # (nothing is deployed). Synthetic data only.
+  worker:
+    runs-on: ubuntu-latest
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: cargo install worker-build --version 0.9.0 --locked
+      - name: The native conformance report is the recorded one
+        run: cargo test --manifest-path crates/tasknotes-core/Cargo.toml --features conformance --test conformance
+      - run: cargo clippy --manifest-path crates/tasknotes-core/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo fmt --manifest-path crates/tasknotes-worker/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path crates/tasknotes-worker/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo fmt --manifest-path crates/tasknotes-do-harness/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path crates/tasknotes-do-harness/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+      - name: The Durable Object answers as the file does
+        working-directory: crates/tasknotes-do-harness
+        run: npm ci && npm test
+      - name: The Worker API
+        working-directory: crates/tasknotes-worker
+        run: npm ci && npm test
+
   desktop:
     runs-on: macos-latest
     steps:

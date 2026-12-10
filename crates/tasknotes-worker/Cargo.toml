@@ -1,0 +1,22 @@
+[package]
+name = "tasknotes-worker"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The Tasknotes Worker: each Account's database in a Durable Object (batch 6, ADR 0015/0016)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+worker = "0.9.0"
+wasm-bindgen = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tasknotes-core = { path = "../tasknotes-core" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+
+[workspace]

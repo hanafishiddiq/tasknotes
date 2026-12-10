@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use tasknotes_core::audit::Interface;
 use tasknotes_core::commands::{
-    COMMANDS, Envelope, FEED_KEPT_MS, FeedEntry, FeedRead, FeedRow, Outcome,
+    COMMANDS, Envelope, FEED_KEPT_MS, FeedEntry, FeedRead, FeedRow, Outcome, fed_tables,
 };
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
@@ -412,4 +412,96 @@ fn every_table_is_either_fed_or_named_as_derived() {
     assert!(report.unclassified.is_empty(), "{report:?}");
     assert!(report.missing_triggers.is_empty(), "{report:?}");
     assert!(report.fed.contains(&"tasks".to_string()));
+}
+
+/// Every row of `table`, read page by page.
+fn all_pages(store: &TaskStore, table: &str, limit: u32) -> (Vec<FeedRow>, usize) {
+    let mut rows = Vec::new();
+    let mut after = None;
+    let mut pages = 0;
+    loop {
+        let page = store.rows_page(table, after.as_ref(), limit).unwrap();
+        pages += 1;
+        assert_eq!(page.table, table);
+        assert!(page.rows.len() <= limit as usize);
+        rows.extend(page.rows);
+        match page.next_after {
+            Some(next) => after = Some(next),
+            None => return (rows, pages),
+        }
+    }
+}
+
+#[test]
+fn a_new_copy_reads_every_table_in_pages_by_key() {
+    let w = world();
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let task = new_task(&w.desktop, &format!("Page {i}"), &format!("c-{i}"));
+        details(&w.desktop, &task, &["alpha", "beta"], &format!("d-{i}"));
+        ids.push(task["id"].as_str().unwrap().to_owned());
+    }
+    let (tasks, pages) = all_pages(&w.desktop, "tasks", 2);
+    assert_eq!(pages, 3);
+    let mut keys: Vec<String> = tasks
+        .iter()
+        .map(|r| r.key[0].as_str().unwrap().to_owned())
+        .collect();
+    let in_order = keys.clone();
+    keys.sort();
+    assert_eq!(keys, in_order, "pages follow the key");
+    ids.sort();
+    assert_eq!(keys, ids);
+    // The same row shape as the feed's.
+    let fed = &entries(&w.desktop, 0)[0];
+    let first_fed = rows_of(fed, "tasks")[0];
+    let paged = tasks.iter().find(|r| r.key == first_fed.key).unwrap();
+    assert_eq!(
+        paged.row.as_ref().unwrap()["title"],
+        first_fed.row.as_ref().unwrap()["title"]
+    );
+    // A two-column key pages too: 5 Tasks with 2 Tags each.
+    let (links, pages) = all_pages(&w.desktop, "task_tags", 3);
+    assert_eq!((links.len(), pages), (10, 4));
+    let mut seen: Vec<String> = links.iter().map(|r| r.key.to_string()).collect();
+    seen.dedup();
+    assert_eq!(seen.len(), 10);
+    // Every page says how far the feed was when it was read.
+    let page = w.desktop.rows_page("tasks", None, 100).unwrap();
+    assert_eq!(page.last_seq, w.desktop.feed_last_seq().unwrap());
+    assert!(page.next_after.is_none());
+}
+
+#[test]
+fn every_fed_table_can_be_paged_and_others_cannot() {
+    let w = world();
+    new_task(&w.desktop, "Any", "c-1");
+    for table in fed_tables() {
+        w.desktop.rows_page(table, None, 10).unwrap();
+    }
+    for table in [
+        "feed_state",
+        "command_results",
+        "notes_fts",
+        "sqlite_master",
+        "x\"; --",
+    ] {
+        assert!(
+            matches!(
+                w.desktop.rows_page(table, None, 10),
+                Err(TaskError::InvalidCommand(_))
+            ),
+            "{table}"
+        );
+    }
+    for after in [json!("not an array"), json!([1, 2]), json!([])] {
+        assert!(matches!(
+            w.desktop.rows_page("tasks", Some(&after), 10),
+            Err(TaskError::InvalidCursor)
+        ));
+    }
+    assert!(matches!(
+        w.desktop.rows_page("tasks", None, 0),
+        Err(TaskError::InvalidPageSize)
+    ));
 }
