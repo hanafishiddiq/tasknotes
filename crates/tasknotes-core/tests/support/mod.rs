@@ -137,10 +137,11 @@ pub mod durable {
     }
 }
 
-/// What schema v29 (`schema_meta`) and v30 (the change feed) added: a
-/// fixture runs it before setting an older `user_version`, because a file
-/// from before them has none of it.
+/// What schema v29 (`schema_meta`), v30 (the change feed) and v31 (the
+/// Account's settings) added: a fixture runs it before setting an older
+/// `user_version`, because a file from before them has none of it.
 pub const BEFORE_V29: &str = "
+     DROP TABLE IF EXISTS account_settings;
      DROP TABLE IF EXISTS schema_meta;
      DROP TABLE IF EXISTS feed_state;
      DROP TABLE IF EXISTS change_feed;

@@ -1,38 +1,106 @@
 //! Calendar dates for Unix milliseconds, shared by backup ids, backup
-//! retention and export names. The core has no time-zone database; the
-//! local offset comes from the operating system (`localtime_r`).
+//! retention, export names and the Pomodoro history.
+//!
+//! Which day an instant falls on depends on a wall clock. Each database
+//! keeps the Account's IANA time zone (`account_settings`, ADR 0015), and the
+//! core reads it from a bundled time-zone database, so a Mac, Windows and a
+//! Durable Object give the same day for the same instant.
 
 /// One day in milliseconds.
 pub const DAY_MS: i64 = 86_400_000;
 
 /// Which wall clock decides where one day ends and the next begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum TimeZone {
-    /// The Mac's own time zone, with its daylight-saving rules.
-    Local,
-    /// A fixed offset east of UTC, in minutes. For tests, and UTC (0).
+    /// An IANA zone, such as `Asia/Jakarta`, with its daylight-saving rules.
+    Named(NamedZone),
+    /// A fixed offset east of UTC, in minutes. For tests.
     Fixed { minutes: i32 },
 }
+
+/// An IANA zone from the bundled database, under its canonical name.
+#[derive(Debug, Clone)]
+pub struct NamedZone {
+    name: String,
+    zone: jiff::tz::TimeZone,
+}
+
+impl PartialEq for TimeZone {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Named(a), Self::Named(b)) => a.name == b.name,
+            (Self::Fixed { minutes: a }, Self::Fixed { minutes: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TimeZone {}
 
 impl TimeZone {
     pub const UTC: Self = Self::Fixed { minutes: 0 };
 
-    /// The offset east of UTC, in seconds, at the instant `utc_ms`.
-    pub fn offset_seconds(self, utc_ms: i64) -> i32 {
+    /// The IANA zone of this name, written exactly as the database writes
+    /// it (`Asia/Jakarta`, not `asia/jakarta`); `None` for any other text.
+    pub fn named(name: &str) -> Option<Self> {
+        let zone = jiff::tz::TimeZone::get(name).ok()?;
+        (zone.iana_name() == Some(name)).then(|| {
+            Self::Named(NamedZone {
+                name: name.to_owned(),
+                zone,
+            })
+        })
+    }
+
+    /// The name of this computer's own zone, when it has a known one: what
+    /// a new file starts with.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn system_name() -> Option<String> {
+        let system = jiff::tz::TimeZone::try_system().ok()?;
+        let name = system.iana_name()?;
+        Self::named(name).map(|zone| zone.name())
+    }
+
+    /// This computer's own zone, for what the device itself shows (a
+    /// session's wall clock, an export's name); UTC only when the system
+    /// names no zone the database knows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn system() -> Self {
+        Self::system_name()
+            .and_then(|name| Self::named(&name))
+            .unwrap_or(Self::UTC)
+    }
+
+    /// The IANA name, or `UTC+07:00` for a fixed offset.
+    pub fn name(&self) -> String {
         match self {
-            // A real offset lies within a day, so it always fits.
-            Self::Local => i32::try_from(local_offset_seconds(utc_ms)).unwrap_or(0),
+            Self::Named(named) => named.name.clone(),
+            Self::Fixed { minutes } => {
+                let sign = if *minutes < 0 { '-' } else { '+' };
+                let minutes = minutes.unsigned_abs();
+                format!("UTC{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+            }
+        }
+    }
+
+    /// The offset east of UTC, in seconds, at the instant `utc_ms`. An
+    /// instant beyond the years the zone database covers reads as UTC.
+    pub fn offset_seconds(&self, utc_ms: i64) -> i32 {
+        match self {
+            Self::Named(named) => jiff::Timestamp::from_millisecond(utc_ms)
+                .map(|at| named.zone.to_offset(at).seconds())
+                .unwrap_or(0),
             Self::Fixed { minutes } => minutes * 60,
         }
     }
 
     /// The offset east of UTC, in milliseconds, at the instant `utc_ms`.
-    pub fn offset_ms(self, utc_ms: i64) -> i64 {
+    pub fn offset_ms(&self, utc_ms: i64) -> i64 {
         i64::from(self.offset_seconds(utc_ms)) * 1000
     }
 
     /// The calendar day (counted from 1970-01-01) on this wall clock.
-    pub fn day_of(self, utc_ms: i64) -> i64 {
+    pub fn day_of(&self, utc_ms: i64) -> i64 {
         day_at(utc_ms, self.offset_seconds(utc_ms))
     }
 }
@@ -41,26 +109,6 @@ impl TimeZone {
 /// wall clock `utc_offset_seconds` east of UTC.
 pub fn day_at(utc_ms: i64, utc_offset_seconds: i32) -> i64 {
     (utc_ms + i64::from(utc_offset_seconds) * 1000).div_euclid(DAY_MS)
-}
-
-#[cfg(unix)]
-fn local_offset_seconds(utc_ms: i64) -> i64 {
-    // `time_t` is 64-bit on every system Tasknotes supports.
-    let seconds = utc_ms.div_euclid(1000) as libc::time_t;
-    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: `localtime_r` is the thread-safe variant; it writes only into
-    // the `tm` we own and returns null on failure, which is checked.
-    let filled = unsafe { libc::localtime_r(&seconds, tm.as_mut_ptr()) };
-    if filled.is_null() {
-        return 0;
-    }
-    // SAFETY: a non-null result means `tm` was fully written.
-    unsafe { tm.assume_init() }.tm_gmtoff
-}
-
-#[cfg(not(unix))]
-fn local_offset_seconds(_utc_ms: i64) -> i64 {
-    0
 }
 
 /// (year, month 1–12, day 1–31) of a day counted from 1970-01-01
@@ -172,9 +220,21 @@ mod tests {
     }
 
     #[test]
-    fn the_local_offset_is_a_whole_number_of_minutes_within_a_day() {
-        let offset = TimeZone::Local.offset_ms(1_793_006_795_568);
-        assert_eq!(offset % 60_000, 0);
-        assert!(offset.abs() < DAY_MS);
+    fn a_fixed_offset_is_named_like_utc_plus_hours_and_minutes() {
+        assert_eq!(TimeZone::UTC.name(), "UTC+00:00");
+        assert_eq!(
+            TimeZone::Fixed {
+                minutes: 5 * 60 + 30
+            }
+            .name(),
+            "UTC+05:30"
+        );
+        assert_eq!(
+            TimeZone::Fixed {
+                minutes: -(3 * 60 + 30)
+            }
+            .name(),
+            "UTC-03:30"
+        );
     }
 }

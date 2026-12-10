@@ -61,7 +61,7 @@ A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with acce
   2. `IN` lists are chunked at 100 parameters.
   3. Removed name search uses `instr`, not LIKE.
   4. Integers are bound as decimal text and written `CAST(?N AS INTEGER)`, so every i64 is exact.
-  5. The storage layer neither unwraps nor panics. The domain code has one `expect`: it reads the Style allow-list that is compiled into the binary, and a test checks that list. Slice indexing is not audited. The Worker step still needs a guard that answers a request even after a panic.
+  5. The storage layer neither unwraps nor panics. The domain code has one `expect`: it reads the Style allow-list that is compiled into the binary, and a test checks that list. Slice indexing is not audited. A panic that still happens is caught by the Worker (see "The Worker", panic guard).
 - **Native only.** These stay native, until Snapshots on R2 replace them (ADR 0020): file Backups and restore, exports written to files, the AI access file and the upgrade lock.
 - **Proof.** One scenario, `tasknotes_core::conformance`, runs on a file (`tests/conformance.rs`) and inside a Durable Object in Miniflare (`crates/tasknotes-do-harness`). Both runs must produce the same report, line for line.
 - **The whole suite runs online too (2026-12-10).** The core's integration tests open their database through one seam, `tests/support` (`TestDb`). The harness's `build.rs` brings them into a Durable Object. Each test then runs in a fresh object, in Miniflare.
@@ -82,8 +82,17 @@ A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with acce
   - The backlog is sent before the upgrade request ends, and a command cannot run in between. The first entry a socket gets is therefore exactly the one after its `after`.
   - After each command that changed something, every open socket is caught up from its own position.
 - **Sign-in is a stub** until Ticket 02: a bearer token from the `TASKNOTES_DEV_TOKEN` secret, checked in constant time. A Worker without the secret, or with one shorter than 32 characters, refuses every request.
+- **Panic guard.** A Rust panic in wasm is a trap, and a trap ends every request in flight on that instance; the caller then waits until the runtime's own timeout (30 s in `wrangler dev`). `src/entry.mjs` wraps the Rust entry points: it races each request against the instance's `error` event for a `WebAssembly.RuntimeError` and answers `500 {code: "internal"}` in about 0.1 s. The transaction the panic interrupted is not committed, and worker-build's shim gives the next request a fresh instance. A test builds the Worker with the `panic-probe` feature, whose `POST …/panic` writes and then panics inside a transaction. With the guard taken out, that test fails on its 10 s timeout.
 - **Not deployed.** `wrangler.toml` has no route and `workers_dev = false`.
 - **Tests.**
-  - `npm test` runs 8 API tests against `wrangler dev`, and CI runs them in the `worker` job.
+  - `npm test` runs 9 API tests against `wrangler dev`, and CI runs them in the `worker` job.
   - A mutation that stops the live sending makes 2 of them fail.
+
+### Time zone (Ticket 01, 2026-12-10)
+
+- **Stored.** Schema v31 adds `account_settings`, one row: `time_zone` (an IANA name), `revision` and `updated_at`. It is fed like any data row, so every Device Copy reads the same zone.
+- **Read.** `calendar::TimeZone::named` reads a zone from a time-zone database bundled into the core (the `jiff` crate), so a Mac, Windows and a Durable Object give the same day for the same instant, daylight saving included. The `localtime_r` call and its UTC fallback on other systems are gone.
+- **Used.** Daily Backups (Snapshots later, ADR 0020) and the Pomodoro history read their days from it. A Pomodoro session still keeps its own UTC offset from the device it ran on; only a session stored before schema v23, which has none, falls on the Account's zone. Overdue marks stay in the window.
+- **Set.** `set_time_zone` (a command, desktop only, with a revision check) takes only a known IANA name. A file starts in the Mac's own zone and a Durable Object in UTC; the desktop app gives the Account its Mac's zone whenever the two differ (each backup check), so a file's days stay where they were. Ticket 02 sets it from the device that signs in.
+- **Cost.** The bundled database adds about 300 KB to the Worker's wasm (1,745,746 bytes, 578,910 gzipped).
 

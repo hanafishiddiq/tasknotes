@@ -127,18 +127,19 @@ pub struct RestoreOutcome {
 }
 
 /// When a backup is taken, and which wall clock decides its day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clock {
     pub now_ms: i64,
     pub zone: TimeZone,
 }
 
-impl Clock {
-    /// Now, on the Mac's own time zone.
-    pub fn system() -> Result<Self, TaskError> {
-        Ok(Self {
+#[cfg(not(target_arch = "wasm32"))]
+impl TaskStore {
+    /// Now, on the Account's time zone.
+    fn clock(&self) -> Result<Clock, TaskError> {
+        Ok(Clock {
             now_ms: current_millis()?,
-            zone: TimeZone::Local,
+            zone: self.time_zone()?,
         })
     }
 }
@@ -222,7 +223,7 @@ impl TaskStore {
     /// Take a Manual backup now. Retention then applies to Manual backups
     /// only: a Manual backup never removes a Daily or Pre-restore one.
     pub fn create_backup(&self) -> Result<NewBackup, TaskError> {
-        self.create_backup_at(Clock::system()?)
+        self.create_backup_at(self.clock()?)
     }
 
     /// `create_backup` with the clock given, for tests.
@@ -231,7 +232,7 @@ impl TaskStore {
         Ok(NewBackup {
             backup,
             retention_error: self
-                .prune(BackupKind::Manual, clock.zone)
+                .prune(BackupKind::Manual, &clock.zone)
                 .err()
                 .map(|e| e.to_string()),
         })
@@ -244,7 +245,7 @@ impl TaskStore {
     /// processes that race may both take one; retention keeps the newest
     /// of the day.
     pub fn ensure_daily_backup(&self) -> Result<Option<NewBackup>, TaskError> {
-        self.ensure_daily_backup_at(Clock::system()?)
+        self.ensure_daily_backup_at(self.clock()?)
     }
 
     /// `ensure_daily_backup` with the clock given, for tests.
@@ -256,14 +257,14 @@ impl TaskStore {
             .iter()
             .any(|b| b.kind == BackupKind::Daily && clock.zone.day_of(b.created_at) == today);
         if taken {
-            self.prune(BackupKind::Daily, clock.zone)?;
+            self.prune(BackupKind::Daily, &clock.zone)?;
             return Ok(None);
         }
         let backup = self.snapshot(&*self.connect()?, BackupKind::Daily, clock.now_ms)?;
         Ok(Some(NewBackup {
             backup,
             retention_error: self
-                .prune(BackupKind::Daily, clock.zone)
+                .prune(BackupKind::Daily, &clock.zone)
                 .err()
                 .map(|e| e.to_string()),
         }))
@@ -440,7 +441,7 @@ impl TaskStore {
     /// Apply one kind's retention: 7 daily / 4 weekly / 3 monthly for Daily
     /// backups, the newest `MANUAL_KEPT` for Manual ones; Pre-restore
     /// backups are never removed automatically.
-    fn prune(&self, kind: BackupKind, zone: TimeZone) -> Result<(), TaskError> {
+    fn prune(&self, kind: BackupKind, zone: &TimeZone) -> Result<(), TaskError> {
         let bucket: Vec<Backup> = self
             .list_backups()?
             .into_iter()
@@ -760,7 +761,7 @@ type PeriodOf = fn(i64) -> i64;
 /// any rule stays. Days, weeks (Monday to Sunday) and months are those of
 /// the wall clock `zone`, so a backup at 00:30 local time belongs to that
 /// local day even when it is still the previous day in UTC.
-pub(crate) fn retained(created_at: &[i64], zone: TimeZone) -> Vec<bool> {
+pub(crate) fn retained(created_at: &[i64], zone: &TimeZone) -> Vec<bool> {
     let mut order: Vec<usize> = (0..created_at.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(created_at[i]));
     let mut keep = vec![false; created_at.len()];
@@ -935,7 +936,7 @@ mod tests {
         let monday = day_of(2026, 10, 26) * DAY;
         let keep = retained(
             &[monday + 1_000, monday + 9_000, monday + 5_000],
-            TimeZone::UTC,
+            &TimeZone::UTC,
         );
         assert_eq!(keep, [false, true, false]);
     }
@@ -948,7 +949,7 @@ mod tests {
             .iter()
             .map(|&(y, m, d)| day_of(y, m, d) * DAY)
             .collect();
-        assert_eq!(retained(&times, TimeZone::UTC), [true, true, true]);
+        assert_eq!(retained(&times, &TimeZone::UTC), [true, true, true]);
     }
 
     /// The Restore Epoch protects a write only when it is checked under the

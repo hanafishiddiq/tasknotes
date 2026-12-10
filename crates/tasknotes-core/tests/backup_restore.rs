@@ -1091,8 +1091,11 @@ fn a_store_cannot_open_mid_restore_and_a_stopped_restores_fence_is_lifted() {
     assert_eq!(titles(&store).len(), 2);
 }
 
-fn at(now_ms: i64, zone: TimeZone) -> Clock {
-    Clock { now_ms, zone }
+fn at(now_ms: i64, zone: &TimeZone) -> Clock {
+    Clock {
+        now_ms,
+        zone: zone.clone(),
+    }
 }
 
 /// Review finding: a Manual backup pruned the day's Daily backup and older
@@ -1165,13 +1168,13 @@ fn backup_days_follow_the_local_calendar() {
     let store = fx.desktop();
     assert!(
         store
-            .ensure_daily_backup_at(at(monday + 23 * hour + hour / 2, jakarta))
+            .ensure_daily_backup_at(at(monday + 23 * hour + hour / 2, &jakarta))
             .unwrap()
             .is_some()
     );
     assert!(
         store
-            .ensure_daily_backup_at(at(monday + DAY_MS + hour, jakarta))
+            .ensure_daily_backup_at(at(monday + DAY_MS + hour, &jakarta))
             .unwrap()
             .is_none(),
         "same local day although the UTC date changed"
@@ -1180,12 +1183,12 @@ fn backup_days_follow_the_local_calendar() {
     let fx = Fixture::new();
     let store = fx.desktop();
     let late = store
-        .ensure_daily_backup_at(at(monday + 16 * hour + hour / 2, jakarta))
+        .ensure_daily_backup_at(at(monday + 16 * hour + hour / 2, &jakarta))
         .unwrap()
         .unwrap()
         .backup;
     let early = store
-        .ensure_daily_backup_at(at(monday + 17 * hour + hour / 2, jakarta))
+        .ensure_daily_backup_at(at(monday + 17 * hour + hour / 2, &jakarta))
         .unwrap()
         .expect("a new local day although the UTC date did not change")
         .backup;

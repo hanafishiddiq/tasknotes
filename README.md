@@ -69,6 +69,8 @@ Until Ticket 02 brings Google sign-in, sign-in is a stub:
 
 Rows and the feed carry every Note, including those excluded from AI. Only `desktop` may read them.
 
+A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}}` at once and saves nothing (`src/entry.mjs`); the next request runs normally. Each database keeps the Account's IANA time zone (`set_time_zone`), which decides its calendar days.
+
 Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo install worker-build --version 0.9.0`) and Node.js.
 
 ```bash

@@ -5,8 +5,8 @@
 mod support;
 use support::*;
 
+use tasknotes_core::account_settings::SetTimeZone;
 use tasknotes_core::audit::Interface;
-use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::pomodoro::{EndedSession, HistoryRange, PomodoroTotals, SessionOutcome};
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::tasks::{
@@ -17,7 +17,6 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 /// 2026-11-10 00:00 in Jakarta (UTC+7), 2026-11-09 17:00 UTC.
 const NOV_10_JAKARTA: i64 = 1_794_243_600_000;
-const JAKARTA: TimeZone = TimeZone::Fixed { minutes: 7 * 60 };
 /// Seconds east of UTC of the Mac's clock in Jakarta.
 const JAKARTA_OFFSET: i32 = 7 * 3600;
 
@@ -61,12 +60,22 @@ fn at_offset(started_at: i64, hours: i32) -> EndedSession {
     }
 }
 
-fn everything(zone: TimeZone) -> HistoryRange {
+fn everything() -> HistoryRange {
     HistoryRange {
         from: None,
         to: None,
-        zone,
     }
+}
+
+/// The Account's time zone: the wall clock of a session kept without one.
+fn set_zone(store: &TaskStore, name: &str) {
+    let revision = store.account_settings().unwrap().revision;
+    store
+        .set_time_zone(SetTimeZone {
+            time_zone: name.into(),
+            expected_revision: revision,
+        })
+        .unwrap();
 }
 
 #[test]
@@ -84,9 +93,7 @@ fn a_day_counts_its_finished_sessions_and_their_planned_plus_counted_overtime() 
         .record_pomodoro_session(stopped(NOV_10_JAKARTA + 11 * HOUR, 25, 10))
         .unwrap();
 
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     assert_eq!(page.next_cursor, None);
     assert_eq!(page.items.len(), 1);
     let day = &page.items[0];
@@ -148,20 +155,19 @@ fn a_session_stays_on_the_day_of_the_clock_it_started_on_whatever_zone_reads_it(
         .record_pomodoro_session(finished(early, 25, 0))
         .unwrap();
     for zone in [
-        JAKARTA,
-        TimeZone::UTC,
-        TimeZone::Fixed { minutes: -5 * 60 },
-        TimeZone::Fixed { minutes: 14 * 60 },
-        TimeZone::Local,
+        "Asia/Jakarta",
+        "UTC",
+        "America/New_York",
+        "Pacific/Kiritimati",
     ] {
-        let page = store.pomodoro_history(&everything(zone), 10, None).unwrap();
+        set_zone(&store, zone);
+        let page = store.pomodoro_history(&everything(), 10, None).unwrap();
         assert_eq!(dates(&page), ["2026-11-10"], "{zone:?}");
         let session = &page.items[0].sessions[0];
         assert_eq!(session.utc_offset_seconds, JAKARTA_OFFSET, "{zone:?}");
         let one_day = HistoryRange {
             from: Some("2026-11-10".into()),
             to: Some("2026-11-10".into()),
-            zone,
         };
         let only = store.pomodoro_history(&one_day, 10, None).unwrap();
         assert_eq!(dates(&only), ["2026-11-10"], "{zone:?}");
@@ -169,7 +175,7 @@ fn a_session_stays_on_the_day_of_the_clock_it_started_on_whatever_zone_reads_it(
 }
 
 #[test]
-fn a_session_stored_before_offsets_were_kept_goes_on_the_reading_zone() {
+fn a_session_stored_before_offsets_were_kept_goes_on_the_accounts_zone() {
     let path = TestDb::new();
     let store = store_at(&path);
     // As schema v22 stored it: no offset and no time before Stop.
@@ -184,7 +190,8 @@ fn a_session_stored_before_offsets_were_kept_goes_on_the_reading_zone() {
         )
         .unwrap();
     let read_in = |zone| {
-        let page = store.pomodoro_history(&everything(zone), 10, None).unwrap();
+        set_zone(&store, zone);
+        let page = store.pomodoro_history(&everything(), 10, None).unwrap();
         let day = &page.items[0];
         let session = &day.sessions[0];
         (
@@ -194,10 +201,10 @@ fn a_session_stored_before_offsets_were_kept_goes_on_the_reading_zone() {
         )
     };
     assert_eq!(
-        read_in(JAKARTA),
+        read_in("Asia/Jakarta"),
         ("2026-11-10".into(), JAKARTA_OFFSET, None)
     );
-    assert_eq!(read_in(TimeZone::UTC), ("2026-11-09".into(), 0, None));
+    assert_eq!(read_in("UTC"), ("2026-11-09".into(), 0, None));
 }
 
 #[test]
@@ -213,9 +220,7 @@ fn a_session_that_runs_past_midnight_belongs_to_the_day_it_started() {
         .record_pomodoro_session(finished(late + HOUR, 25, 0))
         .unwrap();
 
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     let days: Vec<_> = page
         .items
         .iter()
@@ -243,7 +248,7 @@ fn days_come_newest_first_in_pages_that_continue_from_a_cursor() {
     let store = store_at(&dir);
     // 11-10, 11-11, 11-13 and 11-20: days without sessions are not listed.
     one_a_day(&store, [0, 1, 3, 10]);
-    let range = everything(JAKARTA);
+    let range = everything();
 
     let first = store.pomodoro_history(&range, 3, None).unwrap();
     assert_eq!(dates(&first), ["2026-11-20", "2026-11-13", "2026-11-11"]);
@@ -266,7 +271,6 @@ fn a_range_keeps_the_days_from_its_first_to_its_last_date_both_included() {
     let range = |from: Option<&str>, to: Option<&str>| HistoryRange {
         from: from.map(str::to_owned),
         to: to.map(str::to_owned),
-        zone: JAKARTA,
     };
 
     let page = store
@@ -370,9 +374,7 @@ fn each_session_names_its_task_no_task_or_a_task_in_removed() {
         })
         .unwrap();
 
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     let tasks: Vec<_> = page.items[0]
         .sessions
         .iter()
@@ -408,7 +410,7 @@ fn the_day_total_is_the_sum_of_the_minutes_its_sessions_show() {
             .unwrap();
     }
     let day = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items
         .remove(0);
@@ -429,7 +431,7 @@ fn a_day_of_only_stopped_sessions_is_listed_with_nothing_counted() {
         .record_pomodoro_session(stopped(NOV_10_JAKARTA + 9 * HOUR, 50, 12))
         .unwrap();
     let day = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items
         .remove(0);
@@ -473,7 +475,7 @@ fn a_focus_ended_early_adds_its_minutes_to_the_day_but_is_not_a_session() {
         .record_pomodoro_session(stopped(NOV_10_JAKARTA + 11 * HOUR, 25, 12))
         .unwrap();
     let day = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items
         .remove(0);
@@ -523,7 +525,7 @@ fn the_all_time_totals_count_as_the_days_do() {
         }
     );
     let days = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items;
     assert_eq!(
@@ -541,9 +543,7 @@ fn the_all_time_totals_count_as_the_days_do() {
 fn an_empty_history_has_no_days() {
     let dir = TestDb::new();
     let store = store_at(&dir);
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     assert!(page.items.is_empty());
     assert_eq!(page.next_cursor, None);
 }
@@ -555,7 +555,6 @@ fn impossible_dates_sizes_and_cursors_are_refused() {
     let range = |from: &str, to: &str| HistoryRange {
         from: Some(from.into()),
         to: Some(to.into()),
-        zone: JAKARTA,
     };
     for (from, to) in [
         ("2026-02-30", "2026-03-01"),
@@ -573,13 +572,13 @@ fn impossible_dates_sizes_and_cursors_are_refused() {
     }
     for limit in [0, 101] {
         let error = store
-            .pomodoro_history(&everything(JAKARTA), limit, None)
+            .pomodoro_history(&everything(), limit, None)
             .unwrap_err();
         assert_eq!(error.code(), "invalid_input", "limit {limit}");
     }
     for cursor in ["", "2026-11-10", "p1|2026-11-31", "h1|5"] {
         let error = store
-            .pomodoro_history(&everything(JAKARTA), 10, Some(cursor))
+            .pomodoro_history(&everything(), 10, Some(cursor))
             .unwrap_err();
         assert_eq!(error.code(), "invalid_cursor", "{cursor:?}");
     }
@@ -593,15 +592,11 @@ fn every_interface_reads_the_same_history() {
     desktop
         .record_pomodoro_session(for_task(&shown, finished(NOV_10_JAKARTA + 9 * HOUR, 25, 0)))
         .unwrap();
-    let seen = desktop
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let seen = desktop.pomodoro_history(&everything(), 10, None).unwrap();
     for interface in [Interface::Cli, Interface::Mcp] {
         let store = open_as(&path, interface).unwrap();
         assert_eq!(
-            store
-                .pomodoro_history(&everything(JAKARTA), 10, None)
-                .unwrap(),
+            store.pomodoro_history(&everything(), 10, None).unwrap(),
             seen,
             "{interface:?}"
         );
@@ -624,7 +619,6 @@ fn the_ends_of_a_range_are_local_midnights_not_utc_ones() {
     let one_day = |date: &str| HistoryRange {
         from: Some(date.into()),
         to: Some(date.into()),
-        zone: TimeZone::UTC,
     };
     let starts = |date| -> Vec<i64> {
         let page = store.pomodoro_history(&one_day(date), 10, None).unwrap();
@@ -649,7 +643,7 @@ fn every_page(store: &TaskStore, limit: u32) -> Vec<Vec<(String, Vec<i64>)>> {
             })
             .collect()
     };
-    let range = everything(TimeZone::UTC);
+    let range = everything();
     let whole = shape(&store.pomodoro_history(&range, 100, None).unwrap());
     let mut pages = Vec::new();
     let mut cursor = None;
@@ -751,7 +745,7 @@ fn a_capped_page_keeps_whole_days_and_continues_after_the_last_one() {
                 .unwrap();
         }
     }
-    let range = everything(JAKARTA);
+    let range = everything();
     let page = store.pomodoro_history(&range, 10, None).unwrap();
     assert_eq!(page.clone().capped(100), page, "nothing to cut");
 

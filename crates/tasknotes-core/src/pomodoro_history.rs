@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use crate::db::params;
 use serde::Serialize;
 
-use crate::calendar::{DAY_MS, TimeZone, day_at, format_date, parse_date};
+use crate::calendar::{DAY_MS, day_at, format_date, parse_date};
 use crate::pomodoro::{
     PomodoroSession, SESSION_COLUMNS, SessionOutcome, read_session, whole_minutes,
 };
@@ -34,15 +34,12 @@ use crate::tasks::{TaskError, TaskStore};
 
 /// Which days to read: `from` and `to` are local dates (`YYYY-MM-DD`),
 /// both included, each session on its own wall clock; either left out
-/// leaves that end open.
+/// leaves that end open. A session stored before schema v23 kept no wall
+/// clock of its own and goes on the Account's time zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRange {
     pub from: Option<String>,
     pub to: Option<String>,
-    /// The wall clock of the sessions stored before schema v23, which kept
-    /// no offset of their own: the Mac's own ([`TimeZone::Local`]) for every
-    /// interface.
-    pub zone: TimeZone,
 }
 
 /// Days, newest first; `next_cursor` reads the days before the last one.
@@ -230,6 +227,7 @@ impl TaskStore {
         let lower = from.map_or(i64::MIN, |day| (day - 1) * DAY_MS);
         let upper = last.map_or(i64::MAX, |day| (day + 2) * DAY_MS);
 
+        let zone = self.time_zone()?;
         let conn = self.connect()?;
         let mut statement = conn.prepare(HISTORY_SQL)?;
         let mut rows = statement.query(params![lower, upper])?;
@@ -239,7 +237,7 @@ impl TaskStore {
             let session = read_session(row)?;
             let offset = session
                 .utc_offset_seconds
-                .unwrap_or_else(|| range.zone.offset_seconds(session.started_at));
+                .unwrap_or_else(|| zone.offset_seconds(session.started_at));
             let day = day_at(session.started_at, offset);
             // No row still to come lies on a day after this.
             let latest_to_come = day + MAX_DAYS_FORWARD;

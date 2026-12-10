@@ -16,7 +16,6 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tasknotes_core::ai_access;
 use tasknotes_core::audit::Interface;
-use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::pomodoro::HistoryRange;
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::style::{self, SetStyle};
@@ -537,7 +536,8 @@ fn style_command(verb: &str, words: &[String]) -> Result<Value, CliError> {
 }
 
 /// `pomodoro history`: the daily history, newest day first, each session on
-/// the clock it started on (one stored before schema v23 on this Mac's), a
+/// the clock it started on (one stored before schema v23 on the Account's
+/// time zone), a
 /// page of `--limit` days (50 when left out). Read-only: only the desktop
 /// records sessions.
 fn pomodoro_command(store: &TaskStore, verb: &str, words: &[String]) -> Result<Value, CliError> {
@@ -548,7 +548,6 @@ fn pomodoro_command(store: &TaskStore, verb: &str, words: &[String]) -> Result<V
     let range = HistoryRange {
         from: p.value("from").map(str::to_owned),
         to: p.value("to").map(str::to_owned),
-        zone: TimeZone::Local,
     };
     let page = store.pomodoro_history(&range, p.limit()?, p.value("cursor"))?;
     Ok(contract::success_page(

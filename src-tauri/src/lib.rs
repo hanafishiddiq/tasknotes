@@ -1,6 +1,5 @@
 use tasknotes_core::audit::OutsideChanges;
 use tasknotes_core::bulk::{BulkRequest, PendingBulkRequest};
-use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::links::{LinkPage, LinkedNote, LinkedTask, NoteLink};
 use tasknotes_core::note_folders::{
     CreateNoteFolder, MoveNoteFolder, NoteFolder, NoteFolderPage, PlaceNoteFolder, RenameNoteFolder,
@@ -608,7 +607,8 @@ fn count_pending_bulk_requests(store: State<'_, TaskStore>) -> Result<i64, Strin
 }
 
 /// The whole Pomodoro daily history, newest day first, each session on the
-/// clock it started on (one stored before schema v23 on this Mac's).
+/// clock it started on (one stored before schema v23 on the Account's time
+/// zone).
 #[tauri::command]
 fn pomodoro_history(
     store: State<'_, TaskStore>,
@@ -618,7 +618,6 @@ fn pomodoro_history(
     let range = HistoryRange {
         from: None,
         to: None,
-        zone: TimeZone::Local,
     };
     store
         .pomodoro_history(&range, limit, cursor.as_deref())

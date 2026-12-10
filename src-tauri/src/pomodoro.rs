@@ -86,7 +86,7 @@ impl PomodoroShell {
         Moment {
             wall,
             awake,
-            utc_offset_seconds: TimeZone::Local.offset_seconds(wall),
+            utc_offset_seconds: TimeZone::system().offset_seconds(wall),
         }
     }
 

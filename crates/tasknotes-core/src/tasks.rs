@@ -215,6 +215,12 @@ pub enum TaskError {
     InvalidCommand(String),
     #[error("That feed position does not exist")]
     InvalidFeedPosition,
+    #[error("Unknown time zone: use an IANA name such as Asia/Jakarta")]
+    InvalidTimeZone,
+    #[error("This database's time zone {0:?} is not known to this version of Tasknotes")]
+    StoredTimeZoneUnknown(String),
+    #[error("The settings changed elsewhere; reload before saving")]
+    SettingsRevisionConflict,
     #[error("Backup not found")]
     BackupNotFound,
     #[error("This backup cannot be restored: {0}. Your current data was not changed")]
@@ -322,6 +328,9 @@ impl TaskError {
             DatabaseRestored => "database_restored",
             InvalidCommand(_) => "invalid_input",
             InvalidFeedPosition => "invalid_cursor",
+            InvalidTimeZone => "invalid_input",
+            StoredTimeZoneUnknown(_) => "unsupported_schema",
+            SettingsRevisionConflict => "revision_conflict",
             BackupNotFound => "not_found",
             InvalidBackup(_) => "invalid_backup",
             ExportDestinationExists | InvalidExportDestination => "invalid_input",
@@ -1014,7 +1023,7 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1298,6 +1307,11 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
     if version < 30 {
         let migration = connection.transaction()?;
         crate::commands::migrate_v30(&migration)?;
+        migration.commit()?;
+    }
+    if version < 31 {
+        let migration = connection.transaction()?;
+        crate::account_settings::migrate_v31(&migration)?;
         migration.commit()?;
     }
     Ok(())

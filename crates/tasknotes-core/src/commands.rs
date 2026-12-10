@@ -131,6 +131,7 @@ pub struct FeedCoverage {
 /// Every table a copy needs, parents before the rows that point to them,
 /// with its primary key.
 const FED_TABLES: &[(&str, &[&str])] = &[
+    ("account_settings", &["id"]),
     ("lists", &["id"]),
     ("note_folders", &["id"]),
     ("tags", &["name"]),
@@ -198,11 +199,24 @@ pub(crate) fn migrate_v30(migration: &Transaction) -> Result<(), TaskError> {
          ) WITHOUT ROWID;
          CREATE INDEX command_results_at ON command_results(at);",
     )?;
+    // The tables v30 had; a later one adds its own (`add_capture_triggers`).
     for (table, key) in FED_TABLES {
-        migration.execute_batch(&capture_triggers(table, key))?;
+        if migration.has_table(table)? {
+            migration.execute_batch(&capture_triggers(table, key))?;
+        }
     }
     migration.execute("UPDATE schema_meta SET version = 30", ())?;
     crate::db::set_schema_version(migration, 30)?;
+    Ok(())
+}
+
+/// Feeds a table added after v30, from its migration.
+pub(crate) fn add_capture_triggers(migration: &Transaction, table: &str) -> Result<(), TaskError> {
+    let (_, key) = FED_TABLES
+        .iter()
+        .find(|(name, _)| *name == table)
+        .ok_or_else(|| TaskError::InvalidCommand(format!("{table} is not fed")))?;
+    migration.execute_batch(&capture_triggers(table, key))?;
     Ok(())
 }
 
@@ -316,6 +330,7 @@ commands! {
     "hide_task_from" => |s, a: crate::also_in::ShowTaskIn| s.hide_task_from(a),
     "set_task_removed" => |s, a: crate::removed::SetRemoved| s.set_task_removed(a),
     "set_view_sort" => |s, a: ViewSort| s.set_view_sort(&a.view, a.sort),
+    "set_time_zone" => |s, a: crate::account_settings::SetTimeZone| s.set_time_zone(a),
     "create_list" => |s, a: crate::organization::CreateList| s.create_list(a),
     "create_sub_list" => |s, a: crate::organization::CreateSubList| s.create_sub_list(a),
     "rename_list" => |s, a: crate::organization::RenameList| s.rename_list(a),

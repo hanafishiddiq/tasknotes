@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, and the Worker API done; time zone, images, Snapshots, audit `web` and the 5,000-Task numbers not started)
+**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, the Worker API with its panic guard, and the time zone done; images, Snapshots, audit `web` and the 5,000-Task numbers not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -30,7 +30,7 @@ Write the results to the ticket's Comments with the evidence (commands, output).
   - `POST /v1/db/<id>/commands` and paged reads.
   - A hibernating WebSocket at `/v1/db/<id>/feed?after=<seq>` that resumes exactly after the given sequence.
   - Auth is a stub here; Ticket 02 replaces it.
-- [ ] **Time zone.** Each database stores an IANA time zone. Calendar-day logic in the core (daily Snapshot, Pomodoro today) uses it on both backends. The non-Unix UTC fallback in `calendar.rs` is gone. Overdue marks stay in the window (`src/lib/deadlines.ts`).
+- [x] **Time zone.** Each database stores an IANA time zone. Calendar-day logic in the core (daily Snapshot, Pomodoro today) uses it on both backends. The non-Unix UTC fallback in `calendar.rs` is gone. Overdue marks stay in the window (`src/lib/deadlines.ts`).
 - [ ] **Images.**
   - Bytes go to R2 at `accounts/<account>/images/<id>`, and metadata rows stay in the database.
   - The ADR 0012 checks hold: first bytes, 10 MB, no SVG, audited, never deleted.
@@ -325,3 +325,32 @@ cd ../tasknotes-do-harness && npm test
 - the 5,000-Task numbers;
 - ADR 0020 note.
 
+### 2026-12-10 · Panic guard and time zone
+
+**Panic guard (Step 0 rule 5).**
+- **The problem.** A panic inside the core is a wasm trap. The trap ends every request in flight on that instance, and the caller got no answer until the runtime's own timeout (30 s in `wrangler dev`).
+- **The guard.** `crates/tasknotes-worker/src/entry.mjs` is now the Worker's entry. It wraps the Rust Worker and the `Account` class and races each request against the instance's `error` event for a `WebAssembly.RuntimeError`. When the event fires, the request answers `500 {"ok": false, "error": {"code": "internal", "message": "Something went wrong; nothing was saved"}}`. The Response is built inside the request's own context; built from the event, it was refused ("Cannot perform I/O on behalf of a different request").
+- **Nothing is saved.** The interrupted transaction never commits, and worker-build's shim gives the next request a fresh instance.
+- **Test.** A `panic-probe` cargo feature, built only for the tests, adds `POST …/panic`. It writes inside a transaction, then panics. The new Worker test checks four things: the 500 arrives in under 5 s (about 0.09 s measured), `last_seq` is unchanged, the next command on the same database works, and another database works.
+- **Mutation.** With `main` pointed back at `build/index.js` (no guard), that test fails on its 10 s timeout.
+
+**Time zone.**
+- **Stored.** Schema v31 adds `account_settings` (one row: `time_zone`, `revision`, `updated_at`), fed like any data row.
+- **Read.** `calendar::TimeZone::named` reads the zone from a time-zone database bundled into the core (`jiff`, `tzdb-bundle-always`), so every host gives the same day. `localtime_r` and the non-Unix UTC fallback are gone. A file starts in the Mac's own zone (`jiff`'s `tz-system`, native only); a Durable Object starts in UTC until Ticket 02 sets it from the signing-in device.
+- **Used.** Daily Backups and the Pomodoro history read their days from the Account's zone. Sessions keep their own UTC offset; only one stored before schema v23 (no offset) falls on the Account's zone. CLI, MCP and the window lost their `TimeZone::Local` argument. What the device itself shows still uses the device's zone: a running session's offset and an export's file name.
+- **Set.** `set_time_zone` is a command, desktop only, with a revision check, and takes only a known IANA name in its exact spelling.
+- **Desktop.** The app gives the Account its Mac's zone whenever the two differ, at each backup check, so a file's days still follow the Mac as before.
+- **Behaviour change, noted.** The CLI and MCP no longer read the process's `TZ` for sessions without an offset. They read the Account's zone, which the desktop keeps equal to the Mac's. Two CLI tests that set `TZ` now set the Account's zone instead. The daylight-saving test now uses a real IANA case: America/Goose_Bay on 2005-10-30, when the clock went back from 00:01 to 23:01 of the day before.
+- **Tests.** `tests/time_zone.rs` has 7 tests, 6 of which run on both backends. `schema_meta.rs` adds an upgrade from v30. The conformance expectation now records v31 and 17 fed tables.
+- **Cost.** The Worker's wasm grew from 1,438,868 to 1,745,746 bytes (578,910 gzipped).
+
+**Evidence (all local, synthetic data):** core 494 natively, with conformance; CLI 71, MCP 55, e2e 8, bench 3; Tauri crate 92 tests. Inside Durable Objects: 316 passed, 0 failed, 107 native-only; the conformance report still matches (28 lines). Worker API 9 of 9. Clippy has 0 errors on native and wasm32 (the Worker with and without `panic-probe`); fmt has 0 diffs.
+
+**A flaky test, fixed.** One full run inside Durable Objects failed `sort_across_status::newest_keeps_the_three_groups`; alone it passed 6 times out of 6. Its six Tasks were made back to back, and two made within one millisecond tie on `created_at` and fall back to their random ids. The fixture now gives each Task its own `created_at`, a second apart. The same tie can happen to a person who makes two Tasks within one millisecond (Newest then orders them by id); that is unchanged.
+
+**Still open in this ticket:**
+- images on R2;
+- Snapshots, which call `mark_feed_restored` and take their day from the Account's zone;
+- audit `web`;
+- the 5,000-Task numbers;
+- ADR 0020 note.

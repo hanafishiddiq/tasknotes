@@ -1,13 +1,14 @@
 //! Ticket 14: `tasknotes pomodoro history` reads the core's daily history
 //! through the real process: each session on the clock it started on, and a
-//! session stored before schema v23 on the Mac's own time zone (set here
-//! with `TZ`). The desktop side is the core store opened directly, as the
+//! session stored before schema v23 on the Account's time zone, whatever
+//! zone the process runs in (`TZ`). The desktop side is the core store opened directly, as the
 //! window opens it: only the desktop records sessions. Synthetic data only.
 
 mod common;
 
 use common::{Cli, Run, error_code, finish};
 use serde_json::{Value, json};
+use tasknotes_core::account_settings::SetTimeZone;
 use tasknotes_core::notes::CreateNote;
 use tasknotes_core::pomodoro::{EndedSession, SessionOutcome};
 use tasknotes_core::privacy::SetNoteExcludeFromAi;
@@ -56,6 +57,18 @@ fn stopped(started_at: i64) -> EndedSession {
 }
 
 /// A Finished 25-minute session as schema v22 stored it: no offset.
+/// The desktop gives the Account its time zone.
+fn account_zone(cli: &Cli, zone: &str) {
+    let store = TaskStore::open(&cli.db()).unwrap();
+    let revision = store.account_settings().unwrap().revision;
+    store
+        .set_time_zone(SetTimeZone {
+            time_zone: zone.into(),
+            expected_revision: revision,
+        })
+        .unwrap();
+}
+
 fn stored_before_offsets(cli: &Cli, started_at: i64) {
     rusqlite::Connection::open(cli.db())
         .unwrap()
@@ -216,18 +229,22 @@ fn sessions_keep_the_days_of_the_clock_they_started_on_wherever_the_mac_is_now()
 }
 
 #[test]
-fn sessions_stored_before_offsets_were_kept_follow_the_macs_time_zone() {
+fn sessions_stored_before_offsets_were_kept_follow_the_accounts_time_zone() {
     let cli = Cli::trusted();
     drop(TaskStore::open(&cli.db()).unwrap());
     // 09:00 in Jakarta on 11-10: 02:00 UTC, the day before in UTC-12.
     stored_before_offsets(&cli, NOV_10_JAKARTA + 9 * HOUR);
-    let jakarta = ok_in(&cli, JAKARTA_TZ, &["pomodoro", "history"]);
+    account_zone(&cli, "Asia/Jakarta");
+    // The process's own zone no longer decides the day.
+    let jakarta = ok_in(&cli, "XST+12", &["pomodoro", "history"]);
     assert_eq!(dates(&jakarta), [json!("2026-11-10")]);
     assert_eq!(
         jakarta["items"][0]["sessions"][0]["utc_offset_seconds"],
         7 * 3600
     );
-    let far_west = ok_in(&cli, "XST+12", &["pomodoro", "history"]);
+    // `Etc/GMT+12` is UTC-12 (POSIX signs are reversed).
+    account_zone(&cli, "Etc/GMT+12");
+    let far_west = ok_in(&cli, JAKARTA_TZ, &["pomodoro", "history"]);
     assert_eq!(dates(&far_west), [json!("2026-11-09")]);
     assert_eq!(
         far_west["items"][0]["sessions"][0]["utc_offset_seconds"],
@@ -330,26 +347,27 @@ fn history_shows_task_titles_but_never_note_text() {
     }
 }
 
-/// UTC-5, with daylight saving (UTC-4) that ends on 2026-11-01 at 00:30,
-/// when the clock goes back to 23:30 of 10-31: for that hour the local date
-/// is a day earlier than a moment before it.
-const FALL_BACK_TZ: &str = "XST5XDT,M3.2.0,M11.1.0/0:30";
+/// Goose Bay's daylight saving (UTC-3) ended on 2005-10-30 at 00:01, when
+/// the clock went back to 23:01 of 10-29 (UTC-4): for that hour the local
+/// date is a day earlier than a moment before it.
+const FALL_BACK_ZONE: &str = "America/Goose_Bay";
 
-/// Sessions stored before schema v23 (no offset of their own) on a Mac
-/// whose clock goes back past midnight: the core's fallback to the Mac's
-/// zone follows its daylight-saving rules, as `localtime_r` gives them.
+/// Sessions stored before schema v23 (no offset of their own) on an Account
+/// whose clock goes back past midnight: the Account's zone follows its
+/// daylight-saving rules.
 #[test]
 fn days_follow_daylight_saving_even_when_the_clock_goes_back_past_midnight() {
     let cli = Cli::trusted();
     drop(TaskStore::open(&cli.db()).unwrap());
     for started_at in [
-        1_793_458_800_000, // 10-31 11:00 daylight time
-        1_793_506_500_000, // 11-01 00:15 daylight time
-        1_793_508_300_000, // 10-31 23:45 standard time, after the change
-        1_793_541_600_000, // 11-01 09:00 standard time
+        1_130_594_400_000, // 10-29 11:00 daylight time
+        1_130_641_230_000, // 10-30 00:00:30 daylight time
+        1_130_643_900_000, // 10-29 23:45 standard time, after the change
+        1_130_677_200_000, // 10-30 09:00 standard time
     ] {
         stored_before_offsets(&cli, started_at);
     }
+    account_zone(&cli, FALL_BACK_ZONE);
     let days = |page: &Value| -> Vec<(Value, Vec<Value>)> {
         page["items"]
             .as_array()
@@ -366,26 +384,26 @@ fn days_follow_daylight_saving_even_when_the_clock_goes_back_past_midnight() {
             })
             .collect()
     };
-    let nov_1 = (
-        json!("2026-11-01"),
-        vec![json!(1_793_506_500_000_i64), json!(1_793_541_600_000_i64)],
+    let oct_30 = (
+        json!("2005-10-30"),
+        vec![json!(1_130_641_230_000_i64), json!(1_130_677_200_000_i64)],
     );
-    let oct_31 = (
-        json!("2026-10-31"),
-        vec![json!(1_793_458_800_000_i64), json!(1_793_508_300_000_i64)],
+    let oct_29 = (
+        json!("2005-10-29"),
+        vec![json!(1_130_594_400_000_i64), json!(1_130_643_900_000_i64)],
     );
-    let all = ok_in(&cli, FALL_BACK_TZ, &["pomodoro", "history"]);
-    assert_eq!(days(&all), vec![nov_1.clone(), oct_31.clone()]);
+    let all = ok_in(&cli, JAKARTA_TZ, &["pomodoro", "history"]);
+    assert_eq!(days(&all), vec![oct_30.clone(), oct_29.clone()]);
 
-    // One day a page: the 00:15 session is found past the 23:45 one.
-    let first = ok_in(&cli, FALL_BACK_TZ, &["pomodoro", "history", "--limit", "1"]);
-    assert_eq!(days(&first), vec![nov_1]);
+    // One day a page: the 00:00:30 session is found past the 23:45 one.
+    let first = ok_in(&cli, JAKARTA_TZ, &["pomodoro", "history", "--limit", "1"]);
+    assert_eq!(days(&first), vec![oct_30]);
     let cursor = first["next_cursor"].as_str().unwrap().to_owned();
     let second = ok_in(
         &cli,
-        FALL_BACK_TZ,
+        JAKARTA_TZ,
         &["pomodoro", "history", "--limit", "1", "--cursor", &cursor],
     );
-    assert_eq!(days(&second), vec![oct_31]);
+    assert_eq!(days(&second), vec![oct_29]);
     assert_eq!(second["next_cursor"], Value::Null);
 }
