@@ -20,3 +20,10 @@ class_name = "Account"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Account"]
+
+# Image bytes and Snapshots (ADR 0020). In `wrangler dev` this is
+# Miniflare's local bucket on disk; nothing reaches Cloudflare until the
+# owner says "ya" to a deploy.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "tasknotes-files"

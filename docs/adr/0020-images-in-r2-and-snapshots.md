@@ -1,6 +1,6 @@
 # Images move to R2; Backups become Snapshots
 
-Status: accepted (2026-12-09, batch 6 design); amends ADR 0012 and the Backup and Restore entries of the glossary; not built yet.
+Status: accepted (2026-12-09, batch 6 design); amends ADR 0012 and the Backup and Restore entries of the glossary; built in batch 6 Ticket 01 (2026-12-10), local only.
 
 ADR 0012 kept image bytes in SQLite so that one database file carried everything into Backups. A Durable Object row holds at most 8 MB, while a Task image may be 10 MB. The Durable Object also refuses the statements `backup.rs` is built on (`VACUUM INTO`, `ATTACH`, the backup API, file locks).
 
@@ -32,3 +32,21 @@ ADR 0012 kept image bytes in SQLite so that one database file carried everything
 
 - An image in R2 is shared by the live data and every Snapshot. Since nothing deletes images (ADR 0002), a Snapshot can always be restored with its images. The one exception is Account Deletion, which erases the Account's R2 prefix together with its Snapshots (ADR 0017).
 - Storage counts against the Account's quota for the live database and images, not for Snapshots.
+
+## Implementation (batch 6, Ticket 01, 2026-12-10)
+
+- **Images.**
+  - Schema v32 gives every image row its `size` and `sha256`. `bytes` stays for files and is NULL on a Durable Object.
+  - The Worker checks the bytes with ADR 0012's rules, stores them at `accounts/<account>/images/<id>`, then records the image as the command `add_stored_task_image`.
+  - Bytes no row names after that command are removed from R2; images themselves are never deleted.
+- **Snapshot format.** A Snapshot is JSON, not a SQLite file:
+  - every fed table but `account_settings`, each row as the feed writes it, in key order;
+  - the list of images.
+
+  The same format comes from a file and from a Durable Object, so the pre-Account move (Ticket 03) uses it unchanged. A test loads a file's Snapshot into an empty Durable Object, and the Snapshot taken there has the same tables, character for character.
+- **Daily Snapshots.** One is taken before an Account's first change of each day on its calendar, not on a timer. A day without changes has nothing new to keep.
+- **Restore.** It shares its rules with file restores (`restore_rules.rs`). The live rows are set aside in staging tables inside the restoring transaction, since a Durable Object cannot attach a second database.
+- **Not yet.**
+  - Quota checks on upload: Ticket 02, with Accounts.
+  - Erasing the R2 prefix on Account Deletion: ADR 0017's ticket.
+  - The window's Settings for Snapshots.

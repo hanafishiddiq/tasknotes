@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, the Worker API with its panic guard, and the time zone done; images, Snapshots, audit `web` and the 5,000-Task numbers not started)
+**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, the Worker API with its panic guard, the time zone, images in R2 and Snapshots done; audit `web` and the 5,000-Task numbers not started)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -31,11 +31,11 @@ Write the results to the ticket's Comments with the evidence (commands, output).
   - A hibernating WebSocket at `/v1/db/<id>/feed?after=<seq>` that resumes exactly after the given sequence.
   - Auth is a stub here; Ticket 02 replaces it.
 - [x] **Time zone.** Each database stores an IANA time zone. Calendar-day logic in the core (daily Snapshot, Pomodoro today) uses it on both backends. The non-Unix UTC fallback in `calendar.rs` is gone. Overdue marks stay in the window (`src/lib/deadlines.ts`).
-- [ ] **Images.**
+- [x] **Images.**
   - Bytes go to R2 at `accounts/<account>/images/<id>`, and metadata rows stay in the database.
   - The ADR 0012 checks hold: first bytes, 10 MB, no SVG, audited, never deleted.
   - Export still embeds or writes the bytes.
-- [ ] **Snapshots.**
+- [x] **Snapshots.**
   - Daily (7/4/3), Manual (10 newest) and Pre-restore (never pruned) Snapshots go to R2.
   - A Snapshot can also be made from a rusqlite database (the pre-Account move in Ticket 03 uses it) and restored into an empty Account byte for byte, revisions kept.
   - Restore keeps the glossary's Restore rules: Audit Entries since the Snapshot kept, Exclude from AI as now, decided Bulk Changes decided, new revisions.
@@ -349,8 +349,40 @@ cd ../tasknotes-do-harness && npm test
 **A flaky test, fixed.** One full run inside Durable Objects failed `sort_across_status::newest_keeps_the_three_groups`; alone it passed 6 times out of 6. Its six Tasks were made back to back, and two made within one millisecond tie on `created_at` and fall back to their random ids. The fixture now gives each Task its own `created_at`, a second apart. CI then failed `difficulty::filtering_by_difficulty_keeps_only_that_level` the same way, and more than 30 test files order Tasks by when they were made. So the harness now fixes the cause instead: while a test runs, `Date.now()` never answers the same millisecond twice (the real time, or one past its last answer). This matches the real Worker, where each write is its own request and time moves between them. Three full runs after that: 316 passed, 0 failed, each time. The same tie can still happen to a person who makes two Tasks within one millisecond (Newest then orders them by id); that is unchanged and outside this ticket.
 
 **Still open in this ticket:**
-- images on R2;
-- Snapshots, which call `mark_feed_restored` and take their day from the Account's zone;
 - audit `web`;
 - the 5,000-Task numbers;
-- ADR 0020 note.
+- ADR 0015/0016 notes.
+
+### 2026-12-10 · Images in R2 and Snapshots
+
+**Images (schema v32).**
+- **Rows.** `task_images` keeps `size` and `sha256` for every image, and `bytes` may now be NULL: on a Durable Object they always are, since the bytes live in R2 at `accounts/<account>/images/<id>`. A file keeps its bytes as before. The v32 migration computes size and digest for the images a file already holds, one at a time, and changes no other row.
+- **Upload.** `POST /v1/db/<id>/images?task=&id=&client_change_id=&read_revision=` takes the bytes. The Worker runs the ADR 0012 checks (`StoredImage::of`: first bytes, 10 MB, the four kinds, so no SVG), stores the bytes, then records the image with `run_stored_image`. That is the command `add_stored_task_image`: audited, fed, answered once per `client_change_id`, refused for a Removed Task. Bytes that no row names afterwards (a refusal, or a repeat that kept another id) are taken out of R2 again. Nothing else deletes an image. A second upload of an id already on its way answers `409 image_busy`.
+- **Read.** `GET …/images/<image>` answers the bytes with their type, `nosniff`, and a long private cache: an image never changes. Desktop only.
+- **Export.** `export_json` takes the image bytes from a provider. The Worker's `GET …/export.json` fills it from R2, and reads again when an image arrives in the meantime. The JSON still embeds every image in Base64.
+
+**Snapshots (`snapshot.rs`).**
+- **What one is.** A JSON dump of every fed table except `account_settings`. Each row is written as the feed writes it (every column but image bytes), in key order, in one read transaction, together with the list of images. The Worker keeps it in R2 at `accounts/<account>/snapshots/<id>.json`. The id is `<taken_at>-<kind>-<uuid>`, so ids sort by time.
+- **Retention.** `to_prune` keeps Daily ones under 7/4/3 on the Account's calendar (`backup::retained`, shared with file Backups) and the 10 newest Manual ones, and never prunes Pre-restore ones. A Daily one is taken before the first change of each day on the Account's calendar (`daily_due`). A day without changes has nothing new to keep.
+- **Load into an empty Account.** `load_snapshot_into_empty` inserts every row exactly, in one transaction, with foreign keys checked at commit. Search indexes refill through their triggers, and every copy rebuilds. An Account that holds anything answers `account_not_empty`. On the Worker, `POST …/import` loads the Snapshot, then `PUT …/images/<image>` takes each image's bytes, only when kind, size and SHA-256 match the row (`TaskImage::holds`).
+- **Restore.** `restore_snapshot` runs in one write transaction:
+  1. It sets the live rows aside in `restore_live_<table>` tables, since a Durable Object cannot attach a second database.
+  2. It lifts the append-only triggers for that transaction only.
+  3. It replaces every row, innermost Lists and Note Folders first, because `ON DELETE RESTRICT` is never deferred.
+  4. It applies the same Restore rules as a file restore. Those rules moved to `restore_rules.rs`, which both restores share: Audit Entries since are kept, a Note private now stays private, a decided Bulk Change stays decided, and every row gets a new revision.
+  5. It records the restore, sets a new database epoch and marks the feed restored. Then it puts the triggers back and drops the staging tables.
+
+  A Snapshot of another format or schema, or with other tables, is refused (`snapshot_not_usable`) before any row moves. A broken one rolls back with the live data untouched. On the Worker, `POST …/snapshots/<id>/restore` first keeps a Pre-restore Snapshot, and refuses changes with `503 restoring` while it runs. Every feed socket then gets `resync`. The desktop and CLI may restore; MCP may not.
+- **Routes.** `GET …/snapshots` lists, `POST` takes a Manual one, and `GET …/snapshots/<id>` downloads one. All are desktop only.
+
+**From a file to a Durable Object, byte for byte.** `examples/synthetic_snapshot.rs` builds a small synthetic database on a file (rusqlite) and prints its Snapshot with the image bytes. The Worker test imports it into an empty Account, gives the image's bytes, then takes a Snapshot inside the Durable Object. The two Snapshots' tables have the same JSON, character for character.
+
+**Tests.**
+- `tests/snapshots.rs` has 10 tests: load byte for byte, restore and the glossary's rules, the feed and stale changes, private Notes and Bulk Changes, who may restore, a broken Snapshot, retention, the daily due check, ids, and image bytes. 9 of them run on both backends.
+- `tests/stored_images.rs` has 6 tests.
+- `schema_meta.rs` covers the v32 upgrade.
+- The Worker API has 5 new tests: images, export, Daily, Restore, and the import from a file.
+
+**Evidence (all local, synthetic data):** core 511 natively, with conformance (recorded again for v32). Inside Durable Objects: 331 passed, 0 failed, 109 native-only; the conformance report matches (28 lines). Worker API 14 of 14. CLI 71, MCP 55, e2e 8, bench 3; Tauri crate 92 tests. Clippy has 0 errors on native and wasm32; fmt has 0 diffs. The Worker's wasm is now 2,003,280 bytes (661,826 gzipped), up from 1,745,746.
+
+**Not proven by a test.** The Worker deletes the orphan bytes of a refused upload from R2. The test sees only that no row names them (`404`), not the R2 object itself.

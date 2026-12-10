@@ -1,10 +1,11 @@
 // The Worker API in `wrangler dev` (Miniflare, local only): commands,
-// paged rows and the feed WebSocket (batch 6, Ticket 01). Each test uses a
+// paged rows, the feed WebSocket, images in R2, the export and Snapshots
+// (batch 6, Ticket 01). Each test uses a
 // fresh database. Synthetic data only; nothing is deployed.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -282,4 +283,176 @@ test("a panic answers 500 at once, saves nothing, and the next request runs", as
   const rows = await call(`/v1/db/${db}/rows?table=tasks`);
   assert.deepEqual(rows.json.rows.map((r) => r.row.title).sort(), ["After", "Before"]);
   await newTask(newDb(), "Elsewhere", "c-1");
+});
+
+// ---- Images in R2, the export and Snapshots (ADR 0020) ----
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+
+async function upload(db, task, id, change, bytes = PNG, type = "image/png", as) {
+  const q = new URLSearchParams({ task, id, client_change_id: change, read_revision: String(lastSeq.get(db) ?? 0) });
+  const response = await fetch(`${base}/v1/db/${db}/images?${q}`, {
+    method: "POST",
+    headers: headers(as, { "Content-Type": type }),
+    body: bytes,
+  });
+  const json = await response.json();
+  if (json?.seq) lastSeq.set(db, Math.max(lastSeq.get(db) ?? 0, json.seq));
+  return { status: response.status, json };
+}
+
+async function bytesOf(db, id, as) {
+  const response = await fetch(`${base}/v1/db/${db}/images/${id}`, { headers: headers(as) });
+  return { status: response.status, type: response.headers.get("Content-Type"), response };
+}
+
+const snapshotsOf = async (db) => (await call(`/v1/db/${db}/snapshots`)).json.snapshots;
+
+test("an image's bytes are kept in R2 and recorded once, under the ADR 0012 rules", async () => {
+  const db = newDb();
+  const task = await newTask(db, "Synthetic with a picture", "c-1");
+  const id = randomUUID();
+  const added = await upload(db, task.id, id, "c-2");
+  assert.equal(added.status, 200, JSON.stringify(added.json));
+  assert.equal(added.json.ok, true, JSON.stringify(added.json));
+  assert.equal(added.json.result.size, PNG.length);
+  assert.match(added.json.result.sha256, /^[0-9a-f]{64}$/);
+
+  const read = await bytesOf(db, id);
+  assert.equal(read.status, 200);
+  assert.equal(read.type, "image/png");
+  assert.equal(read.response.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.deepEqual(Buffer.from(await read.response.arrayBuffer()), PNG);
+  assert.equal((await bytesOf(db, id, "mcp")).status, 403);
+
+  // The feed carries the description, never the bytes.
+  const rows = await call(`/v1/db/${db}/rows?table=task_images`);
+  assert.equal(rows.json.rows.length, 1);
+  assert.equal(rows.json.rows[0].row.bytes, undefined);
+
+  // A repeat is answered from the first result, whatever id it names; the
+  // other id's bytes are not kept.
+  const other = randomUUID();
+  const again = await upload(db, task.id, other, "c-2");
+  assert.deepEqual([again.json.replayed, again.json.result.id], [true, id]);
+  assert.equal((await bytesOf(db, other)).status, 404);
+
+  // Refused: an SVG, a file too large, a Removed Task, and no Task at all.
+  const svg = await upload(db, task.id, randomUUID(), "c-3", Buffer.from("<svg/>"), "image/svg+xml");
+  assert.equal(svg.status, 400);
+  const big = Buffer.concat([PNG, Buffer.alloc(10 * 1024 * 1024)]);
+  assert.equal((await upload(db, task.id, randomUUID(), "c-4", big)).status, 400);
+  const removed = await send(db, "set_task_removed", { id: task.id, expectedRevision: task.revision, removed: true }, "c-5");
+  assert.equal(removed.json.ok, true, JSON.stringify(removed.json));
+  const late = randomUUID();
+  const refused = await upload(db, task.id, late, "c-6");
+  assert.deepEqual([refused.json.ok, refused.json.error.code], [false, "removed"]);
+  assert.equal((await bytesOf(db, late)).status, 404);
+});
+
+test("the export embeds every image's bytes from R2", async () => {
+  const db = newDb();
+  const task = await newTask(db, "Synthetic exported", "c-1");
+  await upload(db, task.id, randomUUID(), "c-2");
+  const response = await fetch(`${base}/v1/db/${db}/export.json`, { headers: headers() });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.ok(text.includes(PNG.toString("base64").slice(0, 16)), "the bytes, in base64");
+  assert.ok(text.includes("Synthetic exported"));
+  const ai = await fetch(`${base}/v1/db/${db}/export.json?private=true`, { headers: headers("mcp") });
+  assert.equal(ai.status, 403);
+});
+
+test("a Daily Snapshot is taken before the day's first change, once", async () => {
+  const db = newDb();
+  await newTask(db, "Synthetic first", "c-1");
+  await newTask(db, "Synthetic second", "c-2");
+  const taken = await snapshotsOf(db);
+  assert.deepEqual(taken.map((s) => s.kind), ["daily"]);
+  // Taken before the first change: the day's starting point.
+  const daily = await call(`/v1/db/${db}/snapshots/${taken[0].id}`);
+  const tasks = daily.json.tables.find((t) => t.name === "tasks");
+  assert.equal(tasks.rows.length, 0);
+});
+
+test("a Restore keeps a Pre-restore Snapshot, brings the rows back and makes every copy rebuild", async () => {
+  const db = newDb();
+  const task = await newTask(db, "Synthetic original", "c-1");
+  const manual = await call(`/v1/db/${db}/snapshots`, { method: "POST" });
+  assert.equal(manual.status, 201);
+  assert.equal(manual.json.kind, "manual");
+  const renamed = await send(
+    db,
+    "update_task",
+    { id: task.id, title: "Synthetic renamed", description: "", expectedRevision: task.revision },
+    "c-2",
+  );
+  assert.equal(renamed.json.ok, true, JSON.stringify(renamed.json));
+  const feed = openFeed(db, lastSeq.get(db));
+  await feed.until((m) => m.some((x) => x.type === "caught_up"), "caught_up");
+
+  for (const as of ["mcp"]) {
+    const refused = await call(`/v1/db/${db}/snapshots/${manual.json.id}/restore`, { method: "POST", as });
+    assert.deepEqual([refused.status, refused.json.error.code], [403, "desktop_only"]);
+    assert.equal((await call(`/v1/db/${db}/snapshots`, { as })).status, 403);
+  }
+  const missing = `${manual.json.id.slice(0, 26)}00000000-0000-4000-8000-000000000000`;
+  assert.equal((await call(`/v1/db/${db}/snapshots/${missing}/restore`, { method: "POST" })).status, 404);
+
+  const restored = await call(`/v1/db/${db}/snapshots/${manual.json.id}/restore`, { method: "POST" });
+  assert.equal(restored.status, 200, JSON.stringify(restored.json));
+  assert.equal(restored.json.pre_restore.kind, "pre_restore");
+  await feed.until((m) => m.some((x) => x.type === "resync"), "resync");
+
+  const rows = await call(`/v1/db/${db}/rows?table=tasks`);
+  assert.equal(rows.json.rows[0].row.title, "Synthetic original");
+  assert.ok(rows.json.rows[0].row.revision > renamed.json.result.revision, "a new revision");
+  const audit = await call(`/v1/db/${db}/rows?table=audit_entries`);
+  assert.ok(audit.json.rows.some((r) => r.row.action === "backup.restore" && r.row.entity_id === manual.json.id));
+  assert.ok(audit.json.rows.some((r) => r.row.action === "task.update"), "entries since are kept");
+  // A change read before the Restore is refused.
+  const stale = await send(db, "create_task", { title: "Synthetic late", description: "" }, "c-3");
+  assert.equal(stale.json?.error?.code ?? stale.json?.ok, "database_restored");
+  const kinds = (await snapshotsOf(db)).map((s) => s.kind).sort();
+  assert.deepEqual(kinds, ["daily", "manual", "pre_restore"]);
+  // The Pre-restore Snapshot holds the renamed Task: restoring it undoes the Restore.
+  const pre = await call(`/v1/db/${db}/snapshots/${restored.json.pre_restore.id}`);
+  assert.equal(pre.json.tables.find((t) => t.name === "tasks").rows[0].title, "Synthetic renamed");
+});
+
+test("a Snapshot made on a file loads into an empty Account byte for byte", async () => {
+  const made = JSON.parse(
+    execFileSync(
+      "cargo",
+      ["run", "-q", "--manifest-path", "../tasknotes-core/Cargo.toml", "--example", "synthetic_snapshot"],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    ),
+  );
+  const db = newDb();
+  const imported = await call(`/v1/db/${db}/import`, { method: "POST", body: made.snapshot });
+  assert.equal(imported.status, 200, JSON.stringify(imported.json));
+  const [imageId] = imported.json.images;
+  assert.deepEqual(imported.json.images, Object.keys(made.images));
+
+  // Only the image's own bytes are taken for it.
+  const put = (body) =>
+    fetch(`${base}/v1/db/${db}/images/${imageId}`, { method: "PUT", headers: headers(), body });
+  assert.equal((await put(Buffer.concat([PNG, Buffer.from([1])]))).status, 400);
+  assert.equal((await put(Buffer.from(made.images[imageId]))).status, 204);
+  const read = await bytesOf(db, imageId);
+  assert.deepEqual(Buffer.from(await read.response.arrayBuffer()), Buffer.from(made.images[imageId]));
+
+  // Taken again inside the Durable Object: the same rows, to the byte.
+  const manual = await call(`/v1/db/${db}/snapshots`, { method: "POST" });
+  const copy = await call(`/v1/db/${db}/snapshots/${manual.json.id}`);
+  assert.deepEqual(copy.json.tables, made.snapshot.tables);
+  assert.deepEqual(copy.json.images, made.snapshot.images);
+  assert.equal(JSON.stringify(copy.json.tables), JSON.stringify(made.snapshot.tables));
+
+  // Only into an empty Account, and only from the person's own devices.
+  const again = await call(`/v1/db/${db}/import`, { method: "POST", body: made.snapshot });
+  assert.deepEqual([again.status, again.json.error.code], [409, "account_not_empty"]);
+  assert.equal((await call(`/v1/db/${newDb()}/import`, { method: "POST", body: made.snapshot, as: "mcp" })).status, 403);
+  const broken = await call(`/v1/db/${newDb()}/import`, { method: "POST", body: { format: "other" } });
+  assert.deepEqual([broken.status, broken.json.error.code], [400, "snapshot_not_usable"]);
 });

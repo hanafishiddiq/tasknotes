@@ -62,12 +62,19 @@ Online Accounts (ADR 0015, 0016) run each Account's database as a SQLite-backed 
 | `GET /v1/db/<id>/rows` | Lists the tables a copy is built from, with the current feed sequence. |
 | `GET /v1/db/<id>/rows?table=<t>&after=<key>&limit=<n>` | Reads one page of a table, in key order. |
 | `GET /v1/db/<id>/feed?after=<seq>` | A hibernating WebSocket. It sends every change-feed entry after `seq`, then `caught_up`, then each new entry as it is applied. A reader that is too far behind, or that read before a Restore, gets `resync`. |
+| `POST /v1/db/<id>/images?task=&id=&client_change_id=&read_revision=` | Takes an image's bytes (PNG, JPEG, GIF or WebP, at most 10 MB), keeps them in R2 and records the image once. |
+| `GET /v1/db/<id>/images/<image>` | An image's bytes. `PUT` gives the bytes of an image a loaded Snapshot names, taken only when they match it exactly. |
+| `GET /v1/db/<id>/export.json` | The JSON export, with every image in Base64. |
+| `GET` / `POST /v1/db/<id>/snapshots` | Lists the Snapshots, or takes a Manual one. A Daily one is taken before each day's first change. |
+| `GET /v1/db/<id>/snapshots/<snapshot>` | Downloads one Snapshot. |
+| `POST /v1/db/<id>/snapshots/<snapshot>/restore` | Keeps a Pre-restore Snapshot, then restores, under the glossary's Restore rules. Every copy rebuilds. |
+| `POST /v1/db/<id>/import` | Loads a Snapshot into an Account that holds nothing yet, byte for byte. |
 
 Until Ticket 02 brings Google sign-in, sign-in is a stub:
 - a bearer token equal to the `TASKNOTES_DEV_TOKEN` secret, kept in a local `.dev.vars` that is never committed;
 - an `X-Tasknotes-Interface` header: `desktop` (the default), `cli` or `mcp`.
 
-Rows and the feed carry every Note, including those excluded from AI. Only `desktop` may read them.
+Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
 
 A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}}` at once and saves nothing (`src/entry.mjs`); the next request runs normally. Each database keeps the Account's IANA time zone (`set_time_zone`), which decides its calendar days.
 

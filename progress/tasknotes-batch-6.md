@@ -27,7 +27,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Seluruh tes core jalan di Durable Object (2026-12-10): 310 tes integrasi lulus di Miniflare, tiap tes di Durable Object baru; 105 khusus file dengan alasan tertulis (Backup, upgrade file lama, ekspor ke file, file akses AI, jam, banyak penulis). Mutation check menangkap rehearsal yang tidak di-rollback dan cek foreign key yang dimatikan
     - [x] Worker API (2026-12-10): `POST /v1/db/<id>/commands`, baca per halaman (`rows`), WebSocket feed yang hibernasi dan lanjut tepat setelah `after`. Sign-in masih stub token lokal; hanya `desktop` boleh baca rows/feed. 8 tes `wrangler dev` hijau, mutation check menangkap; belum di-deploy
     - [x] Pengaman panic (2026-12-10): request yang panic dijawab 500 dalam ~0,1 detik, tidak ada yang tersimpan, request berikutnya jalan normal. Tes Worker 9/9; tanpa pengaman, tesnya gagal
-    - [ ] Gambar ke R2 dan Snapshot
+    - [x] Gambar ke R2 dan Snapshot (2026-12-10): byte gambar disimpan di R2, database hanya menyimpan keterangannya (schema v32, aturan ADR 0012 tetap). Snapshot Daily 7/4/3, Manual 10, Pre-restore tidak pernah dihapus; restore memakai aturan Restore glosarium; Snapshot dari file masuk ke Akun kosong sama persis per karakter. Tes Worker 14/14, 331 tes di Durable Object hijau
     - [x] Zona waktu (2026-12-10): tiap database menyimpan zona IANA Akun (schema v31); hari backup dan riwayat Pomodoro ikut zona itu di Mac, Windows dan Durable Object. App desktop menyamakannya dengan zona Mac
     - [ ] Audit `web`, ukuran wasm dan angka 5.000 Task, dokumentasi
   - [ ] Tiket 02–06
