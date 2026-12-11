@@ -16,7 +16,6 @@
 
 use crate::db::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::audit::AuditAction;
 use crate::tasks::{ChangeTask, Task, TaskError, TaskStore, current_millis};
@@ -401,7 +400,7 @@ impl TaskStore {
                 None => None,
             };
             let task_id = current.as_ref().map(|task| task.id.clone());
-            let id = Uuid::new_v4().to_string();
+            let id = crate::ids::new_id();
             let session = tx.query_row(
                 &format!(
                     "INSERT INTO pomodoro_sessions

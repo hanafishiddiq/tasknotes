@@ -1,6 +1,5 @@
 use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
-use uuid::Uuid;
 
 use crate::audit::AuditAction;
 use crate::tasks::{TaskError, TaskStore, WorkStatus, current_millis, invalid_db_text};
@@ -186,7 +185,7 @@ impl TaskStore {
                      RETURNING {COLUMNS}",
                     self.next_link_stamp_sql()
                 ),
-                params![Uuid::new_v4().to_string(), task_id, note_id, now],
+                params![crate::ids::new_id(), task_id, note_id, now],
                 read_link,
             )?;
             self.audit_applied(tx, AuditAction::LinkCreate, &link.id, None)?;

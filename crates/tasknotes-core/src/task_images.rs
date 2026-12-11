@@ -287,6 +287,16 @@ impl TaskStore {
     /// Keeps an image for a Task's notes; the caller writes its reference
     /// (`image_reference`) into the notes. The Task itself is not written.
     pub fn add_task_image(&self, input: AddTaskImage) -> Result<TaskImage, TaskError> {
+        self.add_task_image_as(&crate::ids::new_id(), input)
+    }
+
+    /// As `add_task_image`, under the id `id` the device chose: a Device
+    /// Copy's Pending Change uploads the bytes under the same id (ADR 0020).
+    pub(crate) fn add_task_image_as(
+        &self,
+        id: &str,
+        input: AddTaskImage,
+    ) -> Result<TaskImage, TaskError> {
         // ADR 0012: images are the person's; AI only keeps references.
         self.require_persons_own()?;
         check_image(&input.media_type, &input.bytes)?;
@@ -300,7 +310,7 @@ impl TaskStore {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING {COLUMNS}"
                 ),
                 params![
-                    Uuid::new_v4().to_string(),
+                    id,
                     input.task_id,
                     input.media_type,
                     input.bytes,

@@ -742,7 +742,7 @@ impl TaskStore {
             require_unique_list_name(tx, parent_id, name, None)?;
             let now = current_millis()?;
             let position = manual_order::bottom(tx, Siblings::lists(parent_id))?;
-            let id = Uuid::new_v4().to_string();
+            let id = crate::ids::new_id();
             tx.execute(
                 "INSERT INTO lists(id, parent_id, name, revision, created_at, updated_at, removed_at, position)
                  VALUES (?1, ?2, ?3, 1, ?4, ?4, NULL, ?5)",

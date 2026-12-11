@@ -305,7 +305,7 @@ fn insert(conn: &Connection, recorder: Recorder, entry: &NewAuditEntry) -> Resul
             crate::privacy::hidden_at_record_sql("?4", "?5")
         ),
         params![
-            Uuid::new_v4().to_string(),
+            crate::ids::new_id(),
             current_millis()?,
             recorder.interface.as_str(),
             entry.action.as_str(),

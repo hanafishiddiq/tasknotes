@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
 pub use crate::also_in::ShowTaskIn;
 use crate::audit::{AuditAction, Interface};
@@ -1713,7 +1712,7 @@ impl TaskStore {
         }
         let position = crate::custom_order::top(tx, list_id)?;
         let task = Task {
-            id: Uuid::new_v4().to_string(),
+            id: crate::ids::new_id(),
             title,
             description,
             status: WorkStatus::Ready,
@@ -1943,7 +1942,7 @@ impl TaskStore {
                    note, next_step, created_at, previous_wont_do, wont_do)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
-                    Uuid::new_v4().to_string(),
+                    crate::ids::new_id(),
                     updated.id,
                     before.status.as_sql(),
                     updated.status.as_sql(),

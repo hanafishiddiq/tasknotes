@@ -95,8 +95,11 @@ pub mod commands;
 pub mod conformance;
 mod custom_order;
 pub mod db;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod device_copy;
 pub mod directory;
 pub mod export;
+mod ids;
 pub mod limits;
 pub mod links;
 mod manual_order;
