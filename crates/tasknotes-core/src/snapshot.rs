@@ -268,7 +268,7 @@ impl TaskStore {
             )?;
             crate::restore_rules::carry_audit_entries(tx, LIVE)?;
             crate::restore_rules::keep_what_must_survive(tx, LIVE)?;
-            crate::audit::record_restore(tx, self.interface(), snapshot_id)?;
+            crate::audit::record_restore(tx, self, snapshot_id)?;
             tx.execute(
                 "UPDATE database_epoch SET epoch = ?1 WHERE id = 1",
                 params![epoch],

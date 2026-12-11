@@ -22,7 +22,7 @@
 use crate::db::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 
-use crate::audit::{AuditAction, Interface};
+use crate::audit::AuditAction;
 use crate::notes::{COLUMNS, Note, read_note};
 use crate::tasks::{TaskError, TaskStore};
 
@@ -139,7 +139,7 @@ impl TaskStore {
     /// for (whatever the person approved, the AI's request cannot reach a
     /// Note it may not see).
     pub(crate) fn hides_private(&self) -> bool {
-        self.interface() != Interface::Desktop || self.requested_by().is_some()
+        !self.interface().is_persons_own() || self.requested_by().is_some()
     }
 
     /// SQL that is true when the Note aliased `alias` may be shown to this
@@ -230,6 +230,7 @@ impl TaskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::Interface;
     use crate::notes::{CreateNote, NoteQuery, UpdateNote};
     use crate::tasks::CreateTask;
 

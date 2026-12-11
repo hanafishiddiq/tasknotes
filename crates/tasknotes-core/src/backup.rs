@@ -55,7 +55,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::audit::Interface;
 use crate::calendar::{DAY_MS, TimeZone, civil_from_days};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::tasks::{BUSY_TIMEOUT, SCHEMA_VERSION, TaskStore, migrate, open_connection};
@@ -327,7 +326,7 @@ impl TaskStore {
                 BackupKind::PreRestore,
                 current_millis()?,
             )?;
-            let epoch = staging.carry_over(self.path(), &restored.id, self.interface())?;
+            let epoch = staging.carry_over(self.path(), &restored.id, self)?;
             self.replace_live_with(&staging.path)?;
             Ok((pre_restore, epoch))
         })();
@@ -595,7 +594,7 @@ impl Staging {
         &self,
         live: &Path,
         backup_id: &str,
-        interface: Interface,
+        store: &TaskStore,
     ) -> Result<String, TaskError> {
         let conn = open_connection(&self.path)?;
         conn.execute(
@@ -609,7 +608,7 @@ impl Staging {
         // one private now stays private. And a person's decision stands: a
         // request decided since the snapshot does not come back as waiting.
         crate::restore_rules::keep_what_must_survive(&tx, "live.")?;
-        crate::audit::record_restore(&tx, interface, backup_id)?;
+        crate::audit::record_restore(&tx, store, backup_id)?;
         tx.execute(
             "UPDATE main.database_epoch SET epoch = ?1 WHERE id = 1",
             params![epoch],

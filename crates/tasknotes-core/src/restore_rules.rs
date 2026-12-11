@@ -20,9 +20,9 @@ pub(crate) fn carry_audit_entries(tx: &Transaction, live: &str) -> Result<(), Ta
         &format!(
             "INSERT INTO main.audit_entries
                (id, created_at, interface, action, entity_id, outcome, error_code,
-                revision, requested_by, hidden_from_ai)
+                revision, requested_by, hidden_from_ai, account_id)
              SELECT id, created_at, interface, action, entity_id, outcome, error_code,
-                    revision, requested_by, {hidden}
+                    revision, requested_by, {hidden}, account_id
              FROM {live}audit_entries AS l
              WHERE NOT EXISTS (SELECT 1 FROM main.audit_entries AS m WHERE m.id = l.id)
              ORDER BY l.sequence",

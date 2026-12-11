@@ -476,7 +476,7 @@ impl TaskStore {
     }
 
     pub(crate) fn require_desktop(&self) -> Result<(), TaskError> {
-        if self.interface() == Interface::Desktop {
+        if self.interface().is_persons_own() {
             Ok(())
         } else {
             Err(TaskError::DesktopOnly)

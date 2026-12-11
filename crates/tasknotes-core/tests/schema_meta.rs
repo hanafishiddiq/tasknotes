@@ -71,8 +71,8 @@ fn a_new_database_keeps_its_version_in_schema_meta_and_user_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("new.db");
     TaskStore::open(&db).unwrap();
-    assert_eq!(SCHEMA_VERSION, 32);
-    assert_eq!(versions(&db), (32, Some(32)));
+    assert_eq!(SCHEMA_VERSION, 33);
+    assert_eq!(versions(&db), (33, Some(33)));
 }
 
 fn synthetic_database(db: &Path) {
@@ -262,7 +262,7 @@ fn a_v31_database_keeps_its_images_and_gains_their_size_and_digest() {
     assert_eq!(versions(&db), (31, Some(31)));
     let before = every_row(&db);
     let store = TaskStore::open(&db).unwrap();
-    assert_eq!(versions(&db), (32, Some(32)));
+    assert_eq!(versions(&db), (33, Some(33)));
     let (kept, bytes) = store.read_task_image(&image.id).unwrap();
     assert_eq!(bytes, png);
     assert_eq!(kept, image);
@@ -330,4 +330,146 @@ fn a_newer_user_version_is_refused_and_left_untouched() {
         Err(tasknotes_core::tasks::TaskError::UnsupportedSchema(99))
     ));
     assert_eq!(versions(&db), (99, Some(SCHEMA_VERSION)));
+}
+
+/// Rebuilds `table` from its own definition with `edit` applied, as the
+/// v33 upgrade does in reverse: rows, indexes and triggers kept.
+fn rebuild_as(conn: &Connection, table: &str, edit: impl Fn(String) -> String) {
+    let definition: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let columns = &definition[definition.find('(').unwrap()..];
+    let dependents: Vec<String> = conn
+        .prepare(
+            "SELECT sql FROM sqlite_master
+             WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+        )
+        .unwrap()
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE old_{table}{};
+         INSERT INTO old_{table} SELECT * FROM {table};
+         DROP TABLE {table};
+         ALTER TABLE old_{table} RENAME TO {table};",
+        edit(columns.to_owned())
+    ))
+    .unwrap();
+    for sql in dependents {
+        conn.execute_batch(&format!("{sql};")).unwrap();
+    }
+}
+
+fn audit_and_bulk_rows(db: &Path) -> Vec<String> {
+    let conn = Connection::open(db).unwrap();
+    let mut rows: Vec<String> = conn
+        .prepare(
+            "SELECT json_array(sequence, id, created_at, interface, action, entity_id, outcome,
+                               error_code, revision, requested_by, hidden_from_ai)
+             FROM audit_entries ORDER BY sequence",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows.extend(
+        conn.prepare("SELECT json_object('id', id, 'by', requested_by, 'status', status) FROM bulk_requests ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap),
+    );
+    rows
+}
+
+#[test]
+fn a_v32_database_keeps_every_audit_entry_and_bulk_change_and_takes_the_website() {
+    use tasknotes_core::audit::Interface;
+    use tasknotes_core::bulk::BulkAction;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v32.db");
+    let (kept, requested) = {
+        let store = TaskStore::open(&db).unwrap();
+        let task = store
+            .create_task(CreateTask {
+                title: "Synthetic audited".into(),
+                description: String::new(),
+            })
+            .unwrap();
+        let ai = TaskStore::open_as(&db, Interface::Mcp).unwrap();
+        let requested = ai
+            .request_bulk(BulkAction::RemoveTasks, vec![task.id.clone()])
+            .unwrap()
+            .request;
+        (task, requested)
+    };
+    // As v32 left them: no `web`, no Account.
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("ALTER TABLE audit_entries DROP COLUMN account_id;")
+            .unwrap();
+        rebuild_as(&conn, "audit_entries", |sql| {
+            sql.replace(
+                "('desktop', 'web', 'cli', 'mcp')",
+                "('desktop', 'cli', 'mcp')",
+            )
+            .replace("('web', 'cli', 'mcp')", "('cli', 'mcp')")
+        });
+        rebuild_as(&conn, "bulk_requests", |sql| {
+            sql.replace(
+                "('desktop', 'web', 'cli', 'mcp')",
+                "('desktop', 'cli', 'mcp')",
+            )
+        });
+        conn.execute_batch("UPDATE schema_meta SET version = 32; PRAGMA user_version = 32;")
+            .unwrap();
+        assert!(
+            conn.execute(
+                "UPDATE bulk_requests SET requested_by = 'web' WHERE id = ?1",
+                [&requested.id]
+            )
+            .is_err(),
+            "the v32 constraint refuses the website"
+        );
+    }
+    assert_eq!(versions(&db), (32, Some(32)));
+    let before = audit_and_bulk_rows(&db);
+    let web = TaskStore::open_as(&db, Interface::Web)
+        .unwrap()
+        .acting_account("acct_synthetic")
+        .unwrap();
+    assert_eq!(versions(&db), (33, Some(33)));
+    assert_eq!(
+        audit_and_bulk_rows(&db),
+        before,
+        "every row and append number"
+    );
+    // The website writes and decides, under its own name and Account.
+    web.approve_bulk_request(&requested.id).unwrap();
+    let latest = web
+        .list_audit_entries(None, 1, None)
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(
+        (latest.interface, latest.account_id.as_deref()),
+        (Interface::Web, Some("acct_synthetic"))
+    );
+    assert!(web.get_task(&kept.id).unwrap().unwrap().removed);
+    // Indexes and triggers came back: appending only, and fed.
+    let coverage = web.feed_coverage().unwrap();
+    assert!(coverage.missing_triggers.is_empty(), "{coverage:?}");
+    assert!(
+        Connection::open(&db)
+            .unwrap()
+            .execute("DELETE FROM audit_entries", [])
+            .is_err()
+    );
 }

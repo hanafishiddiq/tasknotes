@@ -941,7 +941,7 @@ impl TaskStore {
     /// anything needs the person's approval. The desktop (also when it
     /// applies an approved request) removes directly.
     pub(crate) fn needs_approval_to_empty(&self) -> bool {
-        self.interface() != crate::audit::Interface::Desktop
+        !self.interface().is_persons_own()
     }
 
     /// One bounded page of the List tree, parents before the Lists inside

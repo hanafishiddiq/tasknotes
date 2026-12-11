@@ -32,6 +32,9 @@ pub struct TaskStore {
     /// The Restore Epoch this store last saw (`backup` module). Shared by
     /// clones, so a restore made through one clone keeps the others usable.
     epoch: Arc<Mutex<String>>,
+    /// The signed-in Account acting through this store, named in every
+    /// Audit Entry it writes (batch 6). `None` on a file used without one.
+    account: Option<Arc<str>>,
 }
 
 #[derive(Debug, Error)]
@@ -148,6 +151,8 @@ pub enum TaskError {
     TaskImageNotFound,
     #[error("This image's bytes are kept outside the database")]
     TaskImageElsewhere,
+    #[error("An Account id is 1–64 letters, digits, '-' or '_'")]
+    InvalidAccountId,
     #[error("A Snapshot can only be loaded into an Account that holds nothing yet")]
     AccountNotEmpty,
     #[error("This Snapshot is not one this version of Tasknotes can restore")]
@@ -315,6 +320,7 @@ impl TaskError {
             | SubtaskNotFound | TaskImageNotFound | BulkRequestNotFound => "not_found",
             TaskImageElsewhere => "image_elsewhere",
             AccountNotEmpty => "account_not_empty",
+            InvalidAccountId => "invalid_input",
             SnapshotNotUsable => "snapshot_not_usable",
             RevisionConflict
             | NoteRevisionConflict
@@ -1032,7 +1038,7 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1328,6 +1334,11 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         crate::task_images::migrate_v32(&migration)?;
         migration.commit()?;
     }
+    if version < 33 {
+        let migration = connection.transaction()?;
+        crate::audit::migrate_v33(&migration)?;
+        migration.commit()?;
+    }
     Ok(())
 }
 
@@ -1405,6 +1416,7 @@ impl TaskStore {
             interface: Interface::Desktop,
             requested_by: None,
             epoch: Arc::new(Mutex::new(epoch)),
+            account: None,
         })
     }
 
@@ -1425,6 +1437,7 @@ impl TaskStore {
             interface,
             requested_by: None,
             epoch: Arc::new(Mutex::new(epoch)),
+            account: None,
         })
     }
 
@@ -1447,6 +1460,27 @@ impl TaskStore {
         self.interface
     }
 
+    /// This store, acting for the signed-in Account `id`: every Audit Entry
+    /// it writes names it. The Worker sets it from the sign-in.
+    pub fn acting_account(self, id: &str) -> Result<Self, TaskError> {
+        let valid = (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !valid {
+            return Err(TaskError::InvalidAccountId);
+        }
+        Ok(Self {
+            account: Some(id.into()),
+            ..self
+        })
+    }
+
+    /// The Account acting through this store, if one signed in.
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
     /// The AI interface whose approved Bulk Change this store is applying.
     pub(crate) fn requested_by(&self) -> Option<Interface> {
         self.requested_by
@@ -1455,7 +1489,7 @@ impl TaskStore {
     /// This desktop store, applying what `requester` asked for.
     pub(crate) fn acting_for(&self, requester: Interface) -> Self {
         Self {
-            requested_by: (requester != Interface::Desktop).then_some(requester),
+            requested_by: (!requester.is_persons_own()).then_some(requester),
             ..self.clone()
         }
     }
