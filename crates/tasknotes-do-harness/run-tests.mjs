@@ -21,7 +21,7 @@ const state = mkdtempSync(join(tmpdir(), "tasknotes-do-tests-"));
 const dev = spawn(
   "npx",
   ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
-  { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
+  { detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
 );
 let log = "";
 const panics = new Map();
@@ -122,7 +122,22 @@ try {
   for (const { test } of failures) console.log(`  failed: ${test}`);
   failed = failures.length > 0 ? 1 : 0;
 } finally {
-  dev.kill("SIGINT");
+  stopDev(dev);
   rmSync(state, { recursive: true, force: true });
 }
 process.exit(failed);
+
+/** Stops `wrangler dev` and everything it started (npx, wrangler, workerd):
+ * signalling npx alone leaves them running on Linux, and the open pipes
+ * then keep this process alive. */
+function stopDev(child) {
+  if (!child) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    // Already gone.
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
+}

@@ -420,3 +420,7 @@ These numbers leave out the network and the real Durable Object host. A device f
 
 **Evidence (all local, synthetic data):** core 516 natively, with conformance (recorded again for v33). Inside Durable Objects: 334 passed, 0 failed, 110 native-only; the conformance report matches (28 lines). Worker API 15 of 15. CLI 71, MCP 55, e2e 8, bench 3; Tauri crate 92 tests. Clippy has 0 errors on native and wasm32 (the Worker with and without `panic-probe`); fmt has 0 diffs.
 
+**CI fix: the Worker job hung.** On `83d4190` and `35686e0` every Worker test passed on CI, but the step then ran until GitHub cancelled it after 6 hours. The tests stopped `wrangler dev` by signalling `npx`, which on Linux does not pass the signal on: `wrangler` and `workerd` kept running, and their open pipes kept the test process alive. On the Mac the same stop worked, so it went unseen locally. Fixes:
+- The two Worker scripts and the two harness scripts now start `wrangler dev` in its own process group, stop the whole group and release its pipes (`stopDev`). After a local run, no `wrangler` or `workerd` process is left.
+- The `worker` job has `timeout-minutes: 30`.
+

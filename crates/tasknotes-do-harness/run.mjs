@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const port = 8797;
 const dev = spawn("npx", ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1"], {
+  detached: true,
   stdio: ["ignore", "pipe", "pipe"],
 });
 let log = "";
@@ -49,9 +50,24 @@ try {
     console.log(`conformance: the Durable Object report matches the native one (${e_lines(expected)} lines, ${ms} ms)`);
   }
 } finally {
-  dev.kill("SIGINT");
+  stopDev(dev);
 }
 function e_lines(text) {
   return text.trimEnd().split("\n").length;
 }
 process.exit(failed ? 1 : 0);
+
+/** Stops `wrangler dev` and everything it started (npx, wrangler, workerd):
+ * signalling npx alone leaves them running on Linux, and the open pipes
+ * then keep this process alive. */
+function stopDev(child) {
+  if (!child) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    // Already gone.
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
+}

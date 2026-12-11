@@ -23,6 +23,7 @@ before(async () => {
     "npx",
     ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
     {
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
       // The probe route that panics on purpose exists only in this build.
       env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features panic-probe" },
@@ -38,7 +39,7 @@ before(async () => {
 });
 
 after(() => {
-  dev?.kill("SIGINT");
+  stopDev(dev);
   rmSync(".dev.vars", { force: true });
   rmSync(state, { recursive: true, force: true });
 });
@@ -473,3 +474,18 @@ test("the website is the person's own window, and every Audit Entry names the Ac
   );
   assert.equal((await call(`/v1/db/${db}/snapshots`, { as: "web" })).status, 200);
 });
+
+/** Stops `wrangler dev` and everything it started (npx, wrangler, workerd):
+ * signalling npx alone leaves them running on Linux, and the open pipes
+ * then keep this process alive. */
+function stopDev(child) {
+  if (!child) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    // Already gone.
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
+}

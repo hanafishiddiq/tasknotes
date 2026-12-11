@@ -21,14 +21,14 @@ writeFileSync(".dev.vars", `TASKNOTES_DEV_TOKEN=${token}\n`, { mode: 0o600 });
 const dev = spawn(
   "npx",
   ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
-  { stdio: ["ignore", "pipe", "pipe"] },
+  { detached: true, stdio: ["ignore", "pipe", "pipe"] },
 );
 let log = "";
 dev.stdout.on("data", (d) => (log += d));
 dev.stderr.on("data", (d) => (log += d));
 
 const stop = () => {
-  dev.kill("SIGINT");
+  stopDev(dev);
   rmSync(".dev.vars", { force: true });
   rmSync(state, { recursive: true, force: true });
 };
@@ -153,4 +153,19 @@ try {
   );
 } finally {
   stop();
+}
+
+/** Stops `wrangler dev` and everything it started (npx, wrangler, workerd):
+ * signalling npx alone leaves them running on Linux, and the open pipes
+ * then keep this process alive. */
+function stopDev(child) {
+  if (!child) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    // Already gone.
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
 }
