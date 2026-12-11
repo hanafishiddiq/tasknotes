@@ -4,5 +4,10 @@
 //! the device session in the keychain ([`keychain`]), and the one-time move
 //! of the pre-Account data ([`moving`]).
 
+pub mod keychain;
+pub mod moving;
+pub mod online;
 pub mod remote;
 pub mod session;
+pub mod sign_in;
+pub mod signed;

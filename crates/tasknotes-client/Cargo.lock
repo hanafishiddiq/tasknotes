@@ -981,6 +981,7 @@ name = "tasknotes-client"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
+ "rusqlite",
  "security-framework",
  "serde",
  "serde_json",
