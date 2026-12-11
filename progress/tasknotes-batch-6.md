@@ -41,7 +41,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] F: CLI dan MCP stdio jadi thin client (2026-12-11). Dengan Agent Key (`TASKNOTES_AGENT_KEY` atau keychain) dan `TASKNOTES_URL`, perintah dan output CLI sama persis karena Akun menjalankan kode CLI yang sama. Tanpa key atau dengan `--data-dir`, tetap lokal sampai Tiket 03 (keputusan Han). Suite CLI dan MCP jalan di `wrangler dev`: 28 dari 70 tes CLI dan 22 dari 58 tes MCP, sisanya khusus file lokal
     - [x] `/code-review` (2026-12-11): 10 temuan, semua rekomendasi diperbaiki atas persetujuan Han. Cookie website kini ikut diperpanjang tiap dipakai; sesi app desktop tidak bisa membuka Admin; `/mcp` selalu tercatat `mcp`; aturan kuota, nama feed, dan tolak-setelah-Restore pindah ke core; Admin memakai istilah Account Deletion dan gaya DESIGN.md. Zona waktu di Directory dipindah ke Tiket 03
     - [x] PR #72 di-merge ke `main` (2026-12-11, `2f44095`), semua CI hijau
-    - [ ] Han membuat OAuth client Google dan menyetujui deploy pertama (langkah disiapkan agen)
+    - [x] Deploy pertama (2026-12-11, "ya" Han): `main` `2f44095` live di `tasknotes.adamaja.store` (custom domain, bucket R2 `tasknotes-files`). OAuth client Google "Tasknotes website" di project GCP "Tasknotes", status In production. Semua setelan Worker disimpan sebagai secret Cloudflare, tidak ada di repo. Dicek live: `/privacy` tampil, `/signin` → Google tanpa error, Han masuk sebagai Operator, Admin menampilkan 1 Akun dan Sign-up Limit 1. `/` masih 404 sampai Tiket 04
   - [ ] Tiket 03: app Mac di dalam Akun (`feat/batch6-03-mac-app`)
     - [x] Device Copy dan Pending Changes di core (2026-12-11): perubahan langsung tampil, id sama dengan yang dibuat Akun, 12 tes urutan (edit dari luar sebelum konfirmasi, penolakan di bawah perubahan lain, sambung ulang, resync)
     - [x] Login lewat browser + kode ke loopback, sesi di Keychain, panggilan Akun, pindah data sekali dengan hitungan baris (2026-12-11). Pindah data sintetis: semua tabel dan gambar sama persis, file lama tidak tersentuh, percobaan kedua ditolak
@@ -53,7 +53,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Offline (Han, 2026-12-11): edit tetap jalan saat offline; versi yang diedit paling akhir menang, versi lain disimpan di bagian khusus. Ini jadi Tiket 07 sesudah deploy
     - [ ] 🟡 Han: Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya), atau disembunyikan
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
-    - [ ] 🔒 Han: pindah sungguhan (butuh Akun production, sesudah deploy Tiket 02)
+    - [ ] 🔒 Han: pindah sungguhan (Akun production sudah ada dan masih kosong; perlu merge #73 dan redeploy dulu)
     - [ ] 🔒 Han: satu build install; lalu cek di jendela (scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture) dan Agent Key untuk MCP Claude
   - [ ] Tiket 04–06
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
