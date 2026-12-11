@@ -29,7 +29,8 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Pengaman panic (2026-12-10): request yang panic dijawab 500 dalam ~0,1 detik, tidak ada yang tersimpan, request berikutnya jalan normal. Tes Worker 9/9; tanpa pengaman, tesnya gagal
     - [x] Gambar ke R2 dan Snapshot (2026-12-10): byte gambar disimpan di R2, database hanya menyimpan keterangannya (schema v32, aturan ADR 0012 tetap). Snapshot Daily 7/4/3, Manual 10, Pre-restore tidak pernah dihapus; restore memakai aturan Restore glosarium; Snapshot dari file masuk ke Akun kosong sama persis per karakter. Tes Worker 14/14, 331 tes di Durable Object hijau
     - [x] Zona waktu (2026-12-10): tiap database menyimpan zona IANA Akun (schema v31); hari backup dan riwayat Pomodoro ikut zona itu di Mac, Windows dan Durable Object. App desktop menyamakannya dengan zona Mac
-    - [ ] Audit `web`, ukuran wasm dan angka 5.000 Task, dokumentasi
+    - [x] Audit `web`, ukuran wasm dan angka 5.000 Task, dokumentasi (2026-12-11): website jadi antarmuka `web` dengan hak sama seperti app Mac, tiap Audit Entry mencatat Akun (schema v33). Akun 5.000 Task: command ~5 ms, halaman 100 baris ~4 ms, Snapshot 67 ms, Restore 279 ms (lokal). wasm 663 KB gzip dari batas 3 MB
+    - [ ] Han me-review dan memutuskan merge PR #71 (setelah #70)
   - [ ] Tiket 02–06
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 

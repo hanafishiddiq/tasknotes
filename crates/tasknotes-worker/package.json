@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/api.test.mjs"
+    "test": "node --test --test-concurrency=1 test/api.test.mjs",
+    "bench": "node test/bench.mjs"
   },
   "devDependencies": {
     "wrangler": "4.172.1"

@@ -24,9 +24,10 @@
 //!
 //! Sign-in is a stub until Ticket 02: a bearer token equal to the
 //! `TASKNOTES_DEV_TOKEN` secret, and the interface named by the
-//! `X-Tasknotes-Interface` header (`desktop`, the default, `cli` or `mcp`).
+//! `X-Tasknotes-Interface` header (`desktop`, the default, `web`, `cli` or
+//! `mcp`). Every Audit Entry names the database's own Account until then.
 //! Rows and the feed hold every Note, those excluded from AI too, so only
-//! the person's own devices (`desktop`) may read them.
+//! the person's own windows (`desktop` and `web`) may read them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -247,9 +248,15 @@ pub struct Account {
 }
 
 impl Account {
-    fn store(&self, interface: Interface) -> std::result::Result<TaskStore, TaskError> {
+    /// The Account's database, for `interface`, acting for `account`. Until
+    /// Ticket 02 the signed-in Account is the database's own.
+    fn store(
+        &self,
+        interface: Interface,
+        account: &str,
+    ) -> std::result::Result<TaskStore, TaskError> {
         let storage: JsValue = self.state.storage().as_raw().into();
-        TaskStore::on_durable_object(storage, interface)
+        TaskStore::on_durable_object(storage, interface)?.acting_account(account)
     }
 
     fn files(&self) -> Result<Bucket> {
@@ -259,7 +266,7 @@ impl Account {
     /// Takes today's Daily Snapshot if the Account has none yet, before the
     /// day's first change. A failure only means the next change tries again.
     async fn daily_snapshot(&self, account: &str) {
-        let Ok(store) = self.store(Interface::Desktop) else {
+        let Ok(store) = self.store(Interface::Desktop, account) else {
             return;
         };
         let Ok(zone) = store.time_zone() else {
@@ -415,7 +422,7 @@ impl Account {
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body.bytes().await?) else {
             return refused(&TaskError::SnapshotNotUsable);
         };
-        let desktop = match self.store(Interface::Desktop) {
+        let desktop = match self.store(Interface::Desktop, account) {
             Ok(desktop) => desktop,
             Err(error) => return refused(&error),
         };
@@ -767,6 +774,7 @@ fn interface_of(req: &Request) -> Option<Interface> {
         .as_deref()
     {
         None | Some("desktop") => Some(Interface::Desktop),
+        Some("web") => Some(Interface::Web),
         Some("cli") => Some(Interface::Cli),
         Some("mcp") => Some(Interface::Mcp),
         Some(_) => None,
@@ -788,10 +796,6 @@ impl DurableObject for Account {
         let Some(interface) = interface_of(&req) else {
             return refuse(400, "invalid_input", "Unknown interface");
         };
-        let store = match self.store(interface) {
-            Ok(store) => store,
-            Err(error) => return refused(&error),
-        };
         let path = req.path();
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let ["v1", "db", account, rest @ ..] = parts.as_slice() else {
@@ -801,7 +805,12 @@ impl DurableObject for Account {
             return refuse(404, "not_found", "No such address");
         };
         let account = account.to_string();
-        let own_device = interface == Interface::Desktop;
+        let store = match self.store(interface, &account) {
+            Ok(store) => store,
+            Err(error) => return refused(&error),
+        };
+        // The Mac app and the website: the person's own windows.
+        let own_device = interface.is_persons_own();
         let method = req.method();
         let changes = method != Method::Get;
         if changes && self.restoring.get() {

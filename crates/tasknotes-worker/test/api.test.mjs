@@ -456,3 +456,20 @@ test("a Snapshot made on a file loads into an empty Account byte for byte", asyn
   const broken = await call(`/v1/db/${newDb()}/import`, { method: "POST", body: { format: "other" } });
   assert.deepEqual([broken.status, broken.json.error.code], [400, "snapshot_not_usable"]);
 });
+
+test("the website is the person's own window, and every Audit Entry names the Account", async () => {
+  const db = newDb();
+  const made = await send(db, "create_task", { title: "Synthetic from the browser", description: "" }, "c-1", "web");
+  assert.equal(made.json.ok, true, JSON.stringify(made.json));
+  const rows = await call(`/v1/db/${db}/rows?table=audit_entries`, { as: "web" });
+  assert.equal(rows.status, 200);
+  const [entry] = rows.json.rows.map((r) => r.row);
+  assert.deepEqual([entry.interface, entry.account_id, entry.action], ["web", db, "task.create"]);
+  await send(db, "create_task", { title: "Synthetic by an agent", description: "" }, "c-2", "mcp");
+  const all = await call(`/v1/db/${db}/rows?table=audit_entries`);
+  assert.deepEqual(
+    all.json.rows.map((r) => [r.row.interface, r.row.account_id]).sort(),
+    [["mcp", db], ["web", db]],
+  );
+  assert.equal((await call(`/v1/db/${db}/snapshots`, { as: "web" })).status, 200);
+});

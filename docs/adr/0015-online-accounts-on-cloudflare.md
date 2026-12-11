@@ -62,7 +62,7 @@ A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with acce
   3. Removed name search uses `instr`, not LIKE.
   4. Integers are bound as decimal text and written `CAST(?N AS INTEGER)`, so every i64 is exact.
   5. The storage layer neither unwraps nor panics. The domain code has one `expect`: it reads the Style allow-list that is compiled into the binary, and a test checks that list. Slice indexing is not audited. A panic that still happens is caught by the Worker (see "The Worker", panic guard).
-- **Native only.** These stay native, until Snapshots on R2 replace them (ADR 0020): file Backups and restore, exports written to files, the AI access file and the upgrade lock.
+- **Native only.** These stay native: file Backups and restore, exports written to files, the AI access file and the upgrade lock. Online, Snapshots in R2 do the work of the first two (ADR 0020, built in Ticket 01).
 - **Proof.** One scenario, `tasknotes_core::conformance`, runs on a file (`tests/conformance.rs`) and inside a Durable Object in Miniflare (`crates/tasknotes-do-harness`). Both runs must produce the same report, line for line.
 - **The whole suite runs online too (2026-12-10).** The core's integration tests open their database through one seam, `tests/support` (`TestDb`). The harness's `build.rs` brings them into a Durable Object. Each test then runs in a fresh object, in Miniflare.
   - 310 run there, and 105 stay native-only. Each of those carries `#[cfg(not(target_arch = "wasm32"))]` and a reason: file Backups, upgrades of older files, exports to files, the AI access file, a clock that must move between two writes, and several writers at once.
@@ -95,4 +95,18 @@ A throwaway Durable Object confirmed `transactionSync` from Rust, FTS5 with acce
 - **Used.** Daily Backups (Snapshots later, ADR 0020) and the Pomodoro history read their days from it. A Pomodoro session still keeps its own UTC offset from the device it ran on; only a session stored before schema v23, which has none, falls on the Account's zone. Overdue marks stay in the window.
 - **Set.** `set_time_zone` (a command, desktop only, with a revision check) takes only a known IANA name. A file starts in the Mac's own zone and a Durable Object in UTC; the desktop app gives the Account its Mac's zone whenever the two differ (each backup check), so a file's days stay where they were. Ticket 02 sets it from the device that signs in.
 - **Cost.** The bundled database adds about 300 KB to the Worker's wasm (1,745,746 bytes, 578,910 gzipped).
+
+### Images, Snapshots and the website's interface (Ticket 01, 2026-12-10/11)
+
+- **R2.** The Worker binds one bucket as `FILES`. Image bytes sit at `accounts/<account>/images/<id>`, and Snapshots at `accounts/<account>/snapshots/<id>.json`. In `wrangler dev` this is Miniflare's local bucket. ADR 0020's Implementation note has the details.
+- **`web` (schema v33).** The website is an interface of its own, with the rights of the person's own window (`Interface::is_persons_own`): it sees private Notes, decides Bulk Changes and may restore. The CHECK constraints of `audit_entries` and `bulk_requests` accept it. SQLite cannot change a CHECK in place, so the migration rebuilds both tables from their own definitions. Rows, append numbers, indexes and triggers are kept, and a test upgrades a v32 file with data.
+- **The acting Account.** Every Audit Entry gets `account_id`. A store acts for an Account through `TaskStore::acting_account`; on a file used without an Account the column stays NULL. Until Ticket 02 the Worker names the database's own Account. The Agent Key name comes with Agent Keys (Ticket 02, ADR 0018).
+- **The 5,000-Task numbers (`npm run bench`, `wrangler dev`, loopback).**
+  - A command: median 5 ms, p95 under 10 ms.
+  - A page of 100 rows: median 3.9 ms.
+  - Every Task row for a new copy: 71 ms.
+  - A Manual Snapshot: 67 ms (3.9 MB).
+  - A Restore: 279 ms.
+  - The wasm: 663 KB gzipped (613 KB after `wasm-opt -Oz`), against 3 MB.
+  - Ticket 01's Comments have the full table.
 

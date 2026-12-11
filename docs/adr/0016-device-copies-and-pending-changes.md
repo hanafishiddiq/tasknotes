@@ -59,4 +59,8 @@ Ticket 01, 2026-12-10: the server half, in `tasknotes-core` (`src/commands.rs`, 
   - The native suite has 14 tests for commands and the feed, among them a test that every table is fed or named as kept apart, with all its triggers.
   - The conformance scenario sends commands on both backends and compares the feed entry by entry.
   - A mutation that stops a Durable Object rehearsal from rolling back makes the harness fail.
+- **Later in Ticket 01 (2026-12-10).**
+  - The Account's settings (`account_settings`, schema v31) are fed too, as the first table, which makes 17.
+  - An image added online is the command `add_stored_task_image`, sent by the Worker once the bytes are in R2. Its feed row carries the size and SHA-256, never the bytes.
+  - A Snapshot restore and a load into an empty Account call `mark_feed_restored` inside their own transaction, and keep `last_seq`. Every copy then gets `resync`, as the Worker test of a restore shows.
 

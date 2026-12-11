@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Step 0 is done with a **go** verdict, which the owner accepted on 2026-12-09 together with its five design rules ("Yes, go on to step 1").
 
-**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, the Worker API with its panic guard, the time zone, images in R2 and Snapshots done; audit `web` and the 5,000-Task numbers not started)
+**Implementation:** in progress (Step 0, the storage seam with the full suite on the Durable Object, migrations, commands and feed, the Worker API with its panic guard, the time zone, images in R2, Snapshots, audit `web`, the 5,000-Task numbers and the documentation done; the owner's review is what remains)
 
 ## Step 0: go/no-go (stop and report before step 1)
 
@@ -40,11 +40,11 @@ Write the results to the ticket's Comments with the evidence (commands, output).
   - A Snapshot can also be made from a rusqlite database (the pre-Account move in Ticket 03 uses it) and restored into an empty Account byte for byte, revisions kept.
   - Restore keeps the glossary's Restore rules: Audit Entries since the Snapshot kept, Exclude from AI as now, decided Bulk Changes decided, new revisions.
   - A test restores a synthetic Account and compares it with the original.
-- [ ] **Audit.** Audit Entries carry the Account id, and Audit Entries and Bulk Changes accept the `web` interface: a migration rebuilds the CHECK constraints in `audit.rs` (`interface`) and `bulk.rs` (`requested_by`, both constraints).
-- [ ] **Evidence.**
+- [x] **Audit.** Audit Entries carry the Account id, and Audit Entries and Bulk Changes accept the `web` interface: a migration rebuilds the CHECK constraints in `audit.rs` (`interface`) and `bulk.rs` (`requested_by`, both constraints).
+- [x] **Evidence.**
   - Measured on a synthetic 5,000-Task Account in `wrangler dev`: a command round trip and a page read, with the numbers recorded.
   - `wasm-opt` size of the Worker recorded against the Workers size limit.
-- [ ] **Documentation.** ADR 0015/0016/0020 get an "Implementation" note, and README gets a section on the Worker.
+- [x] **Documentation.** ADR 0015/0016/0020 get an "Implementation" note, and README gets a section on the Worker.
 
 ## Comments
 
@@ -348,10 +348,7 @@ cd ../tasknotes-do-harness && npm test
 
 **A flaky test, fixed.** One full run inside Durable Objects failed `sort_across_status::newest_keeps_the_three_groups`; alone it passed 6 times out of 6. Its six Tasks were made back to back, and two made within one millisecond tie on `created_at` and fall back to their random ids. The fixture now gives each Task its own `created_at`, a second apart. CI then failed `difficulty::filtering_by_difficulty_keeps_only_that_level` the same way, and more than 30 test files order Tasks by when they were made. So the harness now fixes the cause instead: while a test runs, `Date.now()` never answers the same millisecond twice (the real time, or one past its last answer). This matches the real Worker, where each write is its own request and time moves between them. Three full runs after that: 316 passed, 0 failed, each time. The same tie can still happen to a person who makes two Tasks within one millisecond (Newest then orders them by id); that is unchanged and outside this ticket.
 
-**Still open in this ticket:**
-- audit `web`;
-- the 5,000-Task numbers;
-- ADR 0015/0016 notes.
+**Still open in this ticket:** audit `web`, the 5,000-Task numbers and the ADR 0015/0016 notes; done on 2026-12-11, below.
 
 ### 2026-12-10 · Images in R2 and Snapshots
 
@@ -386,3 +383,40 @@ cd ../tasknotes-do-harness && npm test
 **Evidence (all local, synthetic data):** core 511 natively, with conformance (recorded again for v32). Inside Durable Objects: 331 passed, 0 failed, 109 native-only; the conformance report matches (28 lines). Worker API 14 of 14. CLI 71, MCP 55, e2e 8, bench 3; Tauri crate 92 tests. Clippy has 0 errors on native and wasm32; fmt has 0 diffs. The Worker's wasm is now 2,003,280 bytes (661,826 gzipped), up from 1,745,746.
 
 **Not proven by a test.** The Worker deletes the orphan bytes of a refused upload from R2. The test sees only that no row names them (`404`), not the R2 object itself.
+
+### 2026-12-11 · Audit `web`, the 5,000-Task numbers, documentation
+
+**Audit (schema v33).**
+- **`web`.** `Interface::Web` is the website. `Interface::is_persons_own` (desktop and web) replaces the four places that asked "is this the desktop?": private Notes, approving Bulk Changes, emptying a List or folder without approval, and `require_desktop`. It also decides which interface a Bulk Change is applied for. The website may restore.
+- **The rebuild.** The CHECKs of `audit_entries` (`interface` and `requested_by`) and `bulk_requests` (`requested_by`) now accept `web`. SQLite cannot change a CHECK in place, so `rebuild_with` rebuilds each table from its own stored definition, with exactly the expected text replaced. It keeps every row (append numbers included) and recreates the table's indexes and triggers (append-only, feed) from their own SQL. A definition that already holds the new text keeps it, and one that holds neither the old nor the new text is refused.
+- **The Account.** `audit_entries.account_id` names the Account that acted. It is set through `TaskStore::acting_account(id)` (1–64 letters, digits, `-`, `_`) and is NULL on a file used without an Account. Restores and carried-over entries keep it. The Worker names the database's own Account until Ticket 02, and accepts `X-Tasknotes-Interface: web`, which reads rows, the feed and Snapshots like `desktop`.
+- **Tests.**
+  - `tests/audit_web.rs` (3 tests, both backends): the website's rights, the acting Account (also on a refusal), and a restore by the website.
+  - `schema_meta.rs` upgrades a v32 file with Audit Entries and a pending Bulk Change. The v32 constraint refuses `web` before the upgrade. After it, every row and append number is unchanged, the website approves, and the append-only and feed triggers are back.
+  - The Worker test checks `interface` and `account_id` in the fed rows.
+  - The older-Backup fixture in `backup_restore.rs` now also drops `account_id`, as it already dropped `requested_by`.
+
+**The 5,000-Task numbers** (`npm run bench`, `wrangler dev` on the owner's Mac, Miniflare, release build, synthetic data, HTTP over loopback):
+
+| Measure | Result |
+|---|---|
+| Filling 5,000 Tasks through commands | 26 s, 5.2 ms a command |
+| `create_task` on the full Account (200) | median 5.0 ms, p95 7.6 ms, max 19 ms |
+| `change_task` on an older Task (200) | median 5.1 ms, p95 9.2 ms, max 14.1 ms |
+| A page of 100 rows anywhere in `tasks` (100) | median 3.9 ms, p95 8.6 ms, max 14.6 ms |
+| Every Task row, in pages of 500 (5,200 rows) | 71 ms |
+| A Manual Snapshot, into R2 | 67 ms, 3,852,391 bytes |
+| Restoring it | 279 ms |
+
+These numbers leave out the network and the real Durable Object host. A device far from Cloudflare adds its own round trip to each command; the ADR 0016 budget is met by answering from the Device Copy, not by this round trip.
+
+**Size.** worker-build's wasm is 2,008,310 bytes, 663,505 gzipped. With `wasm-opt -Oz` (binaryen 133, the one worker-build downloads) it is 1,595,292 bytes, 613,139 gzipped. The Workers limit is 3 MB gzipped on the free plan and 10 MB on paid plans.
+
+**Documentation.**
+- ADR 0015: "Images, Snapshots and the website's interface".
+- ADR 0016: the Account's settings are fed, images are recorded by command, and Snapshot restores mark the feed.
+- ADR 0020: its Implementation note.
+- README: the routes, `web`, the bench.
+
+**Evidence (all local, synthetic data):** core 516 natively, with conformance (recorded again for v33). Inside Durable Objects: 334 passed, 0 failed, 110 native-only; the conformance report matches (28 lines). Worker API 15 of 15. CLI 71, MCP 55, e2e 8, bench 3; Tauri crate 92 tests. Clippy has 0 errors on native and wasm32 (the Worker with and without `panic-probe`); fmt has 0 diffs.
+

@@ -72,9 +72,11 @@ Online Accounts (ADR 0015, 0016) run each Account's database as a SQLite-backed 
 
 Until Ticket 02 brings Google sign-in, sign-in is a stub:
 - a bearer token equal to the `TASKNOTES_DEV_TOKEN` secret, kept in a local `.dev.vars` that is never committed;
-- an `X-Tasknotes-Interface` header: `desktop` (the default), `cli` or `mcp`.
+- an `X-Tasknotes-Interface` header: `desktop` (the default), `web`, `cli` or `mcp`. `web` is the website, with the same rights as the Mac app.
 
-Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
+Every Audit Entry names the Account that acted; until Ticket 02 that is the database's own.
+
+Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` and `web` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
 
 A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}}` at once and saves nothing (`src/entry.mjs`); the next request runs normally. Each database keeps the Account's IANA time zone (`set_time_zone`), which decides its calendar days.
 
@@ -82,6 +84,7 @@ Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo insta
 
 ```bash
 cd crates/tasknotes-worker && npm install && npm test   # the API, in wrangler dev
+npm run bench                                          # the 5,000-Task numbers, in wrangler dev
 cd ../tasknotes-do-harness && npm install && npm test   # the core inside a Durable Object, compared with a file
 ```
 
