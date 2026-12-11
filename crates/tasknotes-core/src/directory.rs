@@ -1,0 +1,587 @@
+//! The Directory of Accounts (batch 6, ADR 0017): who has an Account, the
+//! Sign-up Limit and the Waitlist, the sign-ins in progress and the
+//! sessions. Online it is one Durable Object of its own, apart from every
+//! Account's database; natively it is a file, for the tests.
+//!
+//! - A Google sign-in (an identity the Worker has already checked with
+//!   Google) opens the Account with that Google subject id, or creates one
+//!   while there are fewer Accounts than the Sign-up Limit. Past the limit it
+//!   creates nothing and puts the address on the Waitlist, once.
+//! - A session is a random token (`tns_` and 64 hex digits) the client keeps.
+//!   The Directory keeps only its SHA-256, so a copy of the Directory signs
+//!   no one in. A session used within 30 days keeps going for 30 more.
+//! - A sign-in in progress (state, nonce and PKCE verifier) is used once,
+//!   within 10 minutes.
+//!
+//! No Task, List or Note is ever here: the Directory knows people, not
+//! their content.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::db::{Connection, OptionalExtension, Transaction, params};
+
+/// A session not used for this many days is over.
+pub const SESSION_DAYS: i64 = 30;
+/// Each Account's storage quota until the Operator changes it: 1 GB.
+pub const DEFAULT_QUOTA_BYTES: i64 = 1024 * 1024 * 1024;
+/// The Sign-up Limit of a new Directory: only the Operator, until a client
+/// can use an Account (ADR 0017).
+pub const FIRST_SIGNUP_LIMIT: u32 = 1;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const SIGN_IN_MS: i64 = 10 * 60 * 1000;
+/// A session's expiry and last use are written at most this often, so a
+/// busy window does not write the Directory on every request.
+const TOUCH_MS: i64 = 60 * 60 * 1000;
+const DISPLAY_NAME_MAX: usize = 60;
+const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DirectoryError {
+    #[error("This Google account has no verified email address")]
+    EmailNotVerified,
+    #[error("This sign-in has expired; start again")]
+    SignInExpired,
+    #[error("A display name is 1 to 60 characters, without tabs or line breaks")]
+    InvalidDisplayName,
+    #[error("No such Account")]
+    NoSuchAccount,
+    #[error("The Directory could not be read or written")]
+    Storage(#[from] crate::db::Error),
+    #[error("No secure random numbers are available")]
+    Random,
+}
+
+impl DirectoryError {
+    /// The stable code clients match on.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::EmailNotVerified => "email_not_verified",
+            Self::SignInExpired => "sign_in_expired",
+            Self::InvalidDisplayName => "invalid_input",
+            Self::NoSuchAccount => "not_found",
+            Self::Storage(_) | Self::Random => "storage_unavailable",
+        }
+    }
+}
+
+/// Who Google says signed in. The Worker fills it only from an ID token it
+/// received from Google itself, with its audience, issuer, expiry and nonce
+/// checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleIdentity {
+    /// Google's `sub`: stable for the life of the Google account.
+    pub subject: String,
+    pub email: String,
+    pub email_verified: bool,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub time_zone: Option<String>,
+    pub created_at: i64,
+    pub last_active_at: i64,
+    pub quota_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SignIn {
+    Created(AccountInfo),
+    Opened(AccountInfo),
+    /// Nothing was created; the address is on the Waitlist.
+    Waitlisted {
+        limit: u32,
+    },
+}
+
+impl SignIn {
+    pub fn account(&self) -> Option<&AccountInfo> {
+        match self {
+            Self::Created(account) | Self::Opened(account) => Some(account),
+            Self::Waitlisted { .. } => None,
+        }
+    }
+
+    /// What the person is told when no Account was made for them.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Waitlisted { limit: 1 } => {
+                Some("Tasknotes is limited to 1 person for now".into())
+            }
+            Self::Waitlisted { limit } => {
+                Some(format!("Tasknotes is limited to {limit} people for now"))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitlistEntry {
+    pub email: String,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    /// The website's cookie.
+    Web,
+    /// A desktop app's session, kept in the OS keychain.
+    Device,
+}
+
+impl SessionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Device => "device",
+        }
+    }
+
+    fn parse(kind: &str) -> Self {
+        if kind == "device" {
+            Self::Device
+        } else {
+            Self::Web
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub account_id: String,
+    pub kind: SessionKind,
+}
+
+/// What one Google sign-in carries from its start to Google's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSignIn {
+    /// Sent to Google and back; it also names this sign-in here.
+    pub state: String,
+    /// Google puts it in the ID token, tying the token to this sign-in.
+    pub nonce: String,
+    /// PKCE: only its SHA-256 goes to Google before the code comes back.
+    pub verifier: String,
+    /// A desktop app's loopback port, for a desktop sign-in.
+    pub loopback_port: Option<u16>,
+}
+
+pub struct Directory {
+    conn: Connection,
+}
+
+impl Directory {
+    /// The Directory in a file (natively: the tests).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open(path: &std::path::Path) -> Result<Self, DirectoryError> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(crate::tasks::BUSY_TIMEOUT)?;
+        Self::with(conn)
+    }
+
+    /// The Directory Durable Object's own storage (`ctx.storage`).
+    #[cfg(target_arch = "wasm32")]
+    pub fn on_durable_object(storage: wasm_bindgen::JsValue) -> Result<Self, DirectoryError> {
+        Self::with(crate::db::Database::from_storage(storage).connect()?)
+    }
+
+    fn with(conn: Connection) -> Result<Self, DirectoryError> {
+        conn.enable_foreign_keys()?;
+        conn.write_transaction(migrate)?;
+        Ok(Self { conn })
+    }
+
+    /// Opens or creates the Account of a Google sign-in, or puts it on the
+    /// Waitlist when the Sign-up Limit is reached.
+    pub fn sign_in(&self, who: &GoogleIdentity, now: i64) -> Result<SignIn, DirectoryError> {
+        if !who.email_verified {
+            return Err(DirectoryError::EmailNotVerified);
+        }
+        let email = who.email.trim().to_lowercase();
+        self.conn.write_transaction(|tx| {
+            let known: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM accounts WHERE google_subject = ?1",
+                    params![who.subject],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = known {
+                tx.execute(
+                    "UPDATE accounts SET email = ?2, last_active_at = ?3 WHERE id = ?1",
+                    params![id, email, now],
+                )?;
+                return Ok(SignIn::Opened(account_in(tx, &id)?));
+            }
+            let accounts: i64 =
+                tx.query_row("SELECT count(*) FROM accounts", params![], |row| row.get(0))?;
+            if let Some(limit) = signup_limit_in(tx)?
+                && accounts >= i64::from(limit)
+            {
+                tx.execute(
+                    "INSERT INTO waitlist (email, added_at) VALUES (?1, ?2)
+                     ON CONFLICT(email) DO NOTHING",
+                    params![email, now],
+                )?;
+                return Ok(SignIn::Waitlisted { limit });
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let display_name = who
+                .name
+                .as_deref()
+                .and_then(|name| display_name(name).ok())
+                .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_owned());
+            tx.execute(
+                "INSERT INTO accounts (id, google_subject, email, display_name,
+                     created_at, last_active_at, quota_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+                params![
+                    id,
+                    who.subject,
+                    email,
+                    display_name,
+                    now,
+                    DEFAULT_QUOTA_BYTES
+                ],
+            )?;
+            tx.execute("DELETE FROM waitlist WHERE email = ?1", params![email])?;
+            Ok(SignIn::Created(account_in(tx, &id)?))
+        })
+    }
+
+    pub fn account(&self, id: &str) -> Result<AccountInfo, DirectoryError> {
+        self.conn.write_transaction(|tx| account_in(tx, id))
+    }
+
+    /// Every Account, oldest first.
+    pub fn accounts(&self) -> Result<Vec<AccountInfo>, DirectoryError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at, id"
+        ))?;
+        Ok(stmt
+            .query_map(params![], account_row)?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_display_name(&self, id: &str, name: &str) -> Result<AccountInfo, DirectoryError> {
+        let name = display_name(name)?;
+        self.conn.write_transaction(|tx| {
+            let changed = tx.execute(
+                "UPDATE accounts SET display_name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+            if changed == 0 {
+                return Err(DirectoryError::NoSuchAccount);
+            }
+            account_in(tx, id)
+        })
+    }
+
+    /// `None`: no limit.
+    pub fn signup_limit(&self) -> Result<Option<u32>, DirectoryError> {
+        self.conn.write_transaction(signup_limit_in)
+    }
+
+    pub fn set_signup_limit(&self, limit: Option<u32>) -> Result<(), DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            tx.execute(
+                "UPDATE directory_meta SET signup_limit = ?1 WHERE id = 1",
+                params![limit.map(i64::from)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Oldest first.
+    pub fn waitlist(&self) -> Result<Vec<WaitlistEntry>, DirectoryError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT email, added_at FROM waitlist ORDER BY added_at, email")?;
+        Ok(stmt
+            .query_map(params![], |row| {
+                Ok(WaitlistEntry {
+                    email: row.get(0)?,
+                    added_at: row.get(1)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Starts a Google sign-in; a desktop sign-in names its loopback port.
+    pub fn begin_sign_in(
+        &self,
+        loopback_port: Option<u16>,
+        now: i64,
+    ) -> Result<PendingSignIn, DirectoryError> {
+        let pending = PendingSignIn {
+            state: random_hex(32)?,
+            nonce: random_hex(32)?,
+            verifier: random_hex(32)?,
+            loopback_port,
+        };
+        self.conn.write_transaction(|tx| {
+            tx.execute(
+                "DELETE FROM pending_sign_ins WHERE expires_at < ?1",
+                params![now],
+            )?;
+            tx.execute(
+                "INSERT INTO pending_sign_ins (state_hash, nonce, verifier, loopback_port, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    hash(&pending.state),
+                    pending.nonce,
+                    pending.verifier,
+                    loopback_port.map(i64::from),
+                    now + SIGN_IN_MS
+                ],
+            )?;
+            Ok(pending)
+        })
+    }
+
+    /// The sign-in `state` names, taken so that it is never used again.
+    pub fn take_sign_in(&self, state: &str, now: i64) -> Result<PendingSignIn, DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            let state_hash = hash(state);
+            let found = tx
+                .query_row(
+                    "SELECT nonce, verifier, loopback_port, expires_at
+                     FROM pending_sign_ins WHERE state_hash = ?1",
+                    params![state_hash],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            tx.execute(
+                "DELETE FROM pending_sign_ins WHERE state_hash = ?1",
+                params![state_hash],
+            )?;
+            match found {
+                Some((nonce, verifier, port, expires_at)) if now <= expires_at => {
+                    Ok(PendingSignIn {
+                        state: state.to_owned(),
+                        nonce,
+                        verifier,
+                        loopback_port: port.and_then(|port| u16::try_from(port).ok()),
+                    })
+                }
+                _ => Err(DirectoryError::SignInExpired),
+            }
+        })
+    }
+
+    /// A new session for `account_id`; the token is returned once.
+    pub fn start_session(
+        &self,
+        account_id: &str,
+        kind: SessionKind,
+        now: i64,
+    ) -> Result<String, DirectoryError> {
+        let token = format!("tns_{}", random_hex(32)?);
+        self.conn.write_transaction(|tx| {
+            account_in(tx, account_id)?;
+            tx.execute("DELETE FROM sessions WHERE expires_at < ?1", params![now])?;
+            tx.execute(
+                "INSERT INTO sessions (token_hash, account_id, kind, created_at, used_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                params![
+                    hash(&token),
+                    account_id,
+                    kind.as_str(),
+                    now,
+                    now + SESSION_DAYS * DAY_MS
+                ],
+            )?;
+            Ok(token)
+        })
+    }
+
+    /// The live session `token` names, kept going for another 30 days.
+    pub fn session(&self, token: &str, now: i64) -> Result<Option<Session>, DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            let token_hash = hash(token);
+            let found = tx
+                .query_row(
+                    "SELECT account_id, kind, used_at, expires_at FROM sessions
+                     WHERE token_hash = ?1",
+                    params![token_hash],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((account_id, kind, used_at, expires_at)) = found else {
+                return Ok(None);
+            };
+            if now > expires_at {
+                tx.execute(
+                    "DELETE FROM sessions WHERE token_hash = ?1",
+                    params![token_hash],
+                )?;
+                return Ok(None);
+            }
+            if now - used_at >= TOUCH_MS {
+                tx.execute(
+                    "UPDATE sessions SET used_at = ?2, expires_at = ?3 WHERE token_hash = ?1",
+                    params![token_hash, now, now + SESSION_DAYS * DAY_MS],
+                )?;
+                tx.execute(
+                    "UPDATE accounts SET last_active_at = max(last_active_at, ?2) WHERE id = ?1",
+                    params![account_id, now],
+                )?;
+            }
+            Ok(Some(Session {
+                account_id,
+                kind: SessionKind::parse(&kind),
+            }))
+        })
+    }
+
+    /// Signs that session out; an unknown token changes nothing.
+    pub fn end_session(&self, token: &str) -> Result<(), DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            tx.execute(
+                "DELETE FROM sessions WHERE token_hash = ?1",
+                params![hash(token)],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+fn migrate(tx: &Transaction) -> Result<(), DirectoryError> {
+    let version: Option<i64> = if tx.has_table("directory_meta")? {
+        tx.query_row(
+            "SELECT version FROM directory_meta WHERE id = 1",
+            params![],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    if version.is_some_and(|version| version >= SCHEMA_VERSION) {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE directory_meta (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             version INTEGER NOT NULL,
+             signup_limit INTEGER CHECK (signup_limit IS NULL OR signup_limit >= 0)
+         );
+         CREATE TABLE accounts (
+             id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
+             google_subject TEXT NOT NULL UNIQUE CHECK (length(google_subject) BETWEEN 1 AND 255),
+             email TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 320),
+             display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 60),
+             time_zone TEXT CHECK (time_zone IS NULL OR length(time_zone) BETWEEN 1 AND 64),
+             created_at INTEGER NOT NULL,
+             last_active_at INTEGER NOT NULL,
+             quota_bytes INTEGER NOT NULL CHECK (quota_bytes >= 0)
+         );
+         CREATE TABLE waitlist (
+             email TEXT PRIMARY KEY CHECK (length(email) BETWEEN 3 AND 320),
+             added_at INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE sessions (
+             token_hash TEXT PRIMARY KEY CHECK (length(token_hash) = 64),
+             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             kind TEXT NOT NULL CHECK (kind IN ('web', 'device')),
+             created_at INTEGER NOT NULL,
+             used_at INTEGER NOT NULL,
+             expires_at INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX sessions_account ON sessions(account_id);
+         CREATE TABLE pending_sign_ins (
+             state_hash TEXT PRIMARY KEY CHECK (length(state_hash) = 64),
+             nonce TEXT NOT NULL,
+             verifier TEXT NOT NULL,
+             loopback_port INTEGER CHECK (loopback_port IS NULL OR loopback_port BETWEEN 1 AND 65535),
+             expires_at INTEGER NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    tx.execute(
+        "INSERT INTO directory_meta (id, version, signup_limit) VALUES (1, ?1, ?2)",
+        params![SCHEMA_VERSION, i64::from(FIRST_SIGNUP_LIMIT)],
+    )?;
+    Ok(())
+}
+
+const ACCOUNT_COLUMNS: &str =
+    "id, email, display_name, time_zone, created_at, last_active_at, quota_bytes";
+
+fn account_row(row: &crate::db::Row) -> crate::db::Result<AccountInfo> {
+    Ok(AccountInfo {
+        id: row.get(0)?,
+        email: row.get(1)?,
+        display_name: row.get(2)?,
+        time_zone: row.get(3)?,
+        created_at: row.get(4)?,
+        last_active_at: row.get(5)?,
+        quota_bytes: row.get(6)?,
+    })
+}
+
+fn account_in(tx: &Transaction, id: &str) -> Result<AccountInfo, DirectoryError> {
+    tx.query_row(
+        &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
+        params![id],
+        account_row,
+    )
+    .optional()?
+    .ok_or(DirectoryError::NoSuchAccount)
+}
+
+fn signup_limit_in(tx: &Transaction) -> Result<Option<u32>, DirectoryError> {
+    let limit: Option<i64> = tx.query_row(
+        "SELECT signup_limit FROM directory_meta WHERE id = 1",
+        params![],
+        |row| row.get(0),
+    )?;
+    Ok(limit.map(|limit| u32::try_from(limit).unwrap_or(u32::MAX)))
+}
+
+fn display_name(name: &str) -> Result<String, DirectoryError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > DISPLAY_NAME_MAX
+        || name.chars().any(char::is_control)
+    {
+        return Err(DirectoryError::InvalidDisplayName);
+    }
+    Ok(name.to_owned())
+}
+
+/// SHA-256 of a secret, lowercase hex: what the Directory keeps of it.
+fn hash(secret: &str) -> String {
+    hex(&Sha256::digest(secret.as_bytes()))
+}
+
+/// `bytes` secure random bytes as lowercase hex.
+fn random_hex(bytes: usize) -> Result<String, DirectoryError> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).map_err(|_| DirectoryError::Random)?;
+    Ok(hex(&buf))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

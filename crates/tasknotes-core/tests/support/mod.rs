@@ -70,6 +70,16 @@ pub fn open_as(db: &TestDb, interface: Interface) -> Result<TaskStore, TaskError
     return TaskStore::on_durable_object(db.storage.clone(), interface);
 }
 
+/// Opens the database as the Directory of Accounts (batch 6, Ticket 02).
+pub fn open_directory(
+    db: &TestDb,
+) -> Result<tasknotes_core::directory::Directory, tasknotes_core::directory::DirectoryError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return tasknotes_core::directory::Directory::open(&db.path());
+    #[cfg(target_arch = "wasm32")]
+    return tasknotes_core::directory::Directory::on_durable_object(db.storage.clone());
+}
+
 /// A raw connection, to read or change rows the way no interface would.
 pub fn sql(db: &TestDb) -> SqlResult<Connection> {
     #[cfg(not(target_arch = "wasm32"))]

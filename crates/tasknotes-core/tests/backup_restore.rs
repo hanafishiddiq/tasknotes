@@ -715,7 +715,9 @@ fn every_write_transaction_checks_the_restore_epoch() {
     assert!(opened[0].starts_with("tasks.rs:"), "{opened:?}");
     assert_eq!(
         raw.into_iter().collect::<Vec<_>>(),
-        ["backup.rs", "commands.rs", "tasks.rs"],
+        // `directory.rs` opens the Directory of Accounts, a database of its
+        // own that is never restored and has no epoch (batch 6, Ticket 02).
+        ["backup.rs", "commands.rs", "directory.rs", "tasks.rs"],
         "a connection that skips connect() skips the epoch check"
     );
 }

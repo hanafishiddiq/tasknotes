@@ -95,6 +95,7 @@ pub mod commands;
 pub mod conformance;
 mod custom_order;
 pub mod db;
+pub mod directory;
 pub mod export;
 pub mod links;
 mod manual_order;
