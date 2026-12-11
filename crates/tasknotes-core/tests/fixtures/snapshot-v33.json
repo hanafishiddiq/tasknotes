@@ -1,0 +1,537 @@
+{
+  "images": {
+    "04ac43cf-bfe9-44ba-91b3-49d63b70f303": [
+      137,
+      80,
+      78,
+      71,
+      13,
+      10,
+      26,
+      10,
+      0,
+      0,
+      0,
+      13
+    ]
+  },
+  "snapshot": {
+    "format": "tasknotes-snapshot",
+    "format_version": 1,
+    "images": [
+      {
+        "createdAt": 1796999767219,
+        "id": "04ac43cf-bfe9-44ba-91b3-49d63b70f303",
+        "mediaType": "image/png",
+        "sha256": "218ad85a233eff829618a6865ab681222b734c62d35a32b3eabd5c37d8945f86",
+        "size": 12,
+        "taskId": "d65b3818-40bc-4a3e-a5b3-88b37b33d043"
+      }
+    ],
+    "schema_version": 33,
+    "tables": [
+      {
+        "name": "lists",
+        "rows": [
+          {
+            "color": null,
+            "created_at": 1796999767182,
+            "icon": null,
+            "id": "46e02b3d-e192-49b4-b268-5d2193c79fde",
+            "name": "Synthetic inner",
+            "parent_id": "edb74dfe-7900-416a-ac35-851eb2917bd8",
+            "position": 1,
+            "removed_at": null,
+            "revision": 1,
+            "updated_at": 1796999767182
+          },
+          {
+            "color": null,
+            "created_at": 1796999767175,
+            "icon": null,
+            "id": "edb74dfe-7900-416a-ac35-851eb2917bd8",
+            "name": "Synthetic top",
+            "parent_id": null,
+            "position": 1,
+            "removed_at": null,
+            "revision": 1,
+            "updated_at": 1796999767175
+          }
+        ]
+      },
+      {
+        "name": "note_folders",
+        "rows": [
+          {
+            "color": null,
+            "created_at": 1796999767229,
+            "icon": null,
+            "id": "f063edc5-ab6d-48c2-9619-0461a2642ba0",
+            "name": "Synthetic folder",
+            "name_fold": "synthetic folder",
+            "parent_id": null,
+            "position": 1,
+            "removed_at": null,
+            "revision": 1,
+            "updated_at": 1796999767229
+          }
+        ]
+      },
+      {
+        "name": "tags",
+        "rows": [
+          {
+            "fold": "home",
+            "name": "home"
+          },
+          {
+            "fold": "wood",
+            "name": "Wood"
+          }
+        ]
+      },
+      {
+        "name": "tasks",
+        "rows": [
+          {
+            "created_at": 1796999767256,
+            "description": "",
+            "difficulty": null,
+            "due_date": null,
+            "id": "05eb43ec-bede-4c21-a961-3f9af3278b7e",
+            "list_id": null,
+            "next_step": "",
+            "position": 0,
+            "previous_incomplete_progress": 0,
+            "priority": "medium",
+            "progress": 0,
+            "removed_at": 1796999767290,
+            "revision": 2,
+            "status": "ready",
+            "title": "Synthetic doomed",
+            "updated_at": 1796999767290,
+            "wont_do": 0,
+            "wont_do_from": null
+          },
+          {
+            "created_at": 1796999767262,
+            "description": "",
+            "difficulty": null,
+            "due_date": null,
+            "id": "3530771b-20dd-4a6a-ab55-99755344e926",
+            "list_id": null,
+            "next_step": "",
+            "position": -1,
+            "previous_incomplete_progress": 0,
+            "priority": "medium",
+            "progress": 0,
+            "removed_at": null,
+            "revision": 1,
+            "status": "ready",
+            "title": "Synthetic inbox",
+            "updated_at": 1796999767262,
+            "wont_do": 0,
+            "wont_do_from": null
+          },
+          {
+            "created_at": 1796999767184,
+            "description": "Synthetic notes, café",
+            "difficulty": null,
+            "due_date": null,
+            "id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "list_id": "46e02b3d-e192-49b4-b268-5d2193c79fde",
+            "next_step": "Synthetic: sand it",
+            "position": 0,
+            "previous_incomplete_progress": 40,
+            "priority": "medium",
+            "progress": 40,
+            "removed_at": null,
+            "revision": 3,
+            "status": "in_progress",
+            "title": "Synthetic shelf",
+            "updated_at": 1796999767208,
+            "wont_do": 0,
+            "wont_do_from": null
+          }
+        ]
+      },
+      {
+        "name": "notes",
+        "rows": [
+          {
+            "created_at": 1796999767232,
+            "exclude_from_ai": 0,
+            "folder_id": "f063edc5-ab6d-48c2-9619-0461a2642ba0",
+            "id": "00355a5b-c180-4939-b8d6-d2c68d083a76",
+            "markdown": "# Synthetic plan\n\nMeasure twice",
+            "pinned": 0,
+            "removed_at": null,
+            "revision": 1,
+            "title": "Synthetic plan",
+            "updated_at": 1796999767232
+          },
+          {
+            "created_at": 1796999767244,
+            "exclude_from_ai": 1,
+            "folder_id": null,
+            "id": "a670c24d-1a35-42cd-9873-e3b196a23352",
+            "markdown": "# Synthetic diary",
+            "pinned": 0,
+            "removed_at": null,
+            "revision": 1,
+            "title": "Synthetic diary",
+            "updated_at": 1796999767244
+          }
+        ]
+      },
+      {
+        "name": "task_list_links",
+        "rows": []
+      },
+      {
+        "name": "task_tags",
+        "rows": [
+          {
+            "tag_name": "Wood",
+            "task_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043"
+          },
+          {
+            "tag_name": "home",
+            "task_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043"
+          }
+        ]
+      },
+      {
+        "name": "task_note_links",
+        "rows": [
+          {
+            "id": "761724fa-70c4-49f4-990a-eca043a31193",
+            "linked_at": 1796999767237,
+            "note_id": "00355a5b-c180-4939-b8d6-d2c68d083a76",
+            "task_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "unlinked_at": null
+          }
+        ]
+      },
+      {
+        "name": "task_subtasks",
+        "rows": [
+          {
+            "created_at": 1796999767212,
+            "done": 0,
+            "id": "39015586-5bd1-45fd-9d34-31fc9905ed1e",
+            "position": 0,
+            "removed_at": null,
+            "revision": 1,
+            "task_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "text": "Synthetic screws",
+            "updated_at": 1796999767212
+          }
+        ]
+      },
+      {
+        "name": "task_images",
+        "rows": [
+          {
+            "created_at": 1796999767219,
+            "id": "04ac43cf-bfe9-44ba-91b3-49d63b70f303",
+            "media_type": "image/png",
+            "sha256": "218ad85a233eff829618a6865ab681222b734c62d35a32b3eabd5c37d8945f86",
+            "size": 12,
+            "task_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043"
+          }
+        ]
+      },
+      {
+        "name": "progress_entries",
+        "rows": [
+          {
+            "created_at": 1796999767208,
+            "id": "4d92badc-b398-48ae-abf7-22d8bf52d4ac",
+            "next_step": "Synthetic: sand it",
+            "note": "Synthetic progress",
+            "previous_progress": 0,
+            "previous_status": "ready",
+            "previous_wont_do": 0,
+            "progress": 40,
+            "sequence": 1,
+            "status": "in_progress",
+            "task_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "wont_do": 0
+          }
+        ]
+      },
+      {
+        "name": "pomodoro_sessions",
+        "rows": []
+      },
+      {
+        "name": "bulk_requests",
+        "rows": [
+          {
+            "created_at": 1796999767274,
+            "decided_at": 1796999767286,
+            "expires_at": 1797086167274,
+            "id": "5620d0d8-1d98-41df-a60b-35726c8bfa41",
+            "item_count": 1,
+            "plan": "{\"action\":{\"action\":\"remove_tasks\"},\"targets\":[{\"id\":\"05eb43ec-bede-4c21-a961-3f9af3278b7e\",\"revision\":1}],\"depends_on\":null}",
+            "requested_by": "mcp",
+            "status": "applied"
+          }
+        ]
+      },
+      {
+        "name": "audit_entries",
+        "rows": [
+          {
+            "account_id": null,
+            "action": "list.create",
+            "created_at": 1796999767176,
+            "entity_id": "edb74dfe-7900-416a-ac35-851eb2917bd8",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "967b66e9-250e-45db-af0e-e3433e990d6a",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 1
+          },
+          {
+            "account_id": null,
+            "action": "list.create",
+            "created_at": 1796999767182,
+            "entity_id": "46e02b3d-e192-49b4-b268-5d2193c79fde",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "08150a5d-5ac0-434c-98ac-bb1d3504fd98",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 2
+          },
+          {
+            "account_id": null,
+            "action": "task.create",
+            "created_at": 1796999767189,
+            "entity_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "31bbaef4-d844-4bf1-925e-ae3752cb806d",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 3
+          },
+          {
+            "account_id": null,
+            "action": "task.details",
+            "created_at": 1796999767201,
+            "entity_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "baf7ff6d-ae10-4991-9c20-a0f9f51d28ad",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 2,
+            "sequence": 4
+          },
+          {
+            "account_id": null,
+            "action": "task.progress",
+            "created_at": 1796999767209,
+            "entity_id": "d65b3818-40bc-4a3e-a5b3-88b37b33d043",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "3261ce37-594b-4619-bfc8-d30bf26479c9",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 3,
+            "sequence": 5
+          },
+          {
+            "account_id": null,
+            "action": "subtask.create",
+            "created_at": 1796999767216,
+            "entity_id": "39015586-5bd1-45fd-9d34-31fc9905ed1e",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "87087562-2b02-4692-8b99-515edc02a686",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 6
+          },
+          {
+            "account_id": null,
+            "action": "task.image.add",
+            "created_at": 1796999767223,
+            "entity_id": "04ac43cf-bfe9-44ba-91b3-49d63b70f303",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "2db4a790-ce2d-4d67-8f67-b6eec62ac894",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": null,
+            "sequence": 7
+          },
+          {
+            "account_id": null,
+            "action": "folder.create",
+            "created_at": 1796999767230,
+            "entity_id": "f063edc5-ab6d-48c2-9619-0461a2642ba0",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "25551af5-f46b-4df0-b158-7bcc2cab5c33",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 8
+          },
+          {
+            "account_id": null,
+            "action": "note.create",
+            "created_at": 1796999767235,
+            "entity_id": "00355a5b-c180-4939-b8d6-d2c68d083a76",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "938b945a-0cc9-4f17-84f7-5e2e19bad7a5",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 9
+          },
+          {
+            "account_id": null,
+            "action": "link.create",
+            "created_at": 1796999767242,
+            "entity_id": "761724fa-70c4-49f4-990a-eca043a31193",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "fce0214b-e002-4edd-9d6a-d4f51d450694",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": null,
+            "sequence": 10
+          },
+          {
+            "account_id": null,
+            "action": "note.create",
+            "created_at": 1796999767248,
+            "entity_id": "a670c24d-1a35-42cd-9873-e3b196a23352",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "d3c705c5-1dbc-492b-9bc3-5da239834205",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 11
+          },
+          {
+            "account_id": null,
+            "action": "note.privacy",
+            "created_at": 1796999767254,
+            "entity_id": "a670c24d-1a35-42cd-9873-e3b196a23352",
+            "error_code": null,
+            "hidden_from_ai": 1,
+            "id": "6afcdccc-2506-4fd0-8422-48e14bd26150",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 12
+          },
+          {
+            "account_id": null,
+            "action": "task.create",
+            "created_at": 1796999767259,
+            "entity_id": "05eb43ec-bede-4c21-a961-3f9af3278b7e",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "c83660b5-4e1b-4415-aa29-47148e70062b",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 13
+          },
+          {
+            "account_id": null,
+            "action": "task.create",
+            "created_at": 1796999767266,
+            "entity_id": "3530771b-20dd-4a6a-ab55-99755344e926",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "aad7e2bd-56bf-493f-b352-9184010f3343",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": 1,
+            "sequence": 14
+          },
+          {
+            "account_id": null,
+            "action": "bulk.request",
+            "created_at": 1796999767284,
+            "entity_id": "5620d0d8-1d98-41df-a60b-35726c8bfa41",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "5e4f8697-dbcd-45eb-a9d1-d310238698c9",
+            "interface": "mcp",
+            "outcome": "applied",
+            "requested_by": null,
+            "revision": null,
+            "sequence": 15
+          },
+          {
+            "account_id": null,
+            "action": "task.remove",
+            "created_at": 1796999767290,
+            "entity_id": "05eb43ec-bede-4c21-a961-3f9af3278b7e",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "9f669818-e79d-4e7f-b357-59a99a4969d9",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": "mcp",
+            "revision": 2,
+            "sequence": 16
+          },
+          {
+            "account_id": null,
+            "action": "bulk.approve",
+            "created_at": 1796999767291,
+            "entity_id": "5620d0d8-1d98-41df-a60b-35726c8bfa41",
+            "error_code": null,
+            "hidden_from_ai": 0,
+            "id": "1cc18f9d-5d20-4c5b-94f7-fd23c9e784d0",
+            "interface": "desktop",
+            "outcome": "applied",
+            "requested_by": "mcp",
+            "revision": null,
+            "sequence": 17
+          }
+        ]
+      },
+      {
+        "name": "retired_revisions",
+        "rows": []
+      },
+      {
+        "name": "view_sorts",
+        "rows": []
+      }
+    ],
+    "taken_at": 1796999767293
+  }
+}

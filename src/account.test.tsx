@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import AccountGate from "./components/AccountGate";
 import AccountNotices from "./components/AccountNotices";
 import AccountSettings from "./components/AccountSettings";
-import { ACCOUNT_EVENT, accountStore, type AccountState } from "./lib/account-api";
+import { ACCOUNT_EVENT, RESTORE_RELOAD_WAIT_MS, accountStore, type AccountState } from "./lib/account-api";
 import { tauriEvents } from "./test/tauri-events";
 
 // Batch 6, Ticket 03: the Mac app inside an Account. The shell is faked at
@@ -131,6 +131,84 @@ describe("the Account's notices in the Task view", () => {
       vi.resetModules();
       expect((await import("./lib/account-api")).accountStore.get().notices).toEqual([]);
     } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: location });
+    }
+  });
+
+  it("waits for a restore made here, then reloads into Settings once this Mac's copy has rebuilt", async () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...location, reload } });
+    try {
+      call.mockImplementation(async (command) => (command === "account_state" ? state() : null));
+      render(<AccountGate><p>The app</p></AccountGate>);
+      await screen.findByText("The app");
+      // The copy rebuilt before the restore's answer arrived: wait for it.
+      accountStore.beginRestore();
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).not.toHaveBeenCalled();
+      accountStore.finishRestore("Your Account was restored to the Snapshot from Dec 9.");
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      const fresh = await import("./lib/account-api");
+      expect(fresh.accountStore.get().notices.map((n) => n.text)).toEqual([
+        "Your Account was restored to the Snapshot from Dec 9.",
+      ]);
+      // The window comes back where the restore was asked for, once.
+      expect(fresh.takeOpenAfterReload()).toBe("settings");
+      expect(fresh.takeOpenAfterReload()).toBeNull();
+
+      // The answer first: the reload waits for the copy's rebuild.
+      reload.mockClear();
+      accountStore.beginRestore();
+      accountStore.finishRestore("Restored again.");
+      expect(reload).not.toHaveBeenCalled();
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      expect((await import("./lib/account-api")).takeOpenAfterReload()).toBe("settings");
+
+      // A refused restore changes nothing, and a later rebuild reloads as before.
+      reload.mockClear();
+      accountStore.beginRestore();
+      accountStore.finishRestore(null);
+      expect(reload).not.toHaveBeenCalled();
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      expect((await import("./lib/account-api")).takeOpenAfterReload()).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: location });
+    }
+  });
+
+  it("reloads into Settings after a restore made here even when this Mac's copy never says it rebuilt", () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...location, reload } });
+    vi.useFakeTimers();
+    try {
+      // Offline right after the answer: the copy's rebuild does not come.
+      accountStore.beginRestore();
+      accountStore.finishRestore("Your Account was restored to the Snapshot from Dec 9.");
+      vi.advanceTimersByTime(RESTORE_RELOAD_WAIT_MS - 1);
+      expect(reload).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(window.sessionStorage.getItem("tasknotes.open-after-reload")).toBe("settings");
+      window.sessionStorage.clear();
+
+      // When the rebuild does come, it alone reloads.
+      reload.mockClear();
+      accountStore.beginRestore();
+      accountStore.finishRestore("Restored again.");
+      accountStore.rebuilt();
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(RESTORE_RELOAD_WAIT_MS * 2);
+      expect(reload).toHaveBeenCalledTimes(1);
+      window.sessionStorage.clear();
+    } finally {
+      vi.useRealTimers();
       Object.defineProperty(window, "location", { configurable: true, value: location });
     }
   });

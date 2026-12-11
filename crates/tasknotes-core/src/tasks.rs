@@ -1092,6 +1092,12 @@ fn lock_upgrades(database: &Path, wait: Duration) -> Result<std::fs::File, TaskE
 /// launch, on a restore's staging copy and for the reference schema a
 /// restored backup is compared with.
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
+    migrate_to(connection, SCHEMA_VERSION)
+}
+
+/// The migrations up to `target` and no further: how an older Snapshot's
+/// schema is built again before its rows load (batch 6, Ticket 08).
+pub(crate) fn migrate_to(connection: &mut Connection, target: i64) -> Result<(), TaskError> {
     let version = database_version(connection)?;
     if version > SCHEMA_VERSION {
         return Err(TaskError::UnsupportedSchema(version));
@@ -1100,7 +1106,7 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
     connection.enable_foreign_keys()?;
     #[cfg(not(target_arch = "wasm32"))]
     connection.use_wal()?;
-    if version < 2 {
+    if version < 2 && 2 <= target {
         let migration = connection.transaction()?;
         if version == 0 {
             migration.execute_batch(
@@ -1141,7 +1147,7 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         )?;
         migration.commit()?;
     }
-    if version < 3 {
+    if version < 3 && 3 <= target {
         let migration = connection.transaction()?;
         migration.execute_batch(
                 "ALTER TABLE tasks ADD COLUMN next_step TEXT NOT NULL DEFAULT '';
@@ -1162,7 +1168,7 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
             )?;
         migration.commit()?;
     }
-    if version < 4 {
+    if version < 4 && 4 <= target {
         let migration = connection.transaction()?;
         migration.execute_batch(
             "CREATE TABLE lists (
@@ -1195,22 +1201,22 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         )?;
         migration.commit()?;
     }
-    if version < 5 {
+    if version < 5 && 5 <= target {
         let migration = connection.transaction()?;
         crate::search::migrate_v5(&migration)?;
         migration.commit()?;
     }
-    if version < 6 {
+    if version < 6 && 6 <= target {
         let migration = connection.transaction()?;
         crate::notes::migrate_v6(&migration)?;
         migration.commit()?;
     }
-    if version < 7 {
+    if version < 7 && 7 <= target {
         let migration = connection.transaction()?;
         crate::links::migrate_v7(&migration)?;
         migration.commit()?;
     }
-    if version < 8 {
+    if version < 8 && 8 <= target {
         let migration = connection.transaction()?;
         crate::note_folders::migrate_v8(&migration)?;
         crate::notes::migrate_v8(&migration)?;
@@ -1218,132 +1224,132 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         migration.execute_batch("PRAGMA user_version = 8;")?;
         migration.commit()?;
     }
-    if version < 9 {
+    if version < 9 && 9 <= target {
         let migration = connection.transaction()?;
         crate::removed::migrate_v9(&migration)?;
         migration.commit()?;
     }
-    if version < 10 {
+    if version < 10 && 10 <= target {
         let migration = connection.transaction()?;
         crate::audit::migrate_v10(&migration)?;
         migration.commit()?;
     }
-    if version < 11 {
+    if version < 11 && 11 <= target {
         let migration = connection.transaction()?;
         crate::privacy::migrate_v11(&migration)?;
         migration.commit()?;
     }
-    if version < 12 {
+    if version < 12 && 12 <= target {
         let migration = connection.transaction()?;
         crate::privacy::migrate_v12(&migration)?;
         migration.commit()?;
     }
-    if version < 13 {
+    if version < 13 && 13 <= target {
         let migration = connection.transaction()?;
         crate::backup::migrate_v13(&migration)?;
         migration.commit()?;
     }
-    if version < 14 {
+    if version < 14 && 14 <= target {
         let migration = connection.transaction()?;
         crate::bulk::migrate_v14(&migration)?;
         migration.commit()?;
     }
-    if version < 15 {
+    if version < 15 && 15 <= target {
         let migration = connection.transaction()?;
         crate::backup::migrate_v15(&migration)?;
         migration.commit()?;
     }
-    if version < 16 {
+    if version < 16 && 16 <= target {
         let migration = connection.transaction()?;
         crate::manual_order::migrate_v16(&migration)?;
         migration.commit()?;
     }
-    if version < 17 {
+    if version < 17 && 17 <= target {
         let migration = connection.transaction()?;
         migrate_v17(&migration)?;
         migration.commit()?;
     }
-    if version < 18 {
+    if version < 18 && 18 <= target {
         let migration = connection.transaction()?;
         migrate_v18(&migration)?;
         migration.commit()?;
     }
-    if version < 19 {
+    if version < 19 && 19 <= target {
         let migration = connection.transaction()?;
         crate::style::migrate_v19(&migration)?;
         migration.commit()?;
     }
-    if version < 20 {
+    if version < 20 && 20 <= target {
         let migration = connection.transaction()?;
         crate::custom_order::migrate_v20(&migration)?;
         migration.commit()?;
     }
-    if version < 21 {
+    if version < 21 && 21 <= target {
         let migration = connection.transaction()?;
         crate::organization::migrate_v21(&migration)?;
         migration.commit()?;
     }
-    if version < 22 {
+    if version < 22 && 22 <= target {
         let migration = connection.transaction()?;
         crate::pomodoro::migrate_v22(&migration)?;
         migration.commit()?;
     }
-    if version < 23 {
+    if version < 23 && 23 <= target {
         let migration = connection.transaction()?;
         crate::pomodoro::migrate_v23(&migration)?;
         migration.commit()?;
     }
-    if version < 24 {
+    if version < 24 && 24 <= target {
         let migration = connection.transaction()?;
         crate::pomodoro::migrate_v24(&migration)?;
         migration.commit()?;
     }
-    if version < 25 {
+    if version < 25 && 25 <= target {
         let migration = connection.transaction()?;
         crate::subtasks::migrate_v25(&migration)?;
         migration.commit()?;
     }
-    if version < 26 {
+    if version < 26 && 26 <= target {
         let migration = connection.transaction()?;
         crate::task_images::migrate_v26(&migration)?;
         migration.commit()?;
     }
-    if version < 27 {
+    if version < 27 && 27 <= target {
         let migration = connection.transaction()?;
         crate::also_in::migrate_v27(&migration)?;
         migration.commit()?;
     }
-    if version < 28 {
+    if version < 28 && 28 <= target {
         let migration = connection.transaction()?;
         crate::search::migrate_v28(&migration)?;
         migration.commit()?;
     }
-    if version < 29 {
+    if version < 29 && 29 <= target {
         let migration = connection.transaction()?;
         migrate_v29(&migration)?;
         migration.commit()?;
     }
-    if version < 30 {
+    if version < 30 && 30 <= target {
         let migration = connection.transaction()?;
         crate::commands::migrate_v30(&migration)?;
         migration.commit()?;
     }
-    if version < 31 {
+    if version < 31 && 31 <= target {
         let migration = connection.transaction()?;
         crate::account_settings::migrate_v31(&migration)?;
         migration.commit()?;
     }
-    if version < 32 {
+    if version < 32 && 32 <= target {
         let migration = connection.transaction()?;
         crate::task_images::migrate_v32(&migration)?;
         migration.commit()?;
     }
-    if version < 33 {
+    if version < 33 && 33 <= target {
         let migration = connection.transaction()?;
         crate::audit::migrate_v33(&migration)?;
         migration.commit()?;
     }
-    if version < 34 {
+    if version < 34 && 34 <= target {
         let migration = connection.transaction()?;
         crate::audit::migrate_v34(&migration)?;
         migration.commit()?;
@@ -2132,6 +2138,24 @@ mod column_tests {
             (12, "removed_at"),
         ] {
             assert_eq!(names[index], name, "read_task reads {name} at {index}");
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_to_tests {
+    use super::*;
+
+    /// An older Snapshot is brought forward by building its own schema
+    /// first (Ticket 08), so every migration must stop at the target it is
+    /// given: one that forgot `&& N <= target` would build a newer schema
+    /// than the Snapshot's rows.
+    #[test]
+    fn every_migration_stops_at_the_schema_it_is_asked_for() {
+        for target in 2..=SCHEMA_VERSION {
+            let mut connection = Connection::open_in_memory().unwrap();
+            migrate_to(&mut connection, target).unwrap();
+            assert_eq!(database_version(&connection).unwrap(), target);
         }
     }
 }

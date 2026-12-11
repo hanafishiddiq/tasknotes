@@ -3,34 +3,43 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import DataSettings from "./components/DataSettings";
-import type { Backup } from "./lib/data-api";
+import type { SnapshotEntry } from "./lib/data-api";
+import { accountStore } from "./lib/account-api";
 import { invoke as appInvoke } from "./lib/invoke";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
 
-/** Synthetic backups only; the rules (validation, retention) are the core's, tested in Rust. */
-let backups: Backup[];
-const backup = (id: string, kind: Backup["kind"], createdAt: number): Backup => ({
-  id, kind, createdAt, schemaVersion: 13, sizeBytes: 4096, sha256: "0".repeat(64),
+/** Synthetic Snapshots only; the rules (retention, restore) are the core's and the Worker's. */
+let snapshots: SnapshotEntry[];
+const snapshot = (id: string, kind: SnapshotEntry["kind"], takenAt: number, sizeBytes = 48_213): SnapshotEntry => ({
+  id, kind, takenAt, sizeBytes,
 });
-const OCT_26 = Date.UTC(2026, 9, 26, 9, 15);
-const OCT_25 = Date.UTC(2026, 9, 25, 18, 0);
+const DEC_11 = Date.UTC(2026, 11, 11, 9, 15);
+const DEC_10 = Date.UTC(2026, 11, 10, 18, 0);
+const DEC_9 = Date.UTC(2026, 11, 9, 7, 30);
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 beforeEach(() => {
-  backups = [backup("b-daily", "daily", OCT_26), backup("b-manual", "manual", OCT_25)];
+  // As the Worker lists them: by id, oldest first.
+  snapshots = [
+    snapshot("s-manual", "manual", DEC_9, 900),
+    snapshot("s-pre", "pre_restore", DEC_10, 1_250_000),
+    snapshot("s-daily", "daily", DEC_11),
+  ];
+  accountStore.finishRestore(null);
   call.mockReset();
   call.mockImplementation(async (command, args) => {
     const body = (args ?? {}) as Record<string, any>;
     switch (command) {
-      case "list_backups": return backups.map((b) => ({ ...b }));
-      case "create_backup": {
-        const made = backup("b-new", "manual", OCT_26 + 60_000);
-        backups = [made, ...backups];
+      case "list_snapshots": return snapshots.map((s) => ({ ...s }));
+      case "take_snapshot": {
+        const made = snapshot("s-new", "manual", DEC_11 + 60_000);
+        snapshots = [...snapshots, made];
         return made;
       }
-      case "restore_backup":
-        return { restored: backups.find((b) => b.id === body.id), preRestore: backup("b-pre", "pre_restore", OCT_26 + 1) };
+      case "restore_snapshot":
+        return { restored: snapshots.find((s) => s.id === body.id), preRestore: snapshot("s-kept", "pre_restore", DEC_11 + 1) };
       case "export_data":
         return {
           destination: `/Users/someone/Downloads/Tasknotes export.${body.format === "json" ? "json" : "md"}`,
@@ -45,59 +54,84 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("Backups and export settings", () => {
-  it("lists backups newest first and backs up on request", async () => {
-    const user = userEvent.setup();
-    render(<DataSettings active onRestored={() => {}} />);
-    const list = await screen.findByRole("list", { name: "Backups" });
+describe("Snapshots and export settings", () => {
+  it("lists the Account's Snapshots newest first with their kind, time and size", async () => {
+    render(<DataSettings active />);
+    const list = await screen.findByRole("list", { name: "Snapshots" });
     const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent(when.format(DEC_11));
     expect(rows[0]).toHaveTextContent("Daily");
-    expect(rows[1]).toHaveTextContent("Manual");
-
-    await user.click(screen.getByRole("button", { name: "Back up now" }));
-    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(3));
-    expect(call).toHaveBeenCalledWith("create_backup", undefined);
+    expect(rows[0]).toHaveTextContent("48 KB");
+    expect(rows[1]).toHaveTextContent("Pre-restore");
+    expect(rows[1]).toHaveTextContent("1.3 MB");
+    expect(rows[2]).toHaveTextContent("Manual");
+    expect(rows[2]).toHaveTextContent("1 KB");
+    // Only a Pre-restore one is kept for good.
+    expect(rows[1]).toHaveTextContent("Never removed automatically");
+    expect(rows[0]).not.toHaveTextContent("Never removed automatically");
+    expect(screen.getByRole("heading", { name: "Snapshots and export" })).toBeInTheDocument();
   });
 
-  it("asks inline before restoring, then reloads the window", async () => {
+  it("takes a Manual Snapshot on request", async () => {
     const user = userEvent.setup();
-    const onRestored = vi.fn();
-    render(<DataSettings active onRestored={onRestored} />);
-    const list = await screen.findByRole("list", { name: "Backups" });
-    const second = within(list).getAllByRole("listitem")[1];
-    await user.click(within(second).getByRole("button", { name: /Restore/ }));
+    render(<DataSettings active />);
+    const list = await screen.findByRole("list", { name: "Snapshots" });
+    await user.click(screen.getByRole("button", { name: "Take a Snapshot now" }));
+    expect(call).toHaveBeenCalledWith("take_snapshot", undefined);
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(4));
+    expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent("Manual");
+    expect(screen.getByRole("status")).toHaveTextContent("Snapshot taken.");
+  });
+
+  it("asks first, names what a restore keeps, and leaves the window to the copy's rebuild", async () => {
+    const user = userEvent.setup();
+    const finished = vi.spyOn(accountStore, "finishRestore");
+    render(<DataSettings active />);
+    const list = await screen.findByRole("list", { name: "Snapshots" });
+    const manual = within(list).getAllByRole("listitem")[2];
+    await user.click(within(manual).getByRole("button", { name: `Restore the Snapshot from ${when.format(DEC_9)}` }));
 
     // Nothing is replaced until the person confirms.
-    expect(call).not.toHaveBeenCalledWith("restore_backup", expect.anything());
-    const question = screen.getByRole("group", { name: /Replace all current data/ });
+    expect(call).not.toHaveBeenCalledWith("restore_snapshot", expect.anything());
+    const question = screen.getByRole("group", { name: `Restore your Account to the Snapshot from ${when.format(DEC_9)}?` });
+    expect(question).toHaveTextContent("on every device");
+    expect(question).toHaveTextContent("A Pre-restore Snapshot of what you have now is taken first");
+    expect(question).toHaveTextContent("Audit Entries made since");
+    expect(question).toHaveTextContent("private since stay private");
+    expect(question).toHaveTextContent("Bulk Changes you decided since stay decided");
     await user.click(within(question).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("group", { name: /Replace all current data/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: /Restore your Account/ })).toBeNull();
 
-    await user.click(within(second).getByRole("button", { name: /Restore/ }));
-    await user.click(screen.getByRole("button", { name: "Replace and restore" }));
-    expect(call).toHaveBeenCalledWith("restore_backup", { id: "b-manual" });
-    await waitFor(() => expect(onRestored).toHaveBeenCalledTimes(1));
+    await user.click(within(manual).getByRole("button", { name: /Restore the Snapshot/ }));
+    await user.click(screen.getByRole("button", { name: "Restore" }));
+    expect(call).toHaveBeenCalledWith("restore_snapshot", { id: "s-manual" });
+    // The window reloads once this Mac's copy has rebuilt, with the notice.
+    await waitFor(() => expect(finished).toHaveBeenCalledWith(
+      `Your Account was restored to the Snapshot from ${when.format(DEC_9)}. What you had before is kept as a Pre-restore Snapshot.`,
+    ));
+    finished.mockRestore();
   });
 
   it("shows a refused restore and keeps the window as it is", async () => {
     const user = userEvent.setup();
-    const onRestored = vi.fn();
+    const finished = vi.spyOn(accountStore, "finishRestore");
     call.mockImplementation(async (command) => {
-      if (command === "list_backups") return backups;
-      throw "This backup cannot be restored: the snapshot is damaged. Your current data was not changed";
+      if (command === "list_snapshots") return snapshots;
+      throw "This Snapshot cannot be restored. Your current data was not changed";
     });
-    render(<DataSettings active onRestored={onRestored} />);
-    const list = await screen.findByRole("list", { name: "Backups" });
+    render(<DataSettings active />);
+    const list = await screen.findByRole("list", { name: "Snapshots" });
     await user.click(within(within(list).getAllByRole("listitem")[0]).getByRole("button", { name: /Restore/ }));
-    await user.click(screen.getByRole("button", { name: "Replace and restore" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("the snapshot is damaged");
-    expect(onRestored).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Restore" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This Snapshot cannot be restored");
+    expect(finished).toHaveBeenCalledWith(null);
+    finished.mockRestore();
   });
 
   it("exports without private Notes unless the person includes them", async () => {
     const user = userEvent.setup();
-    render(<DataSettings active onRestored={() => {}} />);
+    render(<DataSettings active />);
     const include = await screen.findByRole("checkbox", { name: "Include Notes marked Exclude from AI" });
     expect(include).not.toBeChecked();
 
@@ -111,14 +145,20 @@ describe("Backups and export settings", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("including 1 private Note"));
   });
 
-  it("stays quiet where backups are not available", async () => {
-    call.mockImplementation(async () => { throw new Error("Command list_backups not found"); });
-    render(<DataSettings active onRestored={() => {}} />);
-    expect(await screen.findByText("Backups are not available on this device.")).toBeInTheDocument();
+  it("says so quietly when the Snapshots cannot be read", async () => {
+    call.mockImplementation(async () => { throw new Error("Tasknotes is offline"); });
+    render(<DataSettings active />);
+    expect(await screen.findByText("Snapshots cannot be read right now.")).toBeInTheDocument();
   });
 
-  it("does not ask for backups until Settings is shown", () => {
-    render(<DataSettings active={false} onRestored={() => {}} />);
+  it("says when there are no Snapshots yet", async () => {
+    snapshots = [];
+    render(<DataSettings active />);
+    expect(await screen.findByText("No Snapshots yet.")).toBeInTheDocument();
+  });
+
+  it("does not ask for Snapshots until Settings is shown", () => {
+    render(<DataSettings active={false} />);
     expect(call).not.toHaveBeenCalled();
   });
 });

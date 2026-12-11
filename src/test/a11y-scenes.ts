@@ -33,7 +33,7 @@ const openNotes = async (user: User) => {
 };
 const openSettings = async (user: User) => {
   await user.click(await screen.findByRole("button", { name: "Settings" }));
-  await screen.findByRole("list", { name: "Backups" }, eventually);
+  await screen.findByRole("list", { name: "Snapshots" }, eventually);
   await screen.findByRole("heading", { name: /Quick Capture$/ }, eventually);
 };
 const openRemoved = async (user: User) => user.click(await screen.findByRole("button", { name: "Removed" }));
@@ -342,8 +342,8 @@ export const SCENES: Record<string, Scene> = {
     },
     show: async (user) => {
       await openSettings(user);
-      await user.click(screen.getAllByRole("button", { name: /^Restore the backup/ })[0]);
-      await screen.findByRole("button", { name: "Replace and restore" });
+      await user.click(screen.getAllByRole("button", { name: /^Restore the Snapshot/ })[0]);
+      await screen.findByRole("button", { name: "Restore" });
       await user.click(screen.getByRole("button", { name: "Export as JSON" }));
       await screen.findByText(/Saved to/);
     },
@@ -373,19 +373,19 @@ export const SCENES: Record<string, Scene> = {
   "Settings: nothing the shell can offer": {
     given: () => {
       world.refuse.set("get_shell_settings", "Synthetic refusal");
-      world.refuse.set("list_backups", "Synthetic refusal");
+      world.refuse.set("list_snapshots", "Synthetic refusal");
     },
     show: async (user) => {
       await user.click(await screen.findByRole("button", { name: "Settings" }));
       await screen.findByText("These settings are not available on this device.");
-      await screen.findByText("Backups are not available on this device.");
+      await screen.findByText("Snapshots cannot be read right now.");
     },
   },
-  "Settings: no backups yet": {
-    given: () => { world.backups = []; },
+  "Settings: no Snapshots yet": {
+    given: () => { world.snapshots = []; },
     show: async (user) => {
       await user.click(await screen.findByRole("button", { name: "Settings" }));
-      await screen.findByText("No backups yet.");
+      await screen.findByText("No Snapshots yet.");
     },
   },
 

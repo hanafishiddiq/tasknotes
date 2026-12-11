@@ -1,17 +1,16 @@
-//! Backups, restore and export for the desktop window (Ticket 13), and,
-//! inside an Account (batch 6, Ticket 03; ADR 0020), the Account's
-//! Snapshots in their place: a signed-in Mac takes no local Backup, and the
-//! ones taken before stay on it, never pruned.
+//! Snapshots, restore and export for the desktop window. Inside an
+//! Account (batch 6, Tickets 03 and 08; ADR 0020) the Backups in Settings
+//! are the Account's Snapshots: a signed-in Mac takes no local Backup, and
+//! the ones taken before stay on it, never pruned.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use tasknotes_client::session::ChangeKind;
-use tasknotes_core::backup::{Backup, BackupKind, RestoreOutcome};
 use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::export::{ExportFormat, ExportRequest, ExportSummary, suggested_name};
-use tasknotes_core::snapshot::{SnapshotEntry, SnapshotKind};
+use tasknotes_core::snapshot::SnapshotEntry;
 use tauri::{AppHandle, Manager, State};
 
 use crate::account::Desk;
@@ -59,49 +58,36 @@ pub fn follow_time_zone(app: AppHandle) {
         .expect("Unable to start the time-zone thread");
 }
 
-/// A Snapshot as the window shows a Backup.
-fn as_backup(entry: SnapshotEntry) -> Backup {
-    Backup {
-        id: entry.id,
-        kind: match entry.kind {
-            SnapshotKind::Daily => BackupKind::Daily,
-            SnapshotKind::Manual => BackupKind::Manual,
-            SnapshotKind::PreRestore => BackupKind::PreRestore,
-        },
-        created_at: entry.taken_at,
-        schema_version: 0,
-        size_bytes: 0,
-        sha256: String::new(),
-    }
+/// What a restore answers the window: the Snapshot restored and the
+/// Pre-restore one kept before it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restored {
+    restored: SnapshotEntry,
+    pre_restore: SnapshotEntry,
 }
 
-/// The Account's Snapshots, newest first.
+/// The Account's Snapshots (Daily, Manual and Pre-restore), each with its
+/// size (batch 6, Ticket 08); the window orders them.
 #[tauri::command(async)]
-pub fn list_backups(desk: State<'_, Desk>) -> Result<Vec<Backup>, String> {
-    let mut entries = desk
-        .signed()?
-        .online
-        .snapshots()
-        .map_err(|e| e.to_string())?;
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.taken_at));
-    Ok(entries.into_iter().map(as_backup).collect())
+pub fn list_snapshots(desk: State<'_, Desk>) -> Result<Vec<SnapshotEntry>, String> {
+    desk.signed()?.online.snapshots().map_err(|e| e.to_string())
 }
 
-/// A Manual Snapshot of the Account.
+/// A Manual Snapshot of the Account; the Worker keeps the 10 newest.
 #[tauri::command(async)]
-pub fn create_backup(desk: State<'_, Desk>) -> Result<Backup, String> {
-    let entry = desk
-        .signed()?
+pub fn take_snapshot(desk: State<'_, Desk>) -> Result<SnapshotEntry, String> {
+    desk.signed()?
         .online
         .take_snapshot()
-        .map_err(|e| e.to_string())?;
-    Ok(as_backup(entry))
+        .map_err(|e| e.to_string())
 }
 
-/// Restores a Snapshot over the Account; every copy, this one too, builds
-/// itself again, and the window reloads afterwards.
+/// Restores a Snapshot over the Account after a Pre-restore one is kept.
+/// Every Device Copy, this Mac's too, rebuilds through its resync; the
+/// window reads everything again once this one has.
 #[tauri::command(async)]
-pub fn restore_backup(desk: State<'_, Desk>, id: String) -> Result<RestoreOutcome, String> {
+pub fn restore_snapshot(desk: State<'_, Desk>, id: String) -> Result<Restored, String> {
     let online = &desk.signed()?.online;
     let restored = online
         .snapshots()
@@ -109,17 +95,10 @@ pub fn restore_backup(desk: State<'_, Desk>, id: String) -> Result<RestoreOutcom
         .into_iter()
         .find(|entry| entry.id == id)
         .ok_or("No such Snapshot")?;
-    online.restore(&id).map_err(|e| e.to_string())?;
-    let pre_restore = online
-        .snapshots()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|entry| entry.kind == SnapshotKind::PreRestore)
-        .max_by_key(|entry| entry.taken_at)
-        .ok_or("The Pre-restore Snapshot was not found")?;
-    Ok(RestoreOutcome {
-        restored: as_backup(restored),
-        pre_restore: as_backup(pre_restore),
+    let pre_restore = online.restore(&id).map_err(|e| e.to_string())?;
+    Ok(Restored {
+        restored,
+        pre_restore,
     })
 }
 

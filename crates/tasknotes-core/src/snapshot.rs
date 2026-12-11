@@ -17,6 +17,11 @@
 //!   The live rows are set aside in `restore_live_<table>` tables for the
 //!   rules to read, since a Durable Object cannot attach a second database,
 //!   and dropped before the transaction commits.
+//!
+//! Both take the current schema only. A Snapshot taken under an older one
+//! is first brought forward through the migrations a file Backup gets
+//! ([`Snapshot::brought_forward`], or [`bring_forward_on_durable_object`]
+//! in the Worker), so kept Snapshots stay restorable (batch 6, Ticket 08).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,10 +30,14 @@ use uuid::Uuid;
 use crate::calendar::TimeZone;
 use crate::db::{Transaction, params};
 use crate::task_images::TaskImage;
-use crate::tasks::{TaskError, TaskStore, current_millis};
+use crate::tasks::{SCHEMA_VERSION, TaskError, TaskStore, current_millis};
 
 pub const SNAPSHOT_FORMAT: &str = "tasknotes-snapshot";
 pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+/// The first schema a Snapshot was ever taken under (batch 6, Ticket 01).
+/// One taken under any schema from here to the current one can be brought
+/// forward ([`Snapshot::brought_forward`]).
+pub const OLDEST_SNAPSHOT_SCHEMA: i64 = 33;
 /// Rows bound in one statement while loading: one JSON array each.
 const LOAD_CHUNK: usize = 200;
 /// Where a restore sets the live rows aside.
@@ -45,6 +54,93 @@ pub struct Snapshot {
     pub tables: Vec<SnapshotTable>,
     /// Every image the rows refer to; its bytes are in R2 under its id.
     pub images: Vec<TaskImage>,
+}
+
+impl Snapshot {
+    /// This Snapshot under the current schema, brought forward by the same
+    /// migrations a file Backup gets (ADR 0020, review 2026-12-11): its
+    /// schema is built again in an empty database, its rows load there as
+    /// they were, the later migrations run over them, and the result is
+    /// read back, still dated when it was taken. A current one is returned
+    /// as it is. Native: in memory; a Durable Object uses
+    /// [`bring_forward_on_durable_object`] in an empty one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn brought_forward(&self) -> Result<Snapshot, TaskError> {
+        if self.is_current()? {
+            return Ok(self.clone());
+        }
+        let mut conn = crate::db::Connection::open_in_memory()?;
+        bring_forward_in(&mut conn, self)
+    }
+
+    /// Whether this Snapshot is under the current schema; refused when no
+    /// schema this core knows took it.
+    pub fn is_current(&self) -> Result<bool, TaskError> {
+        if self.format != SNAPSHOT_FORMAT
+            || self.format_version != SNAPSHOT_FORMAT_VERSION
+            || !(OLDEST_SNAPSHOT_SCHEMA..=SCHEMA_VERSION).contains(&self.schema_version)
+        {
+            return Err(TaskError::SnapshotNotUsable);
+        }
+        Ok(self.schema_version == SCHEMA_VERSION)
+    }
+}
+
+/// [`Snapshot::brought_forward`] in the Durable Object whose storage this
+/// is, which must hold nothing: the Worker gives it a new one, since an
+/// Account's own database cannot hold a second schema. It all runs in one
+/// transaction that is always rolled back, so the Account's rows are never
+/// stored there, even when the object stops halfway.
+#[cfg(target_arch = "wasm32")]
+pub fn bring_forward_on_durable_object(
+    storage: wasm_bindgen::JsValue,
+    snapshot: &Snapshot,
+) -> Result<Snapshot, TaskError> {
+    if snapshot.is_current()? {
+        return Ok(snapshot.clone());
+    }
+    let db = crate::db::Database::from_storage(storage);
+    let mut conn = db.connect()?;
+    db.in_transaction_sync(|| bring_forward_in(&mut conn, snapshot), true)
+}
+
+/// Builds `snapshot`'s schema in the empty database `conn`, loads its rows,
+/// migrates them to the current schema and reads them back.
+fn bring_forward_in(
+    conn: &mut crate::db::Connection,
+    snapshot: &Snapshot,
+) -> Result<Snapshot, TaskError> {
+    snapshot.is_current()?;
+    if crate::db::schema_version(conn)? != 0 {
+        return Err(TaskError::InvalidCommand(
+            "a Snapshot is brought forward only in an empty database".into(),
+        ));
+    }
+    crate::tasks::migrate_to(conn, snapshot.schema_version)?;
+    let tx = conn.transaction()?;
+    // Exactly the tables a Snapshot held under that schema, each once, in
+    // any order (rows load with their keys deferred). A later migration that
+    // drops or renames one of them fails `tests/older_snapshots.rs` first.
+    let mut expected = Vec::new();
+    for (name, _) in crate::commands::snapshot_tables() {
+        if tx.has_table(name)? {
+            expected.push(name);
+        }
+    }
+    let mut named: Vec<&str> = snapshot.tables.iter().map(|t| t.name.as_str()).collect();
+    expected.sort_unstable();
+    named.sort_unstable();
+    if named != expected {
+        return Err(TaskError::SnapshotNotUsable);
+    }
+    tx.defer_foreign_keys()?;
+    load_all(&tx, snapshot)?;
+    tx.commit()?;
+    crate::tasks::migrate(conn)?;
+    let tx = conn.transaction()?;
+    let current = read_snapshot(&tx, snapshot.taken_at)?;
+    tx.commit()?;
+    Ok(current)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +181,9 @@ pub struct SnapshotEntry {
     pub id: String,
     pub kind: SnapshotKind,
     pub taken_at: i64,
+    /// Its size as stored, in bytes, once the Worker lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 impl SnapshotEntry {
@@ -95,6 +194,15 @@ impl SnapshotEntry {
             id: format!("{taken_at:013}-{}-{}", kind.as_str(), Uuid::new_v4()),
             kind,
             taken_at,
+            size_bytes: None,
+        }
+    }
+
+    /// This entry with its stored size.
+    pub fn with_size(self, size_bytes: u64) -> Self {
+        Self {
+            size_bytes: Some(size_bytes),
+            ..self
         }
     }
 
@@ -112,6 +220,7 @@ impl SnapshotEntry {
             id: id.to_owned(),
             kind: SnapshotKind::parse(kind)?,
             taken_at: time.parse().ok()?,
+            size_bytes: None,
         })
     }
 }
@@ -163,37 +272,9 @@ impl TaskStore {
         let conn = self.connect()?;
         // One read transaction: the whole Snapshot is one state.
         let tx = conn.transaction()?;
-        let schema_version = crate::db::schema_version(&tx)?;
-        let mut tables = Vec::new();
-        for (name, key) in crate::commands::snapshot_tables() {
-            let values = crate::commands::row_values(&tx, name)?;
-            let mut statement = tx.prepare(&format!(
-                "SELECT {values} FROM {name} ORDER BY {}",
-                key.join(", ")
-            ))?;
-            let texts = statement
-                .query_map(params![], |row| row.get::<_, String>(0))?
-                .collect::<crate::db::Result<Vec<_>>>()?;
-            let rows = texts
-                .iter()
-                .map(|text| serde_json::from_str(text))
-                .collect::<Result<Vec<Value>, _>>()
-                .map_err(|e| TaskError::InvalidCommand(e.to_string()))?;
-            tables.push(SnapshotTable {
-                name: name.to_owned(),
-                rows,
-            });
-        }
-        let images = crate::task_images::list_in(&tx)?;
+        let snapshot = read_snapshot(&tx, taken_at)?;
         tx.commit()?;
-        Ok(Snapshot {
-            format: SNAPSHOT_FORMAT.into(),
-            format_version: SNAPSHOT_FORMAT_VERSION,
-            schema_version,
-            taken_at,
-            tables,
-            images,
-        })
+        Ok(snapshot)
     }
 
     /// Loads `snapshot` into this database, which holds no rows: every row
@@ -315,6 +396,40 @@ fn check_usable(tx: &Transaction, snapshot: &Snapshot) -> Result<(), TaskError> 
         return Err(TaskError::SnapshotNotUsable);
     }
     Ok(())
+}
+
+/// Every Snapshot table's rows and the images, as `tx` sees them.
+fn read_snapshot(tx: &Transaction, taken_at: i64) -> Result<Snapshot, TaskError> {
+    let schema_version = crate::db::schema_version(tx)?;
+    let mut tables = Vec::new();
+    for (name, key) in crate::commands::snapshot_tables() {
+        let values = crate::commands::row_values(tx, name)?;
+        let mut statement = tx.prepare(&format!(
+            "SELECT {values} FROM {name} ORDER BY {}",
+            key.join(", ")
+        ))?;
+        let texts = statement
+            .query_map(params![], |row| row.get::<_, String>(0))?
+            .collect::<crate::db::Result<Vec<_>>>()?;
+        let rows = texts
+            .iter()
+            .map(|text| serde_json::from_str(text))
+            .collect::<Result<Vec<Value>, _>>()
+            .map_err(|e| TaskError::InvalidCommand(e.to_string()))?;
+        tables.push(SnapshotTable {
+            name: name.to_owned(),
+            rows,
+        });
+    }
+    let images = crate::task_images::list_in(tx)?;
+    Ok(Snapshot {
+        format: SNAPSHOT_FORMAT.into(),
+        format_version: SNAPSHOT_FORMAT_VERSION,
+        schema_version,
+        taken_at,
+        tables,
+        images,
+    })
 }
 
 /// Every table's rows, parents first; keys are checked at commit.

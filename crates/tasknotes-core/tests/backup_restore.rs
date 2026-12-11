@@ -717,7 +717,15 @@ fn every_write_transaction_checks_the_restore_epoch() {
         raw.into_iter().collect::<Vec<_>>(),
         // `directory.rs` opens the Directory of Accounts, a database of its
         // own that is never restored and has no epoch (batch 6, Ticket 02).
-        ["backup.rs", "commands.rs", "directory.rs", "tasks.rs"],
+        // `snapshot.rs` opens a new database in memory to bring an older
+        // Snapshot forward, which no store ever opens (batch 6, Ticket 08).
+        [
+            "backup.rs",
+            "commands.rs",
+            "directory.rs",
+            "snapshot.rs",
+            "tasks.rs"
+        ],
         "a connection that skips connect() skips the epoch check"
     );
 }

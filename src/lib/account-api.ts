@@ -96,6 +96,29 @@ interface Snapshot {
  * tests), so nothing about Accounts shows there.
  */
 const KEPT_NOTICES = "tasknotes.account-notices";
+/** The view a reload after this window's restore opens (batch 6, Ticket 08). */
+const OPEN_AFTER_RELOAD = "tasknotes.open-after-reload";
+
+/**
+ * Where the window opens after the reload a restore made here brought:
+ * Settings, where it was asked for. Read once; null otherwise.
+ */
+export function takeOpenAfterReload(): "settings" | null {
+  try {
+    const kept = window.sessionStorage.getItem(OPEN_AFTER_RELOAD);
+    window.sessionStorage.removeItem(OPEN_AFTER_RELOAD);
+    return kept === "settings" ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How long a window that restored its Account waits for this Mac's copy to
+ * say it rebuilt before reloading anyway: offline, the rebuild comes only
+ * later, and the window must not stay locked meanwhile.
+ */
+export const RESTORE_RELOAD_WAIT_MS = 20_000;
 
 /** Notices kept over a reload (a rebuilt copy reloads the window). */
 function keptNotices(): AccountNotice[] {
@@ -112,6 +135,27 @@ export const accountStore = (() => {
   let snapshot: Snapshot = { state: null, notices: keptNotices() };
   let nextNotice = snapshot.notices.reduce((most, n) => Math.max(most, n.id), 0) + 1;
   const listeners = new Set<() => void>();
+  // A restore asked for in this window is waiting for its answer, and the
+  // copy may rebuild before it arrives.
+  let restoring = false;
+  let rebuiltMeanwhile = false;
+  let restoredHere = false;
+  let reloadAnyway: ReturnType<typeof setTimeout> | undefined;
+  const keepForReload = () => {
+    try {
+      window.sessionStorage.setItem(KEPT_NOTICES, JSON.stringify(snapshot.notices));
+      if (restoredHere) window.sessionStorage.setItem(OPEN_AFTER_RELOAD, "settings");
+    } catch {
+      // Without storage the notices go with the reload.
+    }
+  };
+  const reload = () => {
+    clearTimeout(reloadAnyway);
+    reloadAnyway = undefined;
+    keepForReload();
+    restoredHere = false;
+    window.location.reload();
+  };
   const set = (next: Snapshot) => {
     snapshot = next;
     for (const listener of listeners) listener();
@@ -130,12 +174,38 @@ export const accountStore = (() => {
       set({ ...snapshot, notices: [...snapshot.notices.slice(-2), { id: nextNotice++, text }] });
     },
     dismiss: (id: number) => set({ ...snapshot, notices: snapshot.notices.filter((n) => n.id !== id) }),
-    /** Keeps the notices for the window that a reload brings. */
-    keepForReload() {
-      try {
-        window.sessionStorage.setItem(KEPT_NOTICES, JSON.stringify(snapshot.notices));
-      } catch {
-        // Without storage the notices go with the reload.
+    /**
+     * This Mac's copy was built anew (a restore, here or elsewhere): every
+     * view reads everything again through a reload that keeps the notices.
+     * While a restore asked for here waits for its answer, the reload waits
+     * with it.
+     */
+    rebuilt() {
+      if (restoring) rebuiltMeanwhile = true;
+      else reload();
+    },
+    /** A restore asked for in this window has been sent. */
+    beginRestore() {
+      restoring = true;
+      rebuiltMeanwhile = false;
+    },
+    /**
+     * Its answer: `notice` names what happened, or null when it was
+     * refused. A restore that happened reloads the window into Settings
+     * once this Mac's copy has rebuilt, as every other device's does, or
+     * after `RESTORE_RELOAD_WAIT_MS` when that does not come.
+     */
+    finishRestore(notice: string | null) {
+      restoring = false;
+      if (notice !== null) {
+        restoredHere = true;
+        set({ ...snapshot, notices: [...snapshot.notices.slice(-2), { id: nextNotice++, text: notice }] });
+      }
+      if (rebuiltMeanwhile) {
+        rebuiltMeanwhile = false;
+        reload();
+      } else if (notice !== null) {
+        reloadAnyway = setTimeout(reload, RESTORE_RELOAD_WAIT_MS);
       }
     },
   };

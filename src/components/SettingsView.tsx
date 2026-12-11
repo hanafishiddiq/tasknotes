@@ -63,7 +63,7 @@ export default function SettingsView({ hidden, preference, onPreference, countPl
 
           {transport.capabilities.menuBar && <MenuBarSettings active={!hidden} />}
 
-          <DataSettings active={!hidden} onRestored={() => window.location.reload()} />
+          <DataSettings active={!hidden} />
 
           <h2 className="settings-heading">Keyboard</h2>
           <dl className="settings-shortcuts">

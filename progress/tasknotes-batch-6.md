@@ -51,11 +51,19 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Anggaran 5.000 Task di Device Copy (2026-12-11): halaman daftar p95 4,9 ms, cari 6,9 ms, umpan balik perubahan p95 22 ms (satu-satu) dan 50 ms (100 beruntun, sebelumnya 86 ms; tulisan ke copy kini bergiliran)
     - [x] Draft PR #73 + `/code-review` (2026-12-11): 5 bug dari review diperbaiki, masing-masing dengan tes yang gagal tanpa perbaikannya. Perubahan yang ditolak kini hilang dari layar; catatan "perubahan dibuang" bertahan saat reload; pindah data yang terputus bisa dilanjutkan; copy Akun lain tidak lagi dihapus diam-diam; aturan gambar ada di satu tempat. Semua suite hijau lokal
     - [x] Offline (Han, 2026-12-11): edit tetap jalan saat offline; versi yang diedit paling akhir menang, versi lain disimpan di bagian khusus. Ini jadi Tiket 07 sesudah deploy
-    - [ ] 🟡 Han: Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya), atau disembunyikan
+    - [x] Backups (Han, 2026-12-11): Settings menampilkan Snapshot Akun, termasuk restore. Ini jadi Tiket 08
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
-    - [ ] 🔒 Han: pindah sungguhan (Akun production sudah ada dan masih kosong; perlu merge #73 dan redeploy dulu)
-    - [ ] 🔒 Han: satu build install; lalu cek di jendela (scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture) dan Agent Key untuk MCP Claude
+    - [x] PR #73 di-merge ke `main` (`1c81466`, "ya" Han 2026-12-11, CI hijau) dan di-redeploy (versi Worker `e05bdb62`); Admin dan Akun Han tetap terbuka sesudahnya
+    - [x] Pindah sungguhan (2026-12-11, Han: "coba kamu saja yang melakukannya"): dijalankan agen lewat Settings di app terpasang. `moved.json` mencatat jumlah tiap tabel sebelum = sesudah (17 tabel); salinan Akun di Mac juga sama; Admin: 1,1 MB, 2 Snapshot. Backup lokal di `before-account/`, database lama tidak berubah (SHA sama)
+    - [x] Build install (2026-12-11, "ya" Han): app, `tasknotes` dan `tasknotes-mcp` dari `main` `1c81466` terpasang; app di-re-sign (`store.adamaja.tasknotes`, verify lolos) dan menampilkan layar masuk. Backup di `~/Library/Application Support/store.adamaja.tasknotes.pre-batch6-20261211/` (`data/` SHA sama, integrity ok; `old-programs/`). Database lokal tidak tersentuh. Cache build (18 GB) dihapus
+    - [x] Han masuk di app (2026-12-11)
+    - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
+    - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
+- [ ] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
+  - [x] Dibangun (2026-12-11, branch `feat/batch6-08-snapshots-in-settings`): Settings menampilkan Snapshot Akun (terbaru dulu, jenis, waktu, ukuran; Pre-restore ditandai tidak pernah dihapus otomatis), "Take a Snapshot now", restore yang bertanya dulu dan menyebut apa yang tetap disimpan; jendela reload setelah copy Mac ini dibangun ulang lalu kembali ke Settings. Snapshot schema lama (v33) dibawa maju lewat migrasi yang sama dengan Backup file, dibuktikan dengan fixture asli dari kode v33
+  - [x] Draft PR #74 + `/code-review` (2026-12-11): tidak ada pelanggaran aturan; 5 temuan diperbaiki dengan tes. Durable Object sementara untuk Snapshot lama tidak pernah menyimpan data Akun (transaksinya selalu dibatalkan); urutan tabel di Snapshot tidak lagi membuat restore ditolak; tes menjaga tiap migrasi berhenti di schema yang diminta; ukuran Snapshot ikut di jawaban; jendela tetap reload 20 detik sesudah restore walau Mac sedang offline. Semua suite hijau lokal kecuali satu tes jendela pencarian yang lolos 3/3 saat dijalankan sendiri dan tidak disentuh branch ini
+  - [ ] 🔒 Merge dan deploy ("ya" Han)
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 

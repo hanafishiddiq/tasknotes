@@ -1,4 +1,4 @@
-import type { Backup } from "../lib/data-api";
+import type { SnapshotEntry } from "../lib/data-api";
 import type { PendingBulkRequest } from "../lib/approval-api";
 import type { LinkedNote, LinkedTask } from "../lib/link-api";
 import type { RemovedItem } from "../lib/removed-api";
@@ -52,8 +52,8 @@ export function fixtureRequest(id: string, fields: Partial<PendingBulkRequest> =
   };
 }
 
-export function fixtureBackup(id: string, kind: Backup["kind"], createdAt = FIXTURE_NOW): Backup {
-  return { id, kind, createdAt, schemaVersion: 13, sizeBytes: 4096, sha256: "0".repeat(64) };
+export function fixtureSnapshot(id: string, kind: SnapshotEntry["kind"], takenAt = FIXTURE_NOW): SnapshotEntry {
+  return { id, kind, takenAt, sizeBytes: 48_213 };
 }
 
 /** Markdown holding every block the Note editor styles. */
@@ -87,7 +87,11 @@ export class World {
   /** Images in Tasks' notes, by id: their bytes. */
   taskImages = new Map<string, ArrayBuffer>();
   pending: PendingBulkRequest[] = [];
-  backups: Backup[] = [fixtureBackup("daily", "daily"), fixtureBackup("manual", "manual", FIXTURE_NOW - DAY)];
+  snapshots: SnapshotEntry[] = [
+    fixtureSnapshot("daily", "daily"),
+    fixtureSnapshot("manual", "manual", FIXTURE_NOW - DAY),
+    fixtureSnapshot("pre-restore", "pre_restore", FIXTURE_NOW - 2 * DAY),
+  ];
   history: ProgressEntry[] = [];
   notesOfTask: LinkedNote[] = [];
   tasksOfNote: LinkedTask[] = [];
@@ -246,8 +250,8 @@ export class World {
         this.launchNotice = null;
         return notice;
       }
-      case "list_backups": return this.backups.map((backup) => ({ ...backup }));
-      case "create_backup": return this.backups[0];
+      case "list_snapshots": return this.snapshots.map((snapshot) => ({ ...snapshot }));
+      case "take_snapshot": return this.snapshots[0];
       case "export_data":
         return {
           destination: "/Users/someone/Downloads/Tasknotes export.json", format: args.format, lists: 1, tasks: 2,

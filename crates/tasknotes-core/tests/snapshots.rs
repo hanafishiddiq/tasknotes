@@ -331,6 +331,7 @@ fn entry(kind: SnapshotKind, taken_at: i64) -> SnapshotEntry {
         id: format!("{}-{taken_at}", kind.as_str()),
         kind,
         taken_at,
+        size_bytes: None,
     }
 }
 
@@ -393,6 +394,28 @@ fn a_snapshot_id_says_when_and_what_it_is() {
     ] {
         assert_eq!(SnapshotEntry::parse(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn an_entry_carries_its_size_once_it_is_stored() {
+    let made = SnapshotEntry::new(SnapshotKind::Manual, 1_796_910_356_883);
+    assert_eq!(made.size_bytes, None);
+    let sized = made.clone().with_size(4096);
+    let json = serde_json::to_value(&sized).unwrap();
+    assert_eq!(json["sizeBytes"], 4096);
+    assert_eq!(json["takenAt"], 1_796_910_356_883_i64);
+    // A list without sizes (an older Worker) still reads.
+    let without_size: SnapshotEntry = serde_json::from_value(serde_json::json!({
+        "id": made.id, "kind": "manual", "takenAt": made.taken_at
+    }))
+    .unwrap();
+    assert_eq!(without_size, made);
+    assert!(
+        serde_json::to_value(&made)
+            .unwrap()
+            .get("sizeBytes")
+            .is_none()
+    );
 }
 
 #[test]

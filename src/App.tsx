@@ -63,6 +63,7 @@ import { captureScrollAnchor, holdScrollAnchor, type ScrollAnchor } from "./lib/
 import SettingsView from "./components/SettingsView";
 import AccountNotices from "./components/AccountNotices";
 import { transport } from "./lib/transport";
+import { takeOpenAfterReload } from "./lib/account-api";
 
 /** What this platform has (batch 6): the desktop has everything. */
 const { capabilities } = transport;
@@ -133,8 +134,9 @@ async function readPageAgain(cursor: string | null, { sort, view, filters }: Tas
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [view, setView] = useState<TaskView>({ kind: "all" });
+  // A restore asked for in Settings reloads the window back into Settings.
   const [workspace, setWorkspace] =
-    useState<"tasks" | "notes" | "removed" | "settings" | "approvals" | "pomodoro">("tasks");
+    useState<"tasks" | "notes" | "removed" | "settings" | "approvals" | "pomodoro">(() => takeOpenAfterReload() ?? "tasks");
   // Bulk Changes an AI client asked for, waiting for the person.
   const approvals = usePendingApprovals();
   // Bumped after something is moved to Removed, so the Removed view asks again.

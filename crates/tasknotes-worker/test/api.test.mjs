@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -457,6 +457,89 @@ test("a Snapshot made on a file loads into an empty Account byte for byte", asyn
   assert.equal((await call(`/v1/db/${newDb()}/import`, { method: "POST", body: made.snapshot, as: "mcp" })).status, 403);
   const broken = await call(`/v1/db/${newDb()}/import`, { method: "POST", body: { format: "other" } });
   assert.deepEqual([broken.status, broken.json.error.code], [400, "snapshot_not_usable"]);
+});
+
+/** Puts `body` into the local bucket of this `wrangler dev`, as a Snapshot
+ * an older Worker stored; never the real bucket (`--local`). */
+function storeInLocalBucket(key, body) {
+  const file = join(state, "upload.json");
+  writeFileSync(file, body);
+  execFileSync(
+    "npx",
+    ["wrangler", "r2", "object", "put", `tasknotes-files/${key}`, "--file", file, "--local", "--persist-to", state],
+    { stdio: "pipe" },
+  );
+  rmSync(file);
+}
+
+const V33 = readFileSync("../tasknotes-core/tests/fixtures/snapshot-v33.json", "utf8");
+
+test("a Snapshot taken under the previous schema imports and restores through the migrations", async () => {
+  const { snapshot: old, images } = JSON.parse(V33);
+  assert.equal(old.schema_version, 33);
+  const db = newDb();
+  const imported = await call(`/v1/db/${db}/import`, { method: "POST", body: old });
+  assert.equal(imported.status, 200, JSON.stringify(imported.json));
+  for (const [id, bytes] of Object.entries(images)) {
+    const put = await fetch(`${base}/v1/db/${db}/images/${id}`, { method: "PUT", headers: headers(), body: Buffer.from(bytes) });
+    assert.equal(put.status, 204);
+  }
+  // Every row arrives; v34 gave Audit Entries an empty Agent Key.
+  const manual = await call(`/v1/db/${db}/snapshots`, { method: "POST" });
+  const copy = (await call(`/v1/db/${db}/snapshots/${manual.json.id}`)).json;
+  assert.ok(copy.schema_version > old.schema_version);
+  assert.deepEqual(copy.tables.map((t) => t.name), old.tables.map((t) => t.name));
+  for (const [at, table] of old.tables.entries()) {
+    const expected = table.name === "audit_entries" ? table.rows.map((r) => ({ ...r, agent_key: null })) : table.rows;
+    assert.deepEqual(copy.tables[at].rows, expected, table.name);
+  }
+
+  // A change after it, then the v33 Snapshot itself, as an older Worker kept it.
+  const shelf = (await call(`/v1/db/${db}/rows?table=tasks`)).json.rows.map((r) => r.row).find((t) => t.title === "Synthetic shelf");
+  // Read after the import, which every copy rebuilds from.
+  lastSeq.set(db, (await call(`/v1/db/${db}/rows`)).json.last_seq);
+  const renamed = await send(
+    db,
+    "update_task",
+    { id: shelf.id, title: "Synthetic renamed", description: shelf.description, expectedRevision: shelf.revision },
+    "c-1",
+  );
+  assert.equal(renamed.json.ok, true, JSON.stringify(renamed.json));
+  const kept = `${String(old.taken_at).padStart(13, "0")}-manual-${randomUUID()}`;
+  storeInLocalBucket(`accounts/${db}/snapshots/${kept}.json`, JSON.stringify(old));
+
+  // Listed with every Snapshot's size.
+  const listed = await snapshotsOf(db);
+  assert.ok(listed.every((s) => Number.isInteger(s.sizeBytes) && s.sizeBytes > 0), JSON.stringify(listed));
+  assert.equal(listed.find((s) => s.id === kept).sizeBytes, Buffer.byteLength(JSON.stringify(old)));
+
+  const restored = await call(`/v1/db/${db}/snapshots/${kept}/restore`, { method: "POST" });
+  assert.equal(restored.status, 200, JSON.stringify(restored.json));
+  assert.equal(restored.json.pre_restore.kind, "pre_restore");
+  // The answer already carries the size it was stored with.
+  const listedPre = (await snapshotsOf(db)).find((s) => s.id === restored.json.pre_restore.id);
+  assert.equal(restored.json.pre_restore.sizeBytes, listedPre.sizeBytes);
+  const back = (await call(`/v1/db/${db}/rows?table=tasks`)).json.rows.map((r) => r.row).find((t) => t.id === shelf.id);
+  assert.equal(back.title, "Synthetic shelf");
+  assert.ok(back.revision > renamed.json.result.revision, "a new revision");
+  const audit = (await call(`/v1/db/${db}/rows?table=audit_entries`)).json.rows.map((r) => r.row);
+  assert.ok(audit.some((r) => r.action === "backup.restore" && r.entity_id === kept));
+  assert.ok(audit.some((r) => r.action === "task.update" && r.entity_id === shelf.id), "entries since are kept");
+  // Again: each one is brought forward afresh.
+  const twice = await call(`/v1/db/${db}/snapshots/${kept}/restore`, { method: "POST" });
+  assert.equal(twice.status, 200, JSON.stringify(twice.json));
+
+  // One that does not fit its schema is refused before a Pre-restore Snapshot is kept.
+  const misfit = JSON.parse(V33).snapshot;
+  misfit.tables.find((t) => t.name === "tasks").rows[0].not_a_column = 1;
+  const bad = `${String(old.taken_at).padStart(13, "0")}-manual-${randomUUID()}`;
+  storeInLocalBucket(`accounts/${db}/snapshots/${bad}.json`, JSON.stringify(misfit));
+  const before = (await snapshotsOf(db)).length;
+  const refused = await call(`/v1/db/${db}/snapshots/${bad}/restore`, { method: "POST" });
+  assert.deepEqual([refused.status, refused.json.error.code], [400, "snapshot_not_usable"]);
+  assert.equal((await snapshotsOf(db)).length, before);
+  const unknown = await call(`/v1/db/${newDb()}/import`, { method: "POST", body: { ...old, schema_version: 32 } });
+  assert.deepEqual([unknown.status, unknown.json.error.code], [400, "snapshot_not_usable"]);
 });
 
 test("the website is the person's own window, and every Audit Entry names the Account", async () => {

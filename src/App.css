@@ -1181,7 +1181,7 @@ button.folder-disclosure:hover:not(:disabled) {
   margin: 0;
   padding: 0;
 }
-/* Backups and export: one hairline row per backup, date left, Restore right */
+/* Snapshots and export: one hairline row per Snapshot, date left, kind and size, Restore right */
 .settings-backups {
   margin: 6px 0 0;
   padding: 0;
@@ -1189,7 +1189,7 @@ button.folder-disclosure:hover:not(:disabled) {
 }
 .settings-backup {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 8px;
   min-height: 32px;
@@ -1200,6 +1200,11 @@ button.folder-disclosure:hover:not(:disabled) {
 .settings-backup-kind {
   font-size: 12px;
   color: var(--text-2);
+}
+.settings-backup-note {
+  display: block;
+  margin-top: -2px;
+  padding-bottom: 4px;
 }
 .settings-confirm {
   margin-top: 6px;
