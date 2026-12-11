@@ -270,7 +270,7 @@ fn pages_carry_an_opaque_cursor_through_to_the_end() {
 #[test]
 fn a_stale_revision_is_refused_and_the_desktop_edit_survives() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -845,7 +845,7 @@ fn list_names_are_unique_among_siblings_and_tools_name_lists_by_id() {
 #[test]
 fn tasks_read_and_move_in_custom_order_with_a_revision_check() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();

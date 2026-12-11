@@ -83,8 +83,6 @@ macro_rules! note_visible {
 }
 
 pub mod account_settings;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod ai_access;
 pub mod also_in;
 pub mod audit;
 pub mod backup;

@@ -1,13 +1,16 @@
-//! The Tasknotes MCP tools, shared by the local stdio server (`main.rs`)
-//! and the Account's remote MCP at `/mcp` (batch 6, ADR 0018): one table of
-//! tools, so both offer the same names, schemas and envelopes.
+//! The Tasknotes MCP tools, run by the Account's MCP at `/mcp` (batch 6,
+//! ADR 0018), and `tasknotes-mcp`'s stdio bridge to it: one table of tools,
+//! so every client gets the same names, schemas and envelopes.
 //!
 //! Every tool calls the shared core on a store opened as an AI interface and
 //! answers with the CLI's versioned JSON envelope. `remote` speaks MCP over
-//! stateless Streamable HTTP for the Worker; it holds no business or privacy
+//! stateless Streamable HTTP for the Worker; `stdio` passes a local client's
+//! messages to it with an Agent Key. Neither holds a business or privacy
 //! rule of its own.
 
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod stdio;
 pub mod tools;
 mod tools_bulk;
 mod tools_note;
@@ -22,7 +25,7 @@ use tasknotes_core::tasks::TaskStore;
 
 use tools::{Context, ToolDef};
 
-pub const INSTRUCTIONS: &str = "Tasknotes: the person's local Tasks, Lists and Notes. \
+pub const INSTRUCTIONS: &str = "Tasknotes: the person's Tasks, Lists and Notes. \
 Every tool answers with one JSON envelope {schema_version, ok, item | items + next_cursor | error}. \
 Changes name the revision you last read; a revision_conflict means someone else changed it, \
 so read again before retrying. A database_restored means the person restored a backup: \

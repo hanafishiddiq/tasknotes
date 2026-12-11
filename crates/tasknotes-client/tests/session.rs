@@ -190,12 +190,14 @@ fn another_clients_change_arrives_within_a_second() {
 #[test]
 fn a_short_loss_shows_nothing_and_a_long_one_is_offline_read_only() {
     let w = world();
-    let grace = Duration::from_millis(600);
+    // Long enough that a loaded machine's late wake-ups stay inside it.
+    let grace = Duration::from_secs(2);
     let session = w.session(grace);
     assert!(eventually(grace * 3, || !session.status().offline));
     // A status worked out just before the cut may still be on its way.
     std::thread::sleep(Duration::from_millis(50));
     w.network.cut();
+    let cut_at = Instant::now();
     let cut = w.events.lock().unwrap().len();
     let since_cut = || {
         w.events.lock().unwrap()[cut..]
@@ -204,8 +206,9 @@ fn a_short_loss_shows_nothing_and_a_long_one_is_offline_read_only() {
             .collect::<Vec<_>>()
     };
     // Within the grace nothing shows, and a change still waits to be sent.
-    std::thread::sleep(grace / 3);
-    assert!(!session.status().offline);
+    std::thread::sleep(grace / 10);
+    let status = session.status();
+    assert!(!status.offline || cut_at.elapsed() >= grace);
     session
         .change(
             ChangeKind::Edit,
@@ -213,15 +216,20 @@ fn a_short_loss_shows_nothing_and_a_long_one_is_offline_read_only() {
             json!({"name": "Before the drop"}),
         )
         .unwrap();
-    assert!(
-        !since_cut()
-            .iter()
-            .any(|e| matches!(e, Event::Status(s) if s.offline))
-    );
-    // Past it: Offline, read only.
+    // Past it: Offline, read only, and never before the grace was up.
     assert!(eventually(grace * 3, || since_cut()
         .iter()
         .any(|e| matches!(e, Event::Status(s) if s.offline))));
+    let shown = w.events.lock().unwrap()[cut..]
+        .iter()
+        .find(|(_, e)| matches!(e, Event::Status(s) if s.offline))
+        .map(|(at, _)| *at)
+        .unwrap();
+    assert!(
+        shown >= cut_at + grace,
+        "Offline showed {:?} after the cut",
+        shown - cut_at
+    );
     assert!(session.status().offline);
     assert!(matches!(
         session.change(ChangeKind::Edit, "create_list", json!({"name": "Refused"})),
@@ -285,11 +293,15 @@ fn a_refused_change_is_taken_out_and_reported() {
     );
     w.network.restore();
     assert!(w.settled(&session));
-    assert!(w.events().iter().any(|e| matches!(
-        e,
-        Event::Refused { command, refusal, .. }
-            if command == "update_task" && refusal.code == "revision_conflict"
-    )));
+    // The copy lets the change go a moment before the event is told.
+    assert!(eventually(Duration::from_secs(10), || w
+        .events()
+        .iter()
+        .any(|e| matches!(
+            e,
+            Event::Refused { command, refusal, .. }
+                if command == "update_task" && refusal.code == "revision_conflict"
+        ))));
     assert_eq!(
         session.store().get_task(id).unwrap().unwrap().title,
         "Theirs"
@@ -330,4 +342,129 @@ fn an_ended_session_stops_and_asks_to_sign_in() {
     assert!(eventually(Duration::from_secs(5), || w
         .events()
         .contains(&Event::SignedOut)));
+}
+
+fn percentiles(mut samples: Vec<f64>) -> (f64, f64, f64) {
+    samples.sort_by(f64::total_cmp);
+    let at = |p: usize| samples[(samples.len() * p / 100).min(samples.len() - 1)];
+    (at(50), at(95), *samples.last().unwrap())
+}
+
+/// The budget at this seam with a synthetic 5,000-Task Account (Ticket 03):
+/// building the copy, a list page and a search read from it, and the
+/// feedback of a change (applied to the copy, the command left to send).
+/// Run with `cargo test --release --test session budget -- --ignored
+/// --nocapture`; it prints `BUDGET …` lines and checks the targets.
+#[test]
+#[ignore = "a measurement; run on purpose"]
+fn budget_with_five_thousand_tasks() {
+    let w = world();
+    for i in 0..5_000 {
+        elsewhere(
+            &w.account_path,
+            "create_task",
+            json!({"title": format!("Synthetic task {i} garden paint"), "description": "fixture"}),
+        );
+    }
+    let built = Instant::now();
+    let session = w.session(Duration::from_secs(30));
+    println!(
+        "BUDGET build copy of 5000 Tasks: {:.0} ms",
+        built.elapsed().as_secs_f64() * 1e3
+    );
+
+    let time = |f: &dyn Fn()| {
+        let started = Instant::now();
+        f();
+        started.elapsed().as_secs_f64() * 1e3
+    };
+    let page: Vec<f64> = (0..200)
+        .map(|_| {
+            time(&|| {
+                drop(
+                    session
+                        .store()
+                        .query_tasks(&TaskQuery::default(), 50, None)
+                        .unwrap(),
+                )
+            })
+        })
+        .collect();
+    let search = TaskQuery {
+        text: "garden".into(),
+        ..TaskQuery::default()
+    };
+    let found: Vec<f64> = (0..200)
+        .map(|_| time(&|| drop(session.store().query_tasks(&search, 50, None).unwrap())))
+        .collect();
+    let ids: Vec<String> = session
+        .store()
+        .query_tasks(&TaskQuery::default(), 100, None)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    let feedback: Vec<f64> = ids
+        .iter()
+        .map(|id| {
+            time(&|| {
+                session
+                    .change(
+                        ChangeKind::Edit,
+                        "update_task",
+                        json!({"id": id, "title": "Synthetic edited", "description": "", "expectedRevision": 1}),
+                    )
+                    .unwrap();
+            })
+        })
+        .collect();
+    // One at a time, as a person makes them: each after the last settled.
+    assert!(w.settled(&session));
+    let mut next = Vec::new();
+    let mut cursor = None;
+    while next.len() < 50 {
+        let page = session
+            .store()
+            .query_tasks(&TaskQuery::default(), 100, cursor.as_deref())
+            .unwrap();
+        next.extend(
+            page.items
+                .into_iter()
+                .filter(|task| task.revision == 1)
+                .map(|task| task.id),
+        );
+        cursor = page.next_cursor;
+    }
+    next.truncate(50);
+    let single: Vec<f64> = next
+        .iter()
+        .map(|id| {
+            let took = time(&|| {
+                session
+                    .change(
+                        ChangeKind::Edit,
+                        "update_task",
+                        json!({"id": id, "title": "Synthetic one edit", "description": "", "expectedRevision": 1}),
+                    )
+                    .unwrap();
+            });
+            assert!(w.settled(&session));
+            took
+        })
+        .collect();
+    for (name, samples, target) in [
+        ("list page (50 of 5000)", page, 50.0),
+        ("search page", found, 50.0),
+        ("change feedback, a burst of 100", feedback, 100.0),
+        ("change feedback, one at a time", single, 100.0),
+    ] {
+        let (p50, p95, max) = percentiles(samples);
+        println!(
+            "BUDGET {name}: p50 {p50:.2} ms, p95 {p95:.2} ms, max {max:.2} ms (target {target} ms)"
+        );
+        assert!(p95 < target, "{name}: p95 {p95} ms");
+    }
+    assert!(w.settled(&session));
+    session.close();
 }

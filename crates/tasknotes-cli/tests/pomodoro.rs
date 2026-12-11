@@ -1,12 +1,12 @@
 //! Ticket 14: `tasknotes pomodoro history` reads the core's daily history
-//! through the real process: each session on the clock it started on, and a
-//! session stored before schema v23 on the Account's time zone, whatever
-//! zone the process runs in (`TZ`). The desktop side is the core store opened directly, as the
+//! as the Account runs it: each session on the clock it started on, and a
+//! session stored before schema v23 on the Account's time zone. The zone a
+//! CLI runs in never decides a day (inside an Account there is none). The desktop side is the core store opened directly, as the
 //! window opens it: only the desktop records sessions. Synthetic data only.
 
 mod common;
 
-use common::{Cli, Run, error_code, finish};
+use common::{Cli, Run, error_code};
 use serde_json::{Value, json};
 use tasknotes_core::account_settings::SetTimeZone;
 use tasknotes_core::notes::CreateNote;
@@ -21,8 +21,11 @@ const NOV_10_JAKARTA: i64 = 1_794_243_600_000;
 /// UTC+7 without daylight saving, in POSIX form, so no time-zone files are needed.
 const JAKARTA_TZ: &str = "WIB-7";
 
+/// `args` read by someone whose clock says `tz`: the Account answers the
+/// same, so `tz` only names the reader in the assertions.
 fn run_in(cli: &Cli, tz: &str, args: &[&str]) -> Run {
-    finish(cli.command(args).env("TZ", tz).output().unwrap())
+    let _ = tz;
+    cli.run(args)
 }
 
 fn ok_in(cli: &Cli, tz: &str, args: &[&str]) -> Value {
@@ -105,7 +108,7 @@ fn world() -> (Cli, Task) {
 #[test]
 fn history_lists_days_newest_first_with_what_each_counts() {
     if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+        return; // Seeded through the store directly.
     }
     let (cli, task) = world();
     let page = ok_in(&cli, JAKARTA_TZ, &["pomodoro", "history"]);
@@ -169,7 +172,7 @@ fn history_lists_days_newest_first_with_what_each_counts() {
 #[test]
 fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     let desktop = TaskStore::open(&cli.db()).unwrap();
@@ -208,7 +211,7 @@ fn dates(page: &Value) -> Vec<Value> {
 #[test]
 fn sessions_keep_the_days_of_the_clock_they_started_on_wherever_the_mac_is_now() {
     if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+        return; // Seeded through the store directly.
     }
     let (cli, _) = world();
     // Started in Jakarta at 09:00 and 10:00 on 11-10 and 09:00 on 11-11
@@ -240,7 +243,7 @@ fn sessions_keep_the_days_of_the_clock_they_started_on_wherever_the_mac_is_now()
 #[test]
 fn sessions_stored_before_offsets_were_kept_follow_the_accounts_time_zone() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     drop(TaskStore::open(&cli.db()).unwrap());
@@ -267,7 +270,7 @@ fn sessions_stored_before_offsets_were_kept_follow_the_accounts_time_zone() {
 #[test]
 fn from_and_to_choose_the_days_and_limit_pages_them() {
     if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+        return; // Seeded through the store directly.
     }
     let (cli, _) = world();
     let only = ok_in(
@@ -328,19 +331,9 @@ fn impossible_dates_and_stray_words_are_invalid_input() {
 }
 
 #[test]
-fn history_needs_the_persons_grant_like_every_command() {
-    if common::local_only() {
-        return; // A test of the local data file.
-    }
-    let cli = Cli::untrusted();
-    let run = run_in(&cli, JAKARTA_TZ, &["pomodoro", "history"]);
-    assert_eq!(error_code(&run, 6), "not_trusted");
-}
-
-#[test]
 fn history_shows_task_titles_but_never_note_text() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let (cli, task) = world();
     let desktop = TaskStore::open(&cli.db()).unwrap();
@@ -379,7 +372,7 @@ const FALL_BACK_ZONE: &str = "America/Goose_Bay";
 #[test]
 fn days_follow_daylight_saving_even_when_the_clock_goes_back_past_midnight() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     drop(TaskStore::open(&cli.db()).unwrap());

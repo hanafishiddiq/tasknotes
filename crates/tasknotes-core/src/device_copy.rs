@@ -112,6 +112,11 @@ pub struct OutsideChanges {
 pub struct DeviceCopy {
     store: TaskStore,
     device: String,
+    /// Writes to the copy take turns here, inside the process. The window's
+    /// change and the sender's or follower's write would otherwise meet in
+    /// SQLite's busy handler, whose sleeps (1 to 50 ms) cost a change its
+    /// feedback budget. Reads never wait for it.
+    writing: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl DeviceCopy {
@@ -143,7 +148,19 @@ impl DeviceCopy {
             }
             Ok(device)
         })?;
-        Ok(Self { store, device })
+        Ok(Self {
+            store,
+            device,
+            writing: std::sync::Arc::default(),
+        })
+    }
+
+    /// The turn to write to the copy; a panicked writer left nothing half
+    /// done (every write is one transaction), so its poison is ignored.
+    fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The store every read goes to.
@@ -202,6 +219,7 @@ impl DeviceCopy {
         args: Value,
         body: Option<Vec<u8>>,
     ) -> Result<LocalChange, TaskError> {
+        let _writing = self.writing();
         let client_change_id = format!("{}:{}", self.device, Uuid::new_v4());
         let now = current_millis()?;
         let answer = self.store.in_one_command(|| {
@@ -343,6 +361,7 @@ impl DeviceCopy {
     /// others are replayed. An answer to a change the feed already settled
     /// still reports its refusal.
     pub fn answered(&self, outcome: &Outcome) -> Result<Answered, TaskError> {
+        let _writing = self.writing();
         let id = &outcome.client_change_id;
         self.store.in_one_command(|| {
             self.store.write(|tx| {
@@ -416,6 +435,7 @@ impl DeviceCopy {
     /// sequence without a gap, as data, with the Pending Changes replayed on
     /// top. An entry of this device's settles its Pending Change.
     pub fn apply_feed(&self, entries: &[FeedEntry]) -> Result<Applied, TaskError> {
+        let _writing = self.writing();
         if entries.is_empty() {
             return Ok(Applied {
                 last_seq: self.last_seq()?,
@@ -518,6 +538,7 @@ impl DeviceCopy {
     /// returned, for the window to say which, and every row goes. Then load
     /// the Account's rows with `load_rows` and end with `finish_rebuild`.
     pub fn begin_rebuild(&self) -> Result<Vec<PendingChange>, TaskError> {
+        let _writing = self.writing();
         let dropped = self.pending()?;
         self.store.write(|tx| {
             with_guards_lifted(tx, |tx| {
@@ -540,6 +561,7 @@ impl DeviceCopy {
 
     /// One page of the Account's rows, during a rebuild.
     pub fn load_rows(&self, page: &RowsPage) -> Result<(), TaskError> {
+        let _writing = self.writing();
         self.store.write(|tx| {
             tx.defer_foreign_keys()?;
             write_rows(tx, &page.rows)
@@ -549,6 +571,7 @@ impl DeviceCopy {
     /// Ends a rebuild: the copy holds the Account at `last_seq`, the
     /// sequence of the first page read. Follow the feed after it.
     pub fn finish_rebuild(&self, last_seq: i64) -> Result<(), TaskError> {
+        let _writing = self.writing();
         self.store.write(|tx| {
             tx.execute(
                 "UPDATE copy_state SET last_seq = ?1, loaded = 1 WHERE id = 1",
@@ -561,6 +584,7 @@ impl DeviceCopy {
     /// Keeps the bytes of an image the copy has only described, once they
     /// prove to be exactly its own.
     pub fn keep_image_bytes(&self, id: &str, bytes: &[u8]) -> Result<TaskImage, TaskError> {
+        let _writing = self.writing();
         let image = self.store.task_image(id)?;
         if !image.holds(bytes) {
             return Err(TaskError::InvalidTaskImage);

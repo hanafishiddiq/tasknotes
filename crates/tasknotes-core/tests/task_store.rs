@@ -212,3 +212,38 @@ fn stores_opening_at_the_same_moment_all_succeed() {
         }
     }
 }
+
+// Native only: a second connection holding the file's write lock; a Durable Object has one writer.
+#[cfg(not(target_arch = "wasm32"))]
+/// Moved from the CLI's suite when its local mode ended (batch 6, Ticket
+/// 03): another connection holding the write lock past the busy timeout
+/// makes a write fail as `storage_unavailable`, and nothing is half written.
+#[test]
+fn a_write_that_cannot_get_the_database_lock_fails_safely() {
+    let dir = TestDb::new();
+    let store = new_store(&dir);
+    let task = store
+        .create_task(CreateTask {
+            title: "Call the plumber".into(),
+            description: String::new(),
+        })
+        .unwrap();
+    let holder = rusqlite::Connection::open(dir.path()).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    // The core waits its busy timeout (5 s), then gives up.
+    let refused = store
+        .update_task(UpdateTask {
+            id: task.id.clone(),
+            title: "Call Sam".into(),
+            description: String::new(),
+            expected_revision: task.revision,
+        })
+        .unwrap_err();
+    assert_eq!(refused.code(), "storage_unavailable");
+    holder.execute_batch("ROLLBACK;").unwrap();
+    let after = store.get_task(&task.id).unwrap().unwrap();
+    assert_eq!(
+        (after.title.as_str(), after.revision),
+        ("Call the plumber", task.revision)
+    );
+}

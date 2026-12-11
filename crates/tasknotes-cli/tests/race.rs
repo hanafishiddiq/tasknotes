@@ -1,12 +1,13 @@
-//! Story 53 / Q48: the desktop (the core as the Tauri commands call it) and
-//! a separate CLI process write the same Task from the same revision. One
-//! wins; the other gets a stable conflict instead of overwriting it.
+//! Story 53 / Q48: the person (the core as the window calls it) and a CLI
+//! command, run as the Account runs it on its own connection, write the
+//! same Task from the same revision. One wins; the other gets a stable
+//! conflict instead of overwriting it.
 
 mod common;
 
 use std::sync::{Arc, Barrier};
 
-use common::{Cli, error_code, finish};
+use common::{Cli, error_code};
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
 use tasknotes_core::tasks::{CreateTask, TaskError, TaskStore, UpdateTask};
 
@@ -38,7 +39,7 @@ fn desktop_edit(store: &TaskStore, id: &str, title: &str, revision: i64) -> Resu
 #[test]
 fn a_cli_write_from_a_stale_revision_does_not_overwrite_a_desktop_edit() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     let ui = desktop(&cli);
@@ -64,7 +65,7 @@ fn a_cli_write_from_a_stale_revision_does_not_overwrite_a_desktop_edit() {
 #[test]
 fn a_desktop_write_from_a_stale_revision_does_not_overwrite_a_cli_edit() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     let ui = desktop(&cli);
@@ -89,7 +90,7 @@ fn a_desktop_write_from_a_stale_revision_does_not_overwrite_a_cli_edit() {
 #[test]
 fn simultaneous_desktop_and_cli_writes_never_both_succeed() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     let ui = desktop(&cli);
@@ -97,17 +98,19 @@ fn simultaneous_desktop_and_cli_writes_never_both_succeed() {
     for round in 0..30 {
         let id = new_task(&ui, &format!("Race round {round}"));
         let start = Arc::new(Barrier::new(2));
+        // Alternate which side starts a moment late, so both get to win.
+        let (ui_late, cli_late) = if round % 2 == 0 { (1, 0) } else { (0, 1) };
         let ui_thread = {
             let (ui, id, start) = (ui.clone(), id.clone(), start.clone());
             std::thread::spawn(move || {
                 start.wait();
-                // Process start-up takes milliseconds; stagger the desktop
-                // write across it so both sides get to win some rounds.
-                std::thread::sleep(std::time::Duration::from_millis(round));
+                std::thread::sleep(std::time::Duration::from_millis(ui_late));
                 desktop_edit(&ui, &id, "Desktop wins", 1)
             })
         };
-        let mut command = cli.command(&[
+        start.wait();
+        std::thread::sleep(std::time::Duration::from_millis(cli_late));
+        let run = cli.run(&[
             "task",
             "update",
             &id,
@@ -116,8 +119,6 @@ fn simultaneous_desktop_and_cli_writes_never_both_succeed() {
             "--title",
             "CLI wins",
         ]);
-        start.wait();
-        let run = finish(command.output().unwrap());
         let ui_result = ui_thread.join().unwrap();
 
         let task = ui.get_task(&id).unwrap().unwrap();

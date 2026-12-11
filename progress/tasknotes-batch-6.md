@@ -43,6 +43,15 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] PR #72 di-merge ke `main` (2026-12-11, `2f44095`), semua CI hijau
     - [ ] Han membuat OAuth client Google dan menyetujui deploy pertama (langkah disiapkan agen)
   - [ ] Tiket 03: app Mac di dalam Akun (`feat/batch6-03-mac-app`)
+    - [x] Device Copy dan Pending Changes di core (2026-12-11): perubahan langsung tampil, id sama dengan yang dibuat Akun, 12 tes urutan (edit dari luar sebelum konfirmasi, penolakan di bawah perubahan lain, sambung ulang, resync)
+    - [x] Login lewat browser + kode ke loopback, sesi di Keychain, panggilan Akun, pindah data sekali dengan hitungan baris (2026-12-11). Pindah data sintetis: semua tabel dan gambar sama persis, file lama tidak tersentuh, percobaan kedua ditolak
+    - [x] Directory mencatat zona waktu Akun dari Mac; suite Mac jalan di `wrangler dev` dengan browser palsu. Perubahan dari klien lain tampil p95 57 ms dari 50 percobaan (target 1 detik)
+    - [x] App Mac di Akun (2026-12-11): baca dari Device Copy, layar login, banner "Offline, read only", Agent Key dan nama tampilan di Settings, Backup = Snapshot Akun, transport tunggal + capability. 59 file tes jendela hijau (57 lama tanpa diubah)
+    - [x] CLI dan MCP lokal dipensiunkan (2026-12-11): hanya Agent Key; `--data-dir`, `TASKNOTES_DATA_DIR`, `access grant` dijawab pesan yang menunjuk ke Agent Key; `ai_access` dan crate e2e dihapus; suite CLI (61) dan MCP (47) jalan in-process di kode yang sama dengan Akun
+    - [x] Anggaran 5.000 Task di Device Copy (2026-12-11): halaman daftar p95 4,9 ms, cari 6,9 ms, umpan balik perubahan p95 22 ms (satu-satu) dan 50 ms (100 beruntun, sebelumnya 86 ms; tulisan ke copy kini bergiliran)
+    - [ ] Draft PR + `/code-review`
+    - [ ] 🔒 Han: dry run di salinan database asli ke `wrangler dev` lokal, lalu pindah sungguhan
+    - [ ] 🔒 Han: satu build install; lalu cek di jendela (scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture) dan Agent Key untuk MCP Claude
   - [ ] Tiket 04–06
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 

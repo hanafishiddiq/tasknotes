@@ -1,5 +1,5 @@
 //! The MCP stdio protocol end to end: handshake, tool listing, a Task round
-//! trip shared with the desktop, clean shutdown and no network listener.
+//! trip shared with the person's own view, and clean shutdown.
 
 mod common;
 
@@ -9,10 +9,10 @@ use serde_json::json;
 #[test]
 fn a_trusted_client_completes_the_handshake_and_lists_the_tools() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
-    let mut server = common::Server::spawn(data.path());
+    let mut server = data.connect();
     let init = server.initialize();
     let result = &init["result"];
     assert_eq!(result["protocolVersion"], PROTOCOL);
@@ -124,7 +124,7 @@ fn a_trusted_client_completes_the_handshake_and_lists_the_tools() {
 #[test]
 fn a_task_created_through_mcp_is_the_desktops_task() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut server = data.server();
@@ -150,28 +150,4 @@ fn a_task_created_through_mcp_is_the_desktops_task() {
     assert_eq!(audit.items.len(), 1);
     assert_eq!(audit.items[0].interface.as_str(), "mcp");
     assert!(server.stderr().is_empty(), "stderr: {}", server.stderr());
-}
-
-#[test]
-fn the_server_listens_on_no_network_port() {
-    if common::local_only() {
-        return; // A test of the local data file.
-    }
-    let data = Data::trusted();
-    let mut server = data.server();
-    server.ok("task_list", json!({}));
-    let pid = server.pid().to_string();
-    let Ok(output) = std::process::Command::new("lsof")
-        .args(["-nP", "-a", "-p", &pid, "-i"])
-        .output()
-    else {
-        eprintln!("lsof is not available; skipping the socket check");
-        return;
-    };
-    // lsof prints nothing (and exits 1) when the process has no internet socket.
-    assert!(
-        String::from_utf8_lossy(&output.stdout).trim().is_empty(),
-        "the server opened a socket: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
 }

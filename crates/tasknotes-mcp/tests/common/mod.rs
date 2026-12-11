@@ -1,21 +1,29 @@
-//! Spawns the real `tasknotes-mcp` binary and speaks MCP (newline-delimited
-//! JSON-RPC 2.0) over its stdin/stdout against a temporary data directory.
-//! Synthetic data only.
+//! Speaks MCP (newline-delimited JSON-RPC 2.0) to Tasknotes as a client
+//! does. Synthetic data only.
 //!
-//! With `TASKNOTES_TEST_URL` (the Worker's `test/thin.test.mjs` sets it),
-//! a trusted server is instead a fresh synthetic Account in `wrangler dev`,
-//! reached with its own Agent Key (batch 6, ADR 0018); tests of the local
-//! data file itself return early there (`local_only`).
+//! `tasknotes-mcp` reaches only an Account, with an Agent Key (batch 6,
+//! ADR 0018, Ticket 03). With `TASKNOTES_TEST_URL` (the Worker's
+//! `test/thin.test.mjs` sets it) each test gets a fresh synthetic Account in
+//! `wrangler dev` and spawns the real binary with its own Agent Key. Without
+//! it the same stdio bridge answers in-process through `remote::answer`, the
+//! Account's own `/mcp`, on a store in a temporary directory opened as MCP.
+//! Tests that also reach into that store directly (the person in the
+//! window) run only in-process and return early on a remote run
+//! (`local_only`).
 
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tasknotes_cli::remote::Reply;
+use tasknotes_core::audit::Interface;
+use tasknotes_core::tasks::TaskStore;
+use tasknotes_mcp::stdio::Bridge;
 
 pub const PROTOCOL: &str = "2025-06-18";
 
@@ -32,9 +40,8 @@ pub fn account_url() -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
-/// True on a remote run, where a test of the local data file (its access
-/// file, Backups, SQLite itself, or the desktop's store on the same file)
-/// has nothing to test: such a test returns early.
+/// True on a remote run, where a test that also opens the store directly
+/// (the person's own edits beside the AI's) cannot: it returns early.
 pub fn local_only() -> bool {
     account_url().is_some()
 }
@@ -53,27 +60,13 @@ fn mint_key() -> String {
 }
 
 impl Data {
-    /// A fresh data directory the person has not authorized MCP for.
-    pub fn untrusted() -> Self {
+    /// A client with an Agent Key: on a remote run, a fresh synthetic
+    /// Account; otherwise an empty store answered in-process.
+    pub fn trusted() -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
-            key: None,
+            key: account_url().is_some().then(mint_key),
         }
-    }
-
-    /// A data directory where the person has authorized MCP (only MCP).
-    pub fn trusted() -> Self {
-        let mut data = Self::untrusted();
-        if local_only() {
-            data.key = Some(mint_key());
-            return data;
-        }
-        data.write_access(r#"{"schema_version":1,"mcp":true}"#);
-        data
-    }
-
-    pub fn write_access(&self, text: &str) {
-        std::fs::write(self.dir.path().join("ai-access.json"), text).unwrap();
     }
 
     pub fn path(&self) -> &Path {
@@ -84,68 +77,45 @@ impl Data {
         self.dir.path().join("tasknotes.db")
     }
 
-    /// The desktop's own store on the same file: the person in the window.
-    pub fn desktop(&self) -> tasknotes_core::tasks::TaskStore {
-        tasknotes_core::tasks::TaskStore::open(&self.db()).unwrap()
+    /// The store directly: the person in the window (in-process only).
+    pub fn desktop(&self) -> TaskStore {
+        TaskStore::open(&self.db()).unwrap()
     }
 
     /// Start the server and complete the MCP handshake.
     pub fn server(&self) -> Server {
-        self.server_with(&[])
-    }
-
-    /// As `server`, with these environment variables set, e.g. `TZ`.
-    pub fn server_with(&self, env: &[(&str, &str)]) -> Server {
-        let mut server = match &self.key {
-            Some(key) => {
-                let url = account_url().unwrap();
-                let mut env = env.to_vec();
-                env.extend([
-                    ("TASKNOTES_AGENT_KEY", key.as_str()),
-                    ("TASKNOTES_URL", &url),
-                ]);
-                Server::start(None, self.path(), &env)
-            }
-            None => Server::spawn_with(self.path(), env),
-        };
+        let mut server = self.connect();
         server.initialize();
         server
+    }
+
+    /// The server before the handshake.
+    pub fn connect(&self) -> Server {
+        match &self.key {
+            Some(key) => Server::spawn(self.path(), key),
+            None => Server::in_account(self.db()),
+        }
     }
 }
 
 pub struct Server {
-    child: Child,
-    stdin: Option<ChildStdin>,
+    process: Option<(Child, Option<ChildStdin>, PathBuf, tempfile::TempDir)>,
+    /// In-process: the bridge, the store's file and where answers go.
+    bridge: Option<(Bridge, PathBuf, Sender<String>)>,
     lines: Receiver<String>,
     next_id: i64,
-    stderr_path: PathBuf,
-    _stderr_dir: tempfile::TempDir,
 }
 
 impl Server {
-    pub fn spawn(data_dir: &Path) -> Self {
-        Self::spawn_with(data_dir, &[])
-    }
-
-    pub fn spawn_with(data_dir: &Path, env: &[(&str, &str)]) -> Self {
-        Self::start(Some(data_dir), data_dir, env)
-    }
-
-    /// The server on `data_dir`, or with no data directory named (an Agent
-    /// Key in `env` then sends it to an Account).
-    fn start(data_dir: Option<&Path>, home: &Path, env: &[(&str, &str)]) -> Self {
+    /// The real binary with an Agent Key, on a remote run.
+    fn spawn(home: &Path, key: &str) -> Self {
         let stderr_dir = tempfile::tempdir().unwrap();
         let stderr_path = stderr_dir.path().join("stderr.txt");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tasknotes-mcp"));
-        if let Some(dir) = data_dir {
-            command.arg("--data-dir").arg(dir);
-        }
-        let mut child = command
-            // Never reach a real data directory, whatever the environment.
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tasknotes-mcp"))
             .env_remove("TASKNOTES_DATA_DIR")
-            .env_remove("TASKNOTES_AGENT_KEY")
+            .env("TASKNOTES_AGENT_KEY", key)
+            .env("TASKNOTES_URL", account_url().unwrap())
             .env("HOME", home.join("home"))
-            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&stderr_path).unwrap())
@@ -161,18 +131,60 @@ impl Server {
                 }
             }
         });
+        let stdin = child.stdin.take();
         Self {
-            stdin: child.stdin.take(),
-            child,
+            process: Some((child, stdin, stderr_path, stderr_dir)),
+            bridge: None,
             lines,
             next_id: 1,
-            stderr_path,
-            _stderr_dir: stderr_dir,
+        }
+    }
+
+    /// The stdio bridge answered by the Account's `/mcp` in-process.
+    fn in_account(db: PathBuf) -> Self {
+        let (tx, lines) = channel();
+        Self {
+            process: None,
+            bridge: Some((Bridge::default(), db, tx)),
+            lines,
+            next_id: 1,
         }
     }
 
     pub fn send_line(&mut self, line: &str) {
-        let stdin = self.stdin.as_mut().unwrap();
+        if let Some((bridge, db, tx)) = self.bridge.as_mut() {
+            if line.trim().is_empty() {
+                return;
+            }
+            let tools = tasknotes_mcp::tools::all();
+            let db = db.clone();
+            let mut post = |body: &[u8], headers: &[(&str, &str)]| {
+                // `Account::post` sends the body as JSON.
+                let header = |name: &str| {
+                    headers
+                        .iter()
+                        .find(|(given, _)| given.eq_ignore_ascii_case(name))
+                        .map(|(_, value)| (*value).to_owned())
+                        .or_else(|| (name == "content-type").then(|| "application/json".to_owned()))
+                };
+                let answer =
+                    tasknotes_mcp::remote::answer(header, body, &tools, |tool, arguments| {
+                        let store = TaskStore::open_as(&db, Interface::Mcp).unwrap();
+                        tasknotes_mcp::envelope(&store, tool, arguments)
+                    });
+                Ok(Reply {
+                    status: answer.status,
+                    content_type: answer.content_type.to_owned(),
+                    body: answer.body.into_bytes(),
+                })
+            };
+            for answer in bridge.answer(line, &mut post) {
+                tx.send(answer.to_string()).unwrap();
+            }
+            return;
+        }
+        let (_, stdin, _, _) = self.process.as_mut().unwrap();
+        let stdin = stdin.as_mut().unwrap();
         stdin.write_all(line.as_bytes()).unwrap();
         stdin.write_all(b"\n").unwrap();
         stdin.flush().unwrap();
@@ -280,19 +292,22 @@ impl Server {
         envelope["error"].clone()
     }
 
-    pub fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
+    /// What the binary wrote on stderr; nothing in-process.
     pub fn stderr(&self) -> String {
-        std::fs::read_to_string(&self.stderr_path).unwrap_or_default()
+        self.process
+            .as_ref()
+            .map(|(_, _, path, _)| std::fs::read_to_string(path).unwrap_or_default())
+            .unwrap_or_default()
     }
 
     /// Close stdin and wait for the server to exit; returns its status code.
     pub fn close(mut self) -> Option<i32> {
-        drop(self.stdin.take());
+        let Some((child, stdin, _, _)) = self.process.as_mut() else {
+            return Some(0);
+        };
+        drop(stdin.take());
         for _ in 0..150 {
-            if let Some(status) = self.child.try_wait().unwrap() {
+            if let Some(status) = child.try_wait().unwrap() {
                 return status.code();
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -303,7 +318,9 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some((child, _, _, _)) = self.process.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }

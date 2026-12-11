@@ -535,3 +535,43 @@ fn a_feed_with_a_gap_is_refused_and_changes_nothing() {
     pump(&w.copy, &w.account);
     assert_same(&w.copy, &w.account);
 }
+
+/// A refusal still writes its Audit Entry, so the feed can bring it before
+/// the Account's answer arrives: the change is then already out of the copy,
+/// and the late answer still reports a refusal (the sender, which holds
+/// the change it sent, names it to the window).
+#[test]
+fn a_refusal_whose_feed_entry_arrives_before_the_answer() {
+    let w = world();
+    let task = elsewhere(
+        &w.other,
+        "create_task",
+        json!({"title": "Draft", "description": ""}),
+    );
+    let id = task["id"].as_str().unwrap();
+    pump(&w.copy, &w.account);
+    local(
+        &w.copy,
+        "update_task",
+        json!({"id": id, "title": "Mine", "description": "", "expectedRevision": task["revision"]}),
+    );
+    elsewhere(
+        &w.other,
+        "update_task",
+        json!({"id": id, "title": "Theirs", "description": "", "expectedRevision": task["revision"]}),
+    );
+    let outcome = send(&w.copy, &w.account);
+    assert!(!outcome.ok);
+    // The feed first: the refusal's Audit Entry settles the change.
+    pump(&w.copy, &w.account);
+    assert!(w.copy.pending().unwrap().is_empty());
+    match w.copy.answered(&outcome).unwrap() {
+        Answered::Refused { refusal, .. } => assert_eq!(refusal.code, "revision_conflict"),
+        kept => panic!("expected a refusal, got {kept:?}"),
+    }
+    assert_eq!(
+        w.copy.store().get_task(id).unwrap().unwrap().title,
+        "Theirs"
+    );
+    assert_same(&w.copy, &w.account);
+}

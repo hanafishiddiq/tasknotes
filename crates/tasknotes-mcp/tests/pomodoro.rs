@@ -1,6 +1,6 @@
 //! Ticket 14: the `pomodoro_history` tool reads the core's daily history in
-//! the CLI's envelope, each session on the clock it started on (the server
-//! runs in Jakarta here, `TZ`). Only the desktop records sessions.
+//! the CLI's envelope, each session on the clock it started on, whatever
+//! zone the reader is in. Only the desktop records sessions.
 //! Synthetic data only.
 
 mod common;
@@ -17,9 +17,6 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 /// 2026-11-10 00:00 in Jakarta (UTC+7), 2026-11-09 17:00 UTC.
 const NOV_10_JAKARTA: i64 = 1_794_243_600_000;
-/// UTC+7 without daylight saving, in POSIX form, so no time-zone files are needed.
-const JAKARTA: [(&str, &str); 1] = [("TZ", "WIB-7")];
-
 fn session(task: Option<&Task>, started_at: i64, outcome: SessionOutcome) -> EndedSession {
     let finished = outcome == SessionOutcome::Finished;
     EndedSession {
@@ -71,7 +68,7 @@ fn world() -> (Data, Task, Server) {
             removed: true,
         })
         .unwrap();
-    let server = data.server_with(&JAKARTA);
+    let server = data.server();
     (data, task, server)
 }
 
@@ -93,7 +90,7 @@ fn pomodoro_history_is_a_read_only_tool() {
 #[test]
 fn history_counts_finished_sessions_per_local_day_newest_first() {
     if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+        return; // Seeded through the store directly.
     }
     let (_data, task, mut server) = world();
     let page = server.ok("pomodoro_history", json!({}));
@@ -136,7 +133,7 @@ fn history_counts_finished_sessions_per_local_day_newest_first() {
 #[test]
 fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let desktop = data.desktop();
@@ -151,7 +148,7 @@ fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session()
             ..session(None, start + HOUR, SessionOutcome::EndedEarly)
         })
         .unwrap();
-    let mut server = data.server_with(&JAKARTA);
+    let mut server = data.server();
     let page = server.ok("pomodoro_history", json!({}));
     let day = &page["items"][0];
     assert_eq!(day["finished_sessions"], 1);
@@ -169,7 +166,7 @@ fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session()
 #[test]
 fn a_session_says_each_thing_once_in_the_minutes_its_day_adds_up() {
     if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+        return; // Seeded through the store directly.
     }
     let (_data, _, mut server) = world();
     let page = server.ok("pomodoro_history", json!({}));
@@ -201,7 +198,7 @@ fn a_session_says_each_thing_once_in_the_minutes_its_day_adds_up() {
 #[test]
 fn a_page_is_a_week_of_days_unless_the_client_asks_for_more() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let desktop = data.desktop();
@@ -214,7 +211,7 @@ fn a_page_is_a_week_of_days_unless_the_client_asks_for_more() {
             ))
             .unwrap();
     }
-    let mut server = data.server_with(&JAKARTA);
+    let mut server = data.server();
     let week = server.ok("pomodoro_history", json!({}));
     let dates: Vec<_> = week["items"]
         .as_array()
@@ -238,7 +235,7 @@ fn a_page_is_a_week_of_days_unless_the_client_asks_for_more() {
 #[test]
 fn one_answer_holds_at_most_a_hundred_sessions_in_whole_days() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let desktop = data.desktop();
@@ -256,7 +253,7 @@ fn one_answer_holds_at_most_a_hundred_sessions_in_whole_days() {
                 .unwrap();
         }
     }
-    let mut server = data.server_with(&JAKARTA);
+    let mut server = data.server();
     let first = server.ok("pomodoro_history", json!({"limit": 10}));
     let days = first["items"].as_array().unwrap();
     assert_eq!(days.len(), 1, "60 + 50 would pass 100");
@@ -275,7 +272,7 @@ fn one_answer_holds_at_most_a_hundred_sessions_in_whole_days() {
 #[test]
 fn from_to_limit_and_cursor_read_a_range_of_days() {
     if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+        return; // Seeded through the store directly.
     }
     let (_data, _, mut server) = world();
     let only = server.ok(
@@ -314,7 +311,7 @@ fn impossible_ranges_and_unknown_arguments_are_refused() {
 #[test]
 fn history_never_carries_note_text() {
     if common::local_only() {
-        return; // A test of the local data file.
+        return; // Opens the store directly.
     }
     let (data, task, mut server) = world();
     let desktop = data.desktop();

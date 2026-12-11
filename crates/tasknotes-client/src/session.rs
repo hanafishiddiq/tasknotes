@@ -419,13 +419,12 @@ impl Shared {
             };
             match answered {
                 Ok(Answered::Kept) => {}
-                Ok(Answered::Refused {
-                    command,
-                    args,
-                    refusal,
-                }) => self.emit(Event::Refused {
-                    command,
-                    args,
+                // A refusal still writes its Audit Entry, so the feed may
+                // have settled the change before this answer came: the copy
+                // no longer has it, the change sent here does.
+                Ok(Answered::Refused { refusal, .. }) => self.emit(Event::Refused {
+                    command: change.command.clone(),
+                    args: change.args.clone(),
                     refusal,
                 }),
                 Err(error) => return Err(RemoteError::Unreachable(error.to_string())),

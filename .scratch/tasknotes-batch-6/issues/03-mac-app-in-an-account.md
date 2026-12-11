@@ -6,31 +6,31 @@
 
 **Status:** ready-for-agent. Moving the real data needs the owner's "ya" on the day.
 
-**Implementation:** not started
+**Implementation:** built on `feat/batch6-03-mac-app` (2026-12-11), Draft PR. Waiting on the owner: the dry run on a copy of the real data, the real move, the install build, and the in-window budget with a real wheel; see Comments.
 
 ## Acceptance criteria
 
-- [ ] **Transport seam.**
+- [x] **Transport seam.**
   - The React app reaches the core only through one transport interface, with the desktop implementation in this ticket.
   - Desktop-only features (Pomodoro, sound, tray, Quick Capture, window placement) sit behind a capability check that the website will answer "no".
   - Existing window tests pass unchanged.
-- [ ] **Desktop sign-in.**
+- [x] **Desktop sign-in.**
   - Sign-in goes through the system browser with a loopback redirect (PKCE).
   - The device session is stored in macOS Keychain.
   - Sign-out removes this device's Device Copy and session after saying so, never the Account's data.
   - Settings gains the display name and Agent Keys (create, shown once, list with last use, revoke).
-- [ ] **Device Copy.**
+- [x] **Device Copy.**
   - A new SQLite file per Account in the app data folder. The pre-Account database is never opened for writing again, reused or erased.
   - Every list page, search and open Task reads from it, with no network on the path of a click (asserted by a test transport that fails on network use).
-- [ ] **Pending Changes.**
+- [x] **Pending Changes.**
   - A change applies to the Device Copy within a frame and is sent as a command.
   - Confirmed, it stays. Refused, it is rolled back and the window shows the refusal as it shows a conflict today.
   - Feed rows apply as data, then pending commands replay on top. Tests cover interleavings: a remote edit arriving before the device's own confirmation, a refused change under another pending one, and a reconnect mid-sequence.
-- [ ] **Offline.**
+- [x] **Offline.**
   - Under about 30 seconds of lost connection nothing visible happens.
   - After that, a quiet "Offline, read only" banner appears and edits are disabled with a reason, except Quick Capture and finished Pomodoro Sessions, which wait as Pending Changes.
   - On reconnect, Pending Changes are sent and the feed resumes from the last sequence number.
-- [ ] **Live updates.** A change made through another client (a test client or the CLI) appears in the open window within 1 s (p95 of 50 trials, recorded), without disturbing a Task with unsaved text (current rule kept).
+- [x] **Live updates.** A change made through another client (a test client or the CLI) appears in the open window within 1 s (p95 of 50 trials, recorded), without disturbing a Task with unsaved text (current rule kept).
 - [ ] **Budget**, measured on an awake screen with a synthetic 5,000-Task Account and recorded against the batch-2 baseline:
   - list page under 50 ms;
   - feedback under 100 ms;
@@ -40,9 +40,9 @@
   - Proven first on synthetic data, then as a dry run on a copy of the owner's real database into a local `wrangler dev` Account (nothing uploaded, the owner's "ya" first), then for real after the owner's "ya".
   - Safe to retry: a second attempt into a non-empty Account is refused.
 - [ ] **Pomodoro, sound, menu bar, Quick Capture** work as before, and finished Pomodoro Sessions are written to the Account.
-- [ ] **Local Backups** stop after sign-in. The last pre-move Backups stay on the Mac and are never pruned.
-- [ ] **The Directory learns each Account's time zone.** When the Mac app sends its time zone to the Account, the Directory's `accounts.time_zone` column is filled as well. Until now the column exists but stays empty; the Account's own store holds the zone that is used (found in Ticket 02's review, 2026-12-11).
-- [ ] **The local mode of the CLI and `tasknotes-mcp` ends** (moved here from Ticket 02 by the owner, 2026-12-11). After the move, both only reach the Account with an Agent Key. `--data-dir`, `TASKNOTES_DATA_DIR`, the `ai_access` file and `tasknotes access grant` are retired with a message pointing to Agent Keys. The local tests marked `local_only` are removed or moved to the core's own suites.
+- [x] **Local Backups** stop after sign-in. The last pre-move Backups stay on the Mac and are never pruned.
+- [x] **The Directory learns each Account's time zone.** When the Mac app sends its time zone to the Account, the Directory's `accounts.time_zone` column is filled as well. Until now the column exists but stays empty; the Account's own store holds the zone that is used (found in Ticket 02's review, 2026-12-11).
+- [x] **The local mode of the CLI and `tasknotes-mcp` ends** (moved here from Ticket 02 by the owner, 2026-12-11). After the move, both only reach the Account with an Agent Key. `--data-dir`, `TASKNOTES_DATA_DIR`, the `ai_access` file and `tasknotes access grant` are retired with a message pointing to Agent Keys. The local tests marked `local_only` are removed or moved to the core's own suites.
 
 ## Owner steps
 
@@ -50,3 +50,43 @@
 - Install the new Mac build: one install, after the agent's backup, as in earlier batches.
 
 ## Comments
+
+### 2026-12-11 · implementation (agent)
+
+Commits on `feat/batch6-03-mac-app`: `c7fd1f9` (core Device Copy), `206653b` (client sign-in, keychain, move), `f7dffff` (Directory time zone, the Mac suite against `wrangler dev`), `489025e` (the app), and the commit retiring the local mode. Synthetic data only; nothing deployed.
+
+Evidence per criterion:
+- **Transport seam.** `src/lib/transport.ts` is the only file that imports `@tauri-apps`. `src/capabilities.test.tsx` shows that a platform answering "no" shows no Pomodoro, sound, menu bar or Quick Capture, and asks the shell for none of them. All 57 existing window test files pass unchanged; there are 59 files and 1,718 tests in all.
+- **Desktop sign-in.** `tasknotes_client::sign_in` (loopback on 127.0.0.1, SHA-256 challenge) and the Keychain (`keychain.rs`; its real-Keychain test uses the service `tasknotes-test` and was run by hand). `tests/online.rs` signs in through a fake browser against `wrangler dev`. `tests/signed.rs` shows that sign-out forgets the session and the copy but never the old data. Settings: `AccountSettings.tsx` holds the display name, Agent Keys (shown once, last use, revoke after asking), and sign-out naming the unsent changes (`src/account.test.tsx`).
+- **Device Copy and Pending Changes.** `accounts/<id>/copy.db`. Core `tests/device_copy.rs` (12 tests) covers a remote edit before the device's confirmation, a refused change under another pending one, a reconnect mid-sequence, a resync, and a gap. Client `tests/session.rs::every_read_and_a_change_stay_off_the_network` uses a transport that panics on any network use.
+- **Offline.** `session.rs::a_short_loss_shows_nothing_and_a_long_one_is_offline_read_only`: Quick Capture and a finished Pomodoro Session are taken while offline, and every other edit is refused with the reason. `AccountNotices` shows the "Offline, read only" banner.
+- **Live updates.** Against local `wrangler dev`, 50 trials: **p50 44 ms, p95 57 ms, max 83 ms** (`desktop.test.mjs` reports the `LIVE-UPDATE` line). The window checks at once on the `applied` event, and its rule for unsaved text is unchanged.
+- **Budget at the Device Copy seam** (release build, synthetic 5,000-Task Account, `cargo test --release --test session budget -- --ignored --nocapture`):
+  - copy built in 0.74 s;
+  - list page p95 4.9 ms and search page p95 6.9 ms (target 50 ms);
+  - change feedback: p95 50 ms for a burst of 100 changes, p95 22 ms one at a time (target 100 ms).
+
+  The first run showed a p95 of 86 ms for the burst: the window's write and the sender's met in SQLite's busy handler. Writes to the copy now take turns inside the process (`DeviceCopy::writing`).
+- **One-time move.** `tests/moving.rs` builds a synthetic v28 database. It shows that every table and image arrives unchanged, the original file's digest and version are untouched, `before-account/` keeps 3 files, and a second move is refused. `online.rs` makes the move over HTTP into `wrangler dev` (`MOVE-COUNTS`, before equals after), and the second attempt answers `account_not_empty`. Mutation checks: opening the old file through `TaskStore::open`, or skipping the images, each fail the test.
+- **Local Backups** stop after sign-in: the app's daily Backup is gone, and Backups in Settings are the Account's Snapshots. The JSON export comes from the Account.
+- **Directory time zone.** `set_time_zone` through the Mac fills `accounts.time_zone` (`signin.test.mjs`, core `directory.rs`).
+- **Local mode retired.**
+  - `--data-dir`, `TASKNOTES_DATA_DIR`, `access grant` and a missing key each answer with a message pointing to Agent Keys (`crates/tasknotes-cli/tests/agent_key.rs`, `crates/tasknotes-mcp/tests/agent_key.rs`).
+  - `ai_access` is deleted from the core.
+  - The CLI and MCP suites now run in-process on `run_in_account` and the stdio bridge plus `remote::answer`, the same code the Account runs. They still run against `wrangler dev` in `thin.test.mjs`.
+  - Tests of the local file itself are gone: access file, local Backups and restores, lock waits, newer schema, the network-port check, and rmcp's skipping of unparsable lines. The lock-wait test moved to core `task_store.rs`; the newer-schema check was already in the core.
+  - `crates/tasknotes-e2e` is removed. It drove three processes on one local file, which no longer exists. Its guarantees now live in core transactions, the Worker's suites and `thin.test.mjs`.
+
+Decisions taken (each can be changed):
+- Adding a Task, from Quick Capture or the Task view, counts as Quick Capture and works offline; the window's other edits are refused offline with the reason and the banner.
+- The Mac app's Backups list, create and restore the Account's Snapshots.
+
+Still open:
+- 🔒 the dry run on a copy of the owner's real database into local `wrangler dev`;
+- 🔒 the real move;
+- 🔒 one install build;
+- the in-window budget on an awake screen with a real wheel (scrolling FPS, feedback through the window), measured on the installed build;
+- a native check that Pomodoro, sound, menu bar and Quick Capture work and that a finished session reaches the Account.
+
+After the install, Claude's local `tasknotes` MCP needs an Agent Key (`TASKNOTES_AGENT_KEY` or the keychain) and `TASKNOTES_URL`: the old data-directory mode is refused.
+
