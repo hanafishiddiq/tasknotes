@@ -45,7 +45,7 @@
 
 ## Grilling done (2026-12-11)
 
-Every question above is answered, recorded in ADR 0021. Also decided by the agent: Overwritten Versions count toward the Account's storage; Pending Changes stay on the device across a sign-out and sign-in to the same Account and are sent once it is signed in again; the website shows the same "Overwritten" section, since Settings is shared (Ticket 04). Next: `/to-spec` (test seams, per-command rules), then ready-for-agent.
+Every question above is answered, recorded in ADR 0021. The owner confirmed the summary as the shared understanding ("Ya, sudah pas"). Also decided by the agent: Overwritten Versions count toward the Account's storage; Pending Changes stay on the device across a sign-out and sign-in to the same Account and are sent once it is signed in again; the website shows the same "Overwritten" section, since Settings is shared (Ticket 04). Next: `/to-spec` (test seams, per-command rules), then ready-for-agent.
 
 ## Questions for the spec (answered above)
 
