@@ -125,12 +125,19 @@ impl TaskStore {
                 }
                 let now = current_millis()?;
                 let top = top_of(tx, &input.list_id)?;
-                tx.execute(
-                    "INSERT INTO task_list_links (task_id, list_id, position, linked_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(task_id, list_id) DO UPDATE SET unlinked_at = NULL, linked_at = ?4",
-                    params![task.id, input.list_id, top, now],
+                // Not an upsert: see `link_note`.
+                let shown_again = tx.execute(
+                    "UPDATE task_list_links SET unlinked_at = NULL, linked_at = ?3
+                     WHERE task_id = ?1 AND list_id = ?2",
+                    params![task.id, input.list_id, now],
                 )?;
+                if shown_again == 0 {
+                    tx.execute(
+                        "INSERT INTO task_list_links (task_id, list_id, position, linked_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![task.id, input.list_id, top, now],
+                    )?;
+                }
                 self.finish(tx, AuditAction::TaskShowIn, &input, now)
             })
         })

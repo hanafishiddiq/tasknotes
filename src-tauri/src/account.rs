@@ -100,6 +100,9 @@ impl Desk {
         let account = saved.account.id.clone();
         let copy = DeviceCopy::open(&self.place.copy_path(&account), &account)
             .map_err(|e| e.to_string())?;
+        // Who wrote an Overwritten Version, as Settings shows it.
+        copy.set_device_name(&device_name())
+            .map_err(|e| e.to_string())?;
         let remote = HttpRemote::new(&saved.origin, &account, token);
         let app = self.app.clone();
         let mut session = Session::new(copy, Box::new(remote), OFFLINE_GRACE, move |event| {
@@ -219,6 +222,30 @@ fn close_now(signed: Arc<Signed>) {
     }
 }
 
+/// This computer's name, as the person gave it ("Han's MacBook Air").
+fn device_name() -> String {
+    #[cfg(target_os = "macos")]
+    let named = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    #[cfg(not(target_os = "macos"))]
+    let named = std::env::var("COMPUTERNAME").ok();
+    named
+        .map(|name| name.trim().chars().take(60).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "Mac"
+            } else {
+                "PC"
+            }
+            .into()
+        })
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -272,10 +299,8 @@ fn tell_windows(app: &AppHandle, event: &Event) {
         } => {
             json!({"kind": "refused", "command": command, "code": refusal.code, "message": refusal.message})
         }
-        Event::Dropped(changes) => json!({
-            "kind": "dropped",
-            "commands": changes.iter().map(|c| c.command.clone()).collect::<Vec<_>>(),
-        }),
+        Event::Overwritten(count) => json!({"kind": "overwritten", "count": count}),
+        Event::Notice(notice) => json!({"kind": "notice", "notice": notice}),
         Event::Rebuilt => json!({"kind": "rebuilt"}),
         Event::SignedOut => {
             if let Some(desk) = tauri::Manager::try_state::<Desk>(app) {

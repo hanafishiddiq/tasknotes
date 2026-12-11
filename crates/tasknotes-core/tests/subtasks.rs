@@ -326,7 +326,7 @@ fn a_v24_database_gains_checklists_and_keeps_its_tasks() {
     {
         let conn = sql(&path).unwrap();
         conn.execute_batch(&format!(
-            "DROP TABLE task_subtasks; {BEFORE_V29} PRAGMA user_version = 24;"
+            "{BEFORE_V35} DROP TABLE task_subtasks; {BEFORE_V29} PRAGMA user_version = 24;"
         ))
         .unwrap();
     }

@@ -85,6 +85,7 @@ async function load() {
       storage.append(bar);
     }
     cell(row, account.snapshots ?? "—", "num");
+    cell(row, account.overwritten ?? "—", "num");
     const actions = document.createElement("div");
     actions.className = "row";
     row.insertCell().append(actions);

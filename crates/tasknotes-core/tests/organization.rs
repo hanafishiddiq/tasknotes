@@ -1009,7 +1009,7 @@ fn opening_a_v7_database_merges_tags_that_now_fold_alike() {
     // As v7 stored them: lower-cased only, so "STRASSE" was a Tag of its own.
     let conn = sql(&db).unwrap();
     conn.execute_batch(&format!(
-        "UPDATE tags SET fold = 'straße' WHERE name = 'Straße';
+        "{BEFORE_V35} UPDATE tags SET fold = 'straße' WHERE name = 'Straße';
          INSERT INTO tags(name, fold) VALUES ('STRASSE', 'strasse');
          INSERT INTO task_tags(task_id, tag_name) VALUES ('{}', 'STRASSE'), ('{}', 'STRASSE');
          DROP TABLE notes_fts;

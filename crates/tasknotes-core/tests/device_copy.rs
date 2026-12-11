@@ -13,9 +13,9 @@ use support::*;
 
 use serde_json::{Value, json};
 use tasknotes_core::commands::{Envelope, FeedRead, Outcome, fed_tables};
-use tasknotes_core::device_copy::{Answered, DeviceCopy, PendingChange};
+use tasknotes_core::device_copy::{Answered, DeviceCopy};
 use tasknotes_core::task_images::{AddTaskImage, StoredImage};
-use tasknotes_core::tasks::{TaskError, TaskStore};
+use tasknotes_core::tasks::{TaskError, TaskQuery, TaskStore};
 
 const ACCOUNT: &str = "acct-synthetic-1";
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
@@ -49,13 +49,14 @@ fn world() -> World {
         other,
         copy,
     };
-    rebuild(&world.copy, &world.account);
+    rebuild(&world.copy, &world.account, false);
     world
 }
 
-/// Builds the copy from the Account's rows, page by page.
-fn rebuild(copy: &DeviceCopy, account: &TaskStore) -> Vec<PendingChange> {
-    let dropped = copy.begin_rebuild().unwrap();
+/// Builds the copy from the Account's rows, page by page; `restored` when
+/// the Account was restored meanwhile.
+fn rebuild(copy: &DeviceCopy, account: &TaskStore, restored: bool) {
+    copy.begin_rebuild(restored).unwrap();
     let mut first = None;
     for table in fed_tables() {
         let mut after: Option<Value> = None;
@@ -71,7 +72,6 @@ fn rebuild(copy: &DeviceCopy, account: &TaskStore) -> Vec<PendingChange> {
     }
     copy.finish_rebuild(first.unwrap()).unwrap();
     pump(copy, account);
-    dropped
 }
 
 /// Applies every feed entry the copy has not seen.
@@ -118,6 +118,7 @@ fn elsewhere(store: &TaskStore, command: &str, args: Value) -> Value {
             args,
             read_revision: read,
             client_change_id: id,
+            ..Default::default()
         })
         .unwrap();
     assert!(outcome.ok, "{outcome:?}");
@@ -150,6 +151,28 @@ fn assert_same(copy: &DeviceCopy, account: &TaskStore) {
 
 fn title(store: &TaskStore, id: &str) -> String {
     store.get_task(id).unwrap().unwrap().title
+}
+
+/// Two top-level Lists, A and B, on the Account and in the copy. A stale
+/// edit is no longer refused (ADR 0021 decides it by the clock), so these
+/// tests reach a refusal the Account still gives: the copy moves A into B
+/// while elsewhere B was moved into A, which would make a loop.
+fn two_lists(w: &World) -> (Value, Value) {
+    let a = elsewhere(&w.other, "create_list", json!({"name": "Alpha"}));
+    let b = elsewhere(&w.other, "create_list", json!({"name": "Beta"}));
+    pump(&w.copy, &w.account);
+    (a, b)
+}
+
+fn parent(store: &TaskStore, list: &Value) -> Option<String> {
+    store
+        .list_lists(100, None, false)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|l| l.id == list["id"].as_str().unwrap())
+        .unwrap()
+        .parent_id
 }
 
 #[test]
@@ -219,43 +242,41 @@ fn feed_rows_apply_as_data_and_pending_changes_replay_on_top() {
 #[test]
 fn a_remote_edit_arriving_before_the_devices_confirmation() {
     let w = world();
-    let task = elsewhere(
-        &w.other,
-        "create_task",
-        json!({"title": "Draft", "description": ""}),
-    );
-    let id = task["id"].as_str().unwrap();
-    pump(&w.copy, &w.account);
-    // The device renames it and lists something else; meanwhile the website
-    // renamed the same Task first.
+    let (a, b) = two_lists(&w);
+    // The device moves A into B and makes a List; meanwhile the website
+    // moved B into A first.
     local(
         &w.copy,
-        "update_task",
-        json!({"id": id, "title": "Mine", "description": "", "expectedRevision": task["revision"]}),
+        "move_list",
+        json!({"id": a["id"], "expectedRevision": a["revision"], "parentId": b["id"]}),
     );
     local(&w.copy, "create_list", json!({"name": "Errands"}));
     elsewhere(
         &w.other,
-        "update_task",
-        json!({"id": id, "title": "Theirs", "description": "", "expectedRevision": task["revision"]}),
+        "move_list",
+        json!({"id": b["id"], "expectedRevision": b["revision"], "parentId": a["id"]}),
     );
     pump(&w.copy, &w.account);
-    // The remote edit is shown; the device's own rename, built on the older
-    // revision, waits invisibly for the Account's answer.
-    assert_eq!(title(w.copy.store(), id), "Theirs");
+    // The remote edit is shown; the device's own move, which no longer
+    // fits, waits invisibly for the Account's answer.
+    assert_eq!(
+        parent(w.copy.store(), &b),
+        a["id"].as_str().map(str::to_owned)
+    );
+    assert_eq!(parent(w.copy.store(), &a), None);
     assert_eq!(w.copy.unanswered().unwrap().len(), 2);
     match send_and_answer(&w.copy, &w.account) {
         Answered::Refused {
             command, refusal, ..
         } => {
-            assert_eq!(command, "update_task");
-            assert_eq!(refusal.code, "revision_conflict");
+            assert_eq!(command, "move_list");
+            assert_eq!(refusal.code, "invalid_input");
         }
         kept => panic!("expected a refusal, got {kept:?}"),
     }
     assert_eq!(send_and_answer(&w.copy, &w.account), Answered::Kept);
     pump(&w.copy, &w.account);
-    assert_eq!(title(w.copy.store(), id), "Theirs");
+    assert_eq!(parent(w.copy.store(), &a), None);
     assert_same(&w.copy, &w.account);
 }
 
@@ -290,20 +311,15 @@ fn a_remote_edit_before_the_confirmation_of_a_change_that_still_applies() {
 #[test]
 fn a_refused_change_under_another_pending_one() {
     let w = world();
-    let task = elsewhere(
-        &w.other,
-        "create_task",
-        json!({"title": "Draft", "description": ""}),
-    );
+    let (a, b) = two_lists(&w);
     let list = elsewhere(&w.other, "create_list", json!({"name": "Home"}));
-    let id = task["id"].as_str().unwrap();
     pump(&w.copy, &w.account);
-    // Two changes wait; the website changes the Task first, so the first
-    // is refused while the second, on top of it, stands.
+    // Two changes wait; the website moves B into A first, so the first is
+    // refused while the second, on top of it, stands.
     local(
         &w.copy,
-        "change_task",
-        json!({"id": id, "expectedRevision": task["revision"], "priority": "high"}),
+        "move_list",
+        json!({"id": a["id"], "expectedRevision": a["revision"], "parentId": b["id"]}),
     );
     local(
         &w.copy,
@@ -312,19 +328,15 @@ fn a_refused_change_under_another_pending_one() {
     );
     elsewhere(
         &w.other,
-        "change_task",
-        json!({"id": id, "expectedRevision": task["revision"], "priority": "low"}),
+        "move_list",
+        json!({"id": b["id"], "expectedRevision": b["revision"], "parentId": a["id"]}),
     );
     match send_and_answer(&w.copy, &w.account) {
-        Answered::Refused { refusal, .. } => assert_eq!(refusal.code, "revision_conflict"),
+        Answered::Refused { refusal, .. } => assert_eq!(refusal.code, "invalid_input"),
         kept => panic!("expected a refusal, got {kept:?}"),
     }
     // Taken out of the copy at once; the rename still shows.
-    let shown = w.copy.store().get_task(id).unwrap().unwrap();
-    assert_eq!(
-        serde_json::to_value(shown.priority).unwrap(),
-        task["priority"]
-    );
+    assert_eq!(parent(w.copy.store(), &a), None);
     let lists = w.copy.store().list_lists(100, None, false).unwrap();
     assert!(lists.items.iter().any(|l| l.name == "House"));
     assert_eq!(send_and_answer(&w.copy, &w.account), Answered::Kept);
@@ -368,7 +380,7 @@ fn a_reconnect_mid_sequence_sends_the_rest_once() {
 }
 
 #[test]
-fn a_resync_drops_and_reports_pending_changes_and_rebuilds() {
+fn a_resync_keeps_pending_changes_and_replays_them_on_the_new_rows() {
     let w = world();
     elsewhere(
         &w.other,
@@ -379,13 +391,85 @@ fn a_resync_drops_and_reports_pending_changes_and_rebuilds() {
     local(
         &w.copy,
         "create_task",
-        json!({"title": "Lost", "description": ""}),
+        json!({"title": "Typed on a long trip", "description": ""}),
     );
-    let dropped = rebuild(&w.copy, &w.account);
-    assert_eq!(dropped.len(), 1);
-    assert_eq!(dropped[0].command, "create_task");
-    assert_eq!(dropped[0].args["title"], "Lost");
+    // ADR 0021: a copy that fell behind rebuilds and still sends what waits.
+    rebuild(&w.copy, &w.account, false);
+    assert_eq!(w.copy.pending().unwrap().len(), 1);
+    let titles = |store: &TaskStore| -> Vec<String> {
+        let mut titles: Vec<String> = store
+            .query_tasks(&TaskQuery::default(), 50, None)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(titles(w.copy.store()), ["Kept", "Typed on a long trip"]);
+    let outcome = send(&w.copy, &w.account);
+    assert!(outcome.ok, "{outcome:?}");
+    w.copy.answered(&outcome).unwrap();
+    pump(&w.copy, &w.account);
     assert!(w.copy.pending().unwrap().is_empty());
+    assert_same(&w.copy, &w.account);
+}
+
+#[test]
+fn after_a_restore_pending_changes_are_kept_as_overwritten_versions() {
+    let w = world();
+    let task = elsewhere(
+        &w.other,
+        "create_task",
+        json!({"title": "Before the Restore", "description": ""}),
+    );
+    pump(&w.copy, &w.account);
+    local(
+        &w.copy,
+        "patch_task",
+        json!({"id": task["id"], "expectedRevision": task["revision"], "title": "Typed before it"}),
+    );
+    local(
+        &w.copy,
+        "create_task",
+        json!({"title": "New before it", "description": ""}),
+    );
+    w.account.mark_feed_restored().unwrap();
+    rebuild(&w.copy, &w.account, true);
+    // Not applied: the Restore was the person's choice to go back.
+    let shown = w
+        .copy
+        .store()
+        .get_task(task["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown.title, "Before the Restore");
+    let waiting = w.copy.pending().unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(waiting.iter().all(|c| c.keep_as_overwritten));
+    for _ in 0..2 {
+        let outcome = send(&w.copy, &w.account);
+        assert!(outcome.ok, "{outcome:?}");
+        w.copy.answered(&outcome).unwrap();
+    }
+    pump(&w.copy, &w.account);
+    let kept = w.account.list_overwritten(false).unwrap();
+    let mut what: Vec<(String, String)> = kept
+        .iter()
+        .map(|v| (v.kind.clone(), v.field.clone()))
+        .collect();
+    what.sort();
+    assert_eq!(
+        what,
+        [
+            ("new".into(), "new".into()),
+            ("task".into(), "title".into())
+        ]
+    );
+    let title = kept.iter().find(|v| v.field == "title").unwrap();
+    assert_eq!(title.value, json!({"title": "Typed before it"}));
+    assert_eq!(title.item_title.as_deref(), Some("Before the Restore"));
     assert_same(&w.copy, &w.account);
 }
 
@@ -536,42 +620,38 @@ fn a_feed_with_a_gap_is_refused_and_changes_nothing() {
     assert_same(&w.copy, &w.account);
 }
 
-/// A refusal still writes its Audit Entry, so the feed can bring it before
-/// the Account's answer arrives: the change is then already out of the copy,
-/// and the late answer still reports a refusal (the sender, which holds
-/// the change it sent, names it to the window).
+/// A device's change is no longer refused for a stale revision (ADR 0021),
+/// and the refusals it can still meet (a loop, a limit) write no Audit
+/// Entry: the feed brings nothing for it, the change waits invisibly, and
+/// the Account's answer settles it.
 #[test]
-fn a_refusal_whose_feed_entry_arrives_before_the_answer() {
+fn a_refusal_the_feed_says_nothing_of_is_settled_by_its_answer() {
     let w = world();
-    let task = elsewhere(
-        &w.other,
-        "create_task",
-        json!({"title": "Draft", "description": ""}),
-    );
-    let id = task["id"].as_str().unwrap();
-    pump(&w.copy, &w.account);
+    let (a, b) = two_lists(&w);
     local(
         &w.copy,
-        "update_task",
-        json!({"id": id, "title": "Mine", "description": "", "expectedRevision": task["revision"]}),
+        "move_list",
+        json!({"id": a["id"], "expectedRevision": a["revision"], "parentId": b["id"]}),
     );
     elsewhere(
         &w.other,
-        "update_task",
-        json!({"id": id, "title": "Theirs", "description": "", "expectedRevision": task["revision"]}),
+        "move_list",
+        json!({"id": b["id"], "expectedRevision": b["revision"], "parentId": a["id"]}),
     );
     let outcome = send(&w.copy, &w.account);
     assert!(!outcome.ok);
-    // The feed first: the refusal's Audit Entry settles the change.
+    assert_eq!(outcome.seq, None);
     pump(&w.copy, &w.account);
-    assert!(w.copy.pending().unwrap().is_empty());
+    assert_eq!(w.copy.pending().unwrap().len(), 1);
+    assert_eq!(
+        parent(w.copy.store(), &b),
+        a["id"].as_str().map(str::to_owned)
+    );
     match w.copy.answered(&outcome).unwrap() {
-        Answered::Refused { refusal, .. } => assert_eq!(refusal.code, "revision_conflict"),
+        Answered::Refused { refusal, .. } => assert_eq!(refusal.code, "invalid_input"),
         kept => panic!("expected a refusal, got {kept:?}"),
     }
-    assert_eq!(
-        w.copy.store().get_task(id).unwrap().unwrap().title,
-        "Theirs"
-    );
+    assert!(w.copy.pending().unwrap().is_empty());
+    assert_eq!(parent(w.copy.store(), &a), None);
     assert_same(&w.copy, &w.account);
 }

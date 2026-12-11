@@ -276,7 +276,7 @@ fn a_failed_v5_migration_rolls_back_and_keeps_the_v4_database_usable() {
         // Simulate a pre-v5 database whose migration cannot complete.
         let c = sql(&db).unwrap();
         c.execute_batch(
-            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("{BEFORE_V35} DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts; DROP TABLE notes; DROP TABLE note_folders;
              DROP TRIGGER tasks_fts_insert; DROP TRIGGER tasks_fts_update;
              DROP TRIGGER tasks_fts_delete; DROP TRIGGER progress_fts_insert;

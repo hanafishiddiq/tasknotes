@@ -174,7 +174,7 @@ fn stores_opening_at_the_same_moment_all_succeed() {
     for older in [
         None,
         Some(
-            &format!("DROP TABLE pomodoro_sessions;
+            &format!("{BEFORE_V35} DROP TABLE pomodoro_sessions;
                  DROP TABLE retired_revisions;
                  DROP TABLE bulk_requests;
                  ALTER TABLE audit_entries DROP COLUMN requested_by;

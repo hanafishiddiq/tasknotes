@@ -484,11 +484,13 @@ test("a Snapshot taken under the previous schema imports and restores through th
     const put = await fetch(`${base}/v1/db/${db}/images/${id}`, { method: "PUT", headers: headers(), body: Buffer.from(bytes) });
     assert.equal(put.status, 204);
   }
-  // Every row arrives; v34 gave Audit Entries an empty Agent Key.
+  // Every row arrives; v34 gave Audit Entries an empty Agent Key, and v35
+  // a table of field clocks, empty until the next edit.
   const manual = await call(`/v1/db/${db}/snapshots`, { method: "POST" });
   const copy = (await call(`/v1/db/${db}/snapshots/${manual.json.id}`)).json;
   assert.ok(copy.schema_version > old.schema_version);
-  assert.deepEqual(copy.tables.map((t) => t.name), old.tables.map((t) => t.name));
+  assert.deepEqual(copy.tables.map((t) => t.name), [...old.tables.map((t) => t.name), "field_clocks"]);
+  assert.deepEqual(copy.tables.at(-1).rows, []);
   for (const [at, table] of old.tables.entries()) {
     const expected = table.name === "audit_entries" ? table.rows.map((r) => ({ ...r, agent_key: null })) : table.rows;
     assert.deepEqual(copy.tables[at].rows, expected, table.name);

@@ -317,6 +317,7 @@ fn commands(
             args,
             read_revision,
             client_change_id: id.into(),
+            ..Default::default()
         })
     };
     // Writes made outside a command, as the desktop makes today, are not fed.
@@ -442,6 +443,7 @@ fn commands(
             args: json!({"title": "Too late", "description": ""}),
             read_revision: restored - 1,
             client_change_id: "conformance-7".into(),
+            ..Default::default()
         })
         .err()
         .map(|e| e.code());
@@ -456,6 +458,394 @@ fn commands(
             coverage.fed.len(),
             coverage.unclassified,
             coverage.missing_triggers
+        ]),
+    );
+    offline_edits(desktop, mcp, note)
+}
+
+/// Edits made while Offline (ADR 0021, Ticket 07): each field is decided
+/// by the clock, the value that lost kept as an Overwritten Version. Two
+/// devices are told apart by their change ids, as on the Account; the
+/// Account's own time is given, so both runs read the same clock.
+fn offline_edits(
+    desktop: &TaskStore,
+    mcp: &TaskStore,
+    note: &mut impl FnMut(&str, Value),
+) -> Result<(), TaskError> {
+    use crate::overwritten::FieldEdit;
+    use std::cell::Cell;
+    const T: i64 = 1_800_000_000_000;
+    const M: i64 = 60_000;
+    let n = Cell::new(0);
+    let edit = |device: &str,
+                command: &str,
+                args: Value,
+                read: i64,
+                at: i64,
+                fields: Vec<(&str, &Value, &str, Value)>,
+                keep: bool| {
+        n.set(n.get() + 1);
+        desktop.run_command_at(
+            Envelope {
+                command: command.into(),
+                args,
+                read_revision: read,
+                client_change_id: format!("{device}:offline-{}", n.get()),
+                edited_at: Some(at),
+                fields: fields
+                    .into_iter()
+                    .map(|(table, id, field, value)| FieldEdit {
+                        table: table.into(),
+                        key: json!([id]),
+                        field: field.into(),
+                        value,
+                    })
+                    .collect(),
+                device_name: Some(format!("Synthetic {device}")),
+                keep_as_overwritten: keep,
+            },
+            T,
+        )
+    };
+    let result = |outcome: crate::commands::Outcome| outcome.result.ok_or(TaskError::NotFound);
+    // Notices without their ids, which the report never holds.
+    let told = |outcome: &crate::commands::Outcome| {
+        json!(
+            outcome
+                .notices
+                .iter()
+                .map(|notice| {
+                    let mut notice = json!(notice);
+                    if let Some(fields) = notice.as_object_mut() {
+                        fields.remove("id");
+                    }
+                    notice
+                })
+                .collect::<Vec<_>>()
+        )
+    };
+    let read = || desktop.feed_last_seq();
+    let shown = |id: &Value| {
+        desktop
+            .get_task(id.as_str().unwrap_or_default())?
+            .ok_or(TaskError::NotFound)
+    };
+    let kept = || -> Result<Value, TaskError> {
+        Ok(json!(
+            desktop
+                .list_overwritten(false)?
+                .iter()
+                .map(|v| json!([v.kind, v.field, v.value, v.writer_name, v.edited_at - T]))
+                .collect::<Vec<_>>()
+        ))
+    };
+
+    let task = result(edit(
+        "mac",
+        "create_task",
+        json!({"title": "Plan the trip", "description": "Synthetic"}),
+        read()?,
+        T,
+        vec![],
+        false,
+    )?)?;
+    let id = &task["id"];
+    let before = read()?;
+    // Different fields: both apply.
+    edit(
+        "phone",
+        "change_task",
+        json!({"id": id, "expectedRevision": task["revision"], "priority": "high"}),
+        before,
+        T + M,
+        vec![("tasks", id, "priority", json!({"priority": "high"}))],
+        false,
+    )?;
+    let renamed = edit(
+        "mac",
+        "update_task",
+        json!({"id": id, "expectedRevision": task["revision"], "title": "Plan the train trip", "description": "Synthetic"}),
+        before,
+        T + 2 * M,
+        vec![(
+            "tasks",
+            id,
+            "title",
+            json!({"title": "Plan the train trip"}),
+        )],
+        false,
+    )?;
+    let now = shown(id)?;
+    note(
+        "offline_fields",
+        json!([renamed.ok, now.title, now.priority, kept()?]),
+    );
+
+    // The same field: made later wins, made earlier but arriving later
+    // loses; both keep the other value.
+    let before = read()?;
+    let at = |at, title: &str, device: &str| {
+        edit(
+            device,
+            "update_task",
+            json!({"id": id, "expectedRevision": now.revision, "title": title, "description": "Synthetic"}),
+            before,
+            at,
+            vec![("tasks", id, "title", json!({"title": title}))],
+            false,
+        )
+    };
+    at(T + 4 * M, "Plan the trip by train", "phone")?;
+    let late = at(T + 3 * M, "Plan the trip (plane)", "mac")?;
+    note(
+        "offline_clock",
+        json!([late.ok, told(&late), shown(id)?.title, kept()?]),
+    );
+    // A tie: the one that reached the Account first stays.
+    let before = read()?;
+    let now = shown(id)?;
+    for (device, priority) in [("phone", "low"), ("mac", "very_high")] {
+        edit(
+            device,
+            "change_task",
+            json!({"id": id, "expectedRevision": now.revision, "priority": priority}),
+            before,
+            T + 5 * M,
+            vec![("tasks", id, "priority", json!({"priority": priority}))],
+            false,
+        )?;
+    }
+    note("offline_tie", json!(shown(id)?.priority));
+
+    // Tags merge one by one and keep no version.
+    let before = read()?;
+    let now = shown(id)?;
+    for (device, tags, change) in [
+        ("phone", json!(["train"]), ("tag:train", true)),
+        ("mac", json!(["paper"]), ("tag:paper", true)),
+    ] {
+        edit(
+            device,
+            "update_task_details",
+            json!({"id": id, "expectedRevision": now.revision, "tags": tags, "dueDate": null}),
+            before,
+            T + 6 * M,
+            vec![("tasks", id, change.0, json!(change.1))],
+            false,
+        )?;
+    }
+    let mut tags = shown(id)?.tags;
+    tags.sort();
+    note(
+        "offline_tags",
+        json!([tags, kept()?.as_array().map(Vec::len)]),
+    );
+
+    // A Note body is kept whole; a Note made private stays private.
+    let made = result(edit(
+        "mac",
+        "create_note",
+        json!({"markdown": "Packing"}),
+        read()?,
+        T,
+        vec![],
+        false,
+    )?)?;
+    let nid = &made["id"];
+    let before = read()?;
+    for (device, text, at) in [
+        ("phone", "Packing\n- socks", 8),
+        ("mac", "Packing\n- tent", 7),
+    ] {
+        edit(
+            device,
+            "update_note",
+            json!({"id": nid, "expectedRevision": made["revision"], "markdown": text}),
+            before,
+            T + at * M,
+            vec![(
+                "notes",
+                nid,
+                "markdown",
+                json!({"markdown": text, "title": "Packing"}),
+            )],
+            false,
+        )?;
+    }
+    let body = desktop
+        .get_note(nid.as_str().unwrap_or_default())?
+        .ok_or(TaskError::NotFound)?;
+    let before = read()?;
+    edit(
+        "phone",
+        "set_note_exclude_from_ai",
+        json!({"id": nid, "excludeFromAi": true}),
+        before,
+        T + 9 * M,
+        vec![("notes", nid, "private", json!({"exclude_from_ai": 1}))],
+        false,
+    )?;
+    let opened = edit(
+        "mac",
+        "set_note_exclude_from_ai",
+        json!({"id": nid, "excludeFromAi": false}),
+        before,
+        T + 10 * M,
+        vec![("notes", nid, "private", json!({"exclude_from_ai": 0}))],
+        false,
+    )?;
+    let note_now = desktop
+        .get_note(nid.as_str().unwrap_or_default())?
+        .ok_or(TaskError::NotFound)?;
+    note(
+        "offline_note",
+        json!([body.markdown, opened.ok, note_now.exclude_from_ai, kept()?]),
+    );
+
+    // Claude and the CLI keep the revision check.
+    let stale = mcp.run_command(Envelope {
+        command: "change_task".into(),
+        args: json!({"id": id, "expectedRevision": task["revision"], "progress": 10}),
+        read_revision: mcp.feed_last_seq()?,
+        client_change_id: "conformance-offline-ai".into(),
+        ..Default::default()
+    })?;
+    note("offline_ai_refused", json!(stale.error.map(|e| e.code)));
+
+    // An edit to a Task removed elsewhere applies inside Removed.
+    let now = shown(id)?;
+    let before = read()?;
+    edit(
+        "phone",
+        "set_task_removed",
+        json!({"id": id, "expectedRevision": now.revision, "removed": true}),
+        before,
+        T + 11 * M,
+        vec![("tasks", id, "removed", json!({"removed_at": T}))],
+        false,
+    )?;
+    let inside = edit(
+        "mac",
+        "update_task",
+        json!({"id": id, "expectedRevision": now.revision, "title": "Plan the trip, finally", "description": "Synthetic"}),
+        before,
+        T + 12 * M,
+        vec![(
+            "tasks",
+            id,
+            "title",
+            json!({"title": "Plan the trip, finally"}),
+        )],
+        false,
+    )?;
+    let now = shown(id)?;
+    note(
+        "offline_removed",
+        json!([inside.ok, told(&inside), now.title, now.removed]),
+    );
+
+    // A List made with a name taken meanwhile is numbered.
+    let before = read()?;
+    edit(
+        "phone",
+        "create_list",
+        json!({"name": "Trips"}),
+        before,
+        T + 13 * M,
+        vec![],
+        false,
+    )?;
+    let clash = edit(
+        "mac",
+        "create_list",
+        json!({"name": "Trips"}),
+        before,
+        T + 14 * M,
+        vec![],
+        false,
+    )?;
+    note(
+        "offline_name",
+        json!([told(&clash), clash.result.map(|l| l["name"].clone())]),
+    );
+
+    // Bring back, dismiss and show again; Claude never reads them.
+    let versions = desktop.list_overwritten(false)?;
+    let first = versions
+        .iter()
+        .find(|v| v.field == "title")
+        .ok_or(TaskError::OverwrittenNotFound)?;
+    let before_back = desktop.count_overwritten()?;
+    let back = edit(
+        "mac",
+        "bring_back_overwritten",
+        json!({"id": first.id}),
+        read()?,
+        T + 15 * M,
+        vec![],
+        false,
+    )?;
+    let other = versions
+        .iter()
+        .find(|v| v.field == "priority")
+        .ok_or(TaskError::OverwrittenNotFound)?;
+    let dismissed = edit(
+        "mac",
+        "dismiss_overwritten",
+        json!({"id": other.id}),
+        read()?,
+        T + 16 * M,
+        vec![],
+        false,
+    )?;
+    let hidden = desktop.count_overwritten()?;
+    edit(
+        "mac",
+        "undismiss_overwritten",
+        json!({"id": other.id}),
+        read()?,
+        T + 17 * M,
+        vec![],
+        false,
+    )?;
+    note(
+        "offline_bring_back",
+        json!([
+            before_back,
+            back.ok,
+            shown(id)?.title,
+            dismissed.ok,
+            hidden,
+            desktop.count_overwritten()?,
+            mcp.list_overwritten(true).err().map(|e| e.code())
+        ]),
+    );
+
+    // A Restore: a change read before it is kept as a version instead.
+    let before = read()?;
+    desktop.mark_feed_restored()?;
+    let now = shown(id)?;
+    let restored = edit(
+        "mac",
+        "update_task",
+        json!({"id": id, "expectedRevision": now.revision, "title": "Read before the Restore", "description": "Synthetic"}),
+        before,
+        T + 18 * M,
+        vec![(
+            "tasks",
+            id,
+            "title",
+            json!({"title": "Read before the Restore"}),
+        )],
+        true,
+    )?;
+    note(
+        "offline_restore",
+        json!([
+            restored.ok,
+            told(&restored),
+            shown(id)?.title,
+            desktop.count_overwritten()?
         ]),
     );
     Ok(())

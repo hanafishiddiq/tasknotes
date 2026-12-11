@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, ClipboardCheck, Folder, ListChecks, LoaderCircle, NotebookText, SquareCheck, X } from "lucide-react";
 import { errorMessage } from "../lib/error-message";
 import { approvalApi, type ApprovalLine, type PendingBulkRequest } from "../lib/approval-api";
+import { useAccount } from "../lib/account-api";
 import { STATUS_VIEW, WONT_DO_LABEL } from "../lib/task-visuals";
 
 const ICON: Record<ApprovalLine["kind"], typeof Folder> = {
@@ -66,6 +67,8 @@ export default function ApprovalsView({ hidden, refreshKey, onDecided }: Approva
   const [requests, setRequests] = useState<PendingBulkRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [deciding, setDeciding] = useState<string | null>(null);
+  // Bulk Changes are decided only online (ADR 0021).
+  const offline = useAccount().state?.status?.offline === true;
   // Kept apart: a list that loads must not wipe why the last decision was refused.
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -155,13 +158,19 @@ export default function ApprovalsView({ hidden, refreshKey, onDecided }: Approva
                         Something changed since this was asked, so it can't be approved as it is.
                       </p>
                     )}
+                    {offline && (
+                      <p className="approval-stale">
+                        Approve and Decline need Tasknotes online, so a Bulk Change is decided on
+                        its latest preview.
+                      </p>
+                    )}
                     <div className="approval-actions">
-                      <button type="button" className="button button-small" disabled={deciding !== null}
+                      <button type="button" className="button button-small" disabled={deciding !== null || offline}
                         aria-label={`Decline: ${sentence}`} onClick={() => void decide(pending, false)}>
                         <X size={13} aria-hidden="true" /> Decline
                       </button>
                       <button type="button" className="button button-small button-primary"
-                        disabled={deciding !== null || pending.stale}
+                        disabled={deciding !== null || pending.stale || offline}
                         aria-label={`Approve: ${sentence}`} onClick={() => void decide(pending, true)}>
                         <Check size={13} aria-hidden="true" /> Approve
                       </button>

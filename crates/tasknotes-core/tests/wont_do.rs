@@ -589,7 +589,7 @@ fn a_wont_do_task_names_the_work_status_it_returns_to() {
 fn back_to_v17(db: &TestDb) {
     let conn = sql(db).unwrap();
     conn.execute_batch(
-        &format!("DROP TABLE pomodoro_sessions;
+        &format!("{BEFORE_V35} DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);

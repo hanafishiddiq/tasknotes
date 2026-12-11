@@ -1,22 +1,24 @@
 //! Batch 6, Ticket 03 against the Worker in `wrangler dev`: the Mac's
 //! sign-in through a browser and its loopback port, its Device Copy kept in
 //! step over HTTP and the feed socket, live updates from another client,
-//! the Account's online calls, the one-time move, and signing out. The
+//! the Account's online calls, the one-time move, signing out, and two
+//! Macs editing the same field while one is cut off (Ticket 07). The
 //! Worker's `test/desktop.test.mjs` runs it with `TASKNOTES_TEST_URL` and a
 //! fake browser (`TASKNOTES_TEST_BROWSER`) that signs a synthetic person in
 //! through the fake Google; without them every test returns at once.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tasknotes_client::moving::{self, MoveError};
 use tasknotes_client::online::Online;
-use tasknotes_client::remote::{HttpRemote, RemoteError};
+use tasknotes_client::remote::{Feed, FeedMessage, HttpRemote, Remote, RemoteError};
 use tasknotes_client::session::{ChangeKind, Event, OFFLINE_GRACE, Session};
 use tasknotes_client::sign_in::{DeviceSession, SignIn};
-use tasknotes_core::device_copy::DeviceCopy;
+use tasknotes_core::commands::{Outcome, RowsPage};
+use tasknotes_core::device_copy::{DeviceCopy, PendingChange};
 use tasknotes_core::task_images::AddTaskImage;
 use tasknotes_core::tasks::TaskStore;
 
@@ -80,6 +82,90 @@ fn session(origin: &str, signed: &DeviceSession, dir: &std::path::Path) -> (Sess
     (session, events)
 }
 
+/// The Worker reached through a cable that can be pulled: while `down`,
+/// nothing goes out and nothing comes in.
+struct Cable {
+    remote: HttpRemote,
+    down: Arc<AtomicBool>,
+}
+
+impl Cable {
+    fn check(&self) -> Result<(), RemoteError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(RemoteError::Unreachable("the cable is out".into()));
+        }
+        Ok(())
+    }
+}
+
+impl Remote for Cable {
+    fn send(&self, change: &PendingChange, body: Option<Vec<u8>>) -> Result<Outcome, RemoteError> {
+        self.check()?;
+        self.remote.send(change, body)
+    }
+    fn rows(
+        &self,
+        table: &str,
+        after: Option<&Value>,
+        limit: u32,
+    ) -> Result<RowsPage, RemoteError> {
+        self.check()?;
+        self.remote.rows(table, after, limit)
+    }
+    fn follow(&self, after: i64) -> Result<Box<dyn Feed>, RemoteError> {
+        self.check()?;
+        Ok(Box::new(CableFeed {
+            feed: self.remote.follow(after)?,
+            down: Arc::clone(&self.down),
+        }))
+    }
+    fn image(&self, id: &str) -> Result<Vec<u8>, RemoteError> {
+        self.check()?;
+        self.remote.image(id)
+    }
+}
+
+struct CableFeed {
+    feed: Box<dyn Feed>,
+    down: Arc<AtomicBool>,
+}
+
+impl Feed for CableFeed {
+    fn next(&mut self) -> Result<FeedMessage, RemoteError> {
+        let message = self.feed.next();
+        // What arrives while the cable is out never reaches the Mac.
+        if self.down.load(Ordering::SeqCst) {
+            return Err(RemoteError::Unreachable("the cable is out".into()));
+        }
+        message
+    }
+}
+
+/// A session over a cable `down` can pull.
+fn session_on_cable(
+    origin: &str,
+    signed: &DeviceSession,
+    dir: &std::path::Path,
+    down: &Arc<AtomicBool>,
+) -> (Session, Events) {
+    let copy = DeviceCopy::open(&dir.join("copy.db"), &signed.account.id).unwrap();
+    let remote = Cable {
+        remote: HttpRemote::new(origin, &signed.account.id, &signed.token),
+        down: Arc::clone(down),
+    };
+    let events: Events = Arc::default();
+    let sink = Arc::clone(&events);
+    let mut session = Session::new(copy, Box::new(remote), OFFLINE_GRACE, move |event| {
+        sink.lock().unwrap().push((Instant::now(), event));
+    });
+    session.start();
+    assert!(
+        eventually(Duration::from_secs(30), || !session.status().loading),
+        "the copy is built"
+    );
+    (session, events)
+}
+
 fn eventually(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + limit;
     while Instant::now() < until {
@@ -109,6 +195,88 @@ fn elsewhere(origin: &str, signed: &DeviceSession, command: &str, args: Value) -
     let outcome: Value = response.body_mut().read_json().unwrap();
     assert_eq!(outcome["ok"], true, "{outcome}");
     outcome["result"].clone()
+}
+
+/// Ticket 07 end to end: two Macs of one person; one is cut off and
+/// renames a Task, the other renames it a moment later. Back online, the
+/// rename made later by the clock stands, the other is kept as an
+/// Overwritten Version, and both Macs list it.
+#[test]
+fn two_macs_edit_one_title_apart_and_the_later_one_stands() {
+    let Some(origin) = origin() else { return };
+    let who = person("offline");
+    let first = sign_in(&origin, &who);
+    let second = sign_in(&origin, &who);
+    assert_eq!(first.account.id, second.account.id);
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let up = Arc::new(AtomicBool::new(false));
+    let down = Arc::new(AtomicBool::new(false));
+    let (a, _) = session_on_cable(&origin, &first, dir_a.path(), &up);
+    let (b, b_events) = session_on_cable(&origin, &second, dir_b.path(), &down);
+    let task = a
+        .change(
+            ChangeKind::Edit,
+            "create_task",
+            json!({"title": "Book the hotel", "description": ""}),
+        )
+        .unwrap();
+    let id = task["id"].as_str().unwrap().to_owned();
+    assert!(eventually(Duration::from_secs(10), || b
+        .store()
+        .get_task(&id)
+        .unwrap()
+        .is_some()));
+
+    // B is cut off and renames it; A renames it a little later, online.
+    down.store(true, Ordering::SeqCst);
+    let read = b.store().get_task(&id).unwrap().unwrap();
+    b.change(
+        ChangeKind::Edit,
+        "update_task",
+        json!({"id": id, "title": "Book the hotel (B, offline)", "description": "", "expectedRevision": read.revision}),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let read = a.store().get_task(&id).unwrap().unwrap();
+    a.change(
+        ChangeKind::Edit,
+        "update_task",
+        json!({"id": id, "title": "Book the hotel (A)", "description": "", "expectedRevision": read.revision}),
+    )
+    .unwrap();
+    assert!(eventually(Duration::from_secs(10), || a.status().pending == 0));
+
+    // B is back: its rename arrives last but was made first.
+    down.store(false, Ordering::SeqCst);
+    let settled = |s: &Session| {
+        s.status().pending == 0
+            && s.store().list_overwritten(false).unwrap().len() == 1
+            && s.store().get_task(&id).unwrap().unwrap().title == "Book the hotel (A)"
+    };
+    assert!(
+        eventually(Duration::from_secs(90), || settled(&b)),
+        "B settled"
+    );
+    assert!(
+        eventually(Duration::from_secs(10), || settled(&a)),
+        "A settled"
+    );
+    for copy in [&a, &b] {
+        let kept = copy.store().list_overwritten(false).unwrap();
+        assert_eq!(kept[0].field, "title");
+        assert_eq!(kept[0].value["title"], "Book the hotel (B, offline)");
+        assert_eq!(kept[0].item_title.as_deref(), Some("Book the hotel (A)"));
+    }
+    assert!(
+        b_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| *e == Event::Overwritten(1)),
+        "B is told once"
+    );
+    a.close();
+    b.close();
 }
 
 #[test]
@@ -384,6 +552,7 @@ fn the_data_from_before_accounts_moves_once_into_an_empty_account() {
                 args: json!({"title": "Synthetic old task", "description": ""}),
                 read_revision: 0,
                 client_change_id: "old-1".into(),
+                ..Default::default()
             })
             .unwrap()
             .result

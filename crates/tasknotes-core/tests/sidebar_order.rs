@@ -90,7 +90,7 @@ fn place(
 fn back_to_v15(db: &TestDb) {
     let conn = sql(db).unwrap();
     conn.execute_batch(
-        &format!("DROP TABLE pomodoro_sessions;
+        &format!("{BEFORE_V35} DROP TABLE pomodoro_sessions;
          DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC);
          ALTER TABLE tasks DROP COLUMN difficulty;
          ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;

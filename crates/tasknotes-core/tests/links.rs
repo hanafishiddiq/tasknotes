@@ -305,7 +305,7 @@ fn v6_database(db: &TestDb) -> (Task, Note) {
         // Undo v7 (links), v8 (folders, pins, Note search) and v9 (Removed
         // indexes): notes back in its v6 shape.
         .execute_batch(
-            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("{BEFORE_V35} DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts;
              CREATE TABLE notes_v6 (
                 id TEXT PRIMARY KEY NOT NULL,

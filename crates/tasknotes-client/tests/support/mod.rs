@@ -51,7 +51,10 @@ impl Network {
 pub struct LocalRemote {
     pub account: TaskStore,
     pub network: Network,
-    images: Mutex<HashMap<String, Vec<u8>>>,
+    /// The image bytes uploaded, as the Account keeps them apart.
+    pub images: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// The Account's clock, when a test fakes it; the real one otherwise.
+    account_now: Mutex<Option<i64>>,
 }
 
 impl LocalRemote {
@@ -59,8 +62,20 @@ impl LocalRemote {
         Self {
             account,
             network,
-            images: Mutex::new(HashMap::new()),
+            images: Arc::default(),
+            account_now: Mutex::new(None),
         }
+    }
+
+    /// Keeps uploaded bytes in `images`, which outlives this remote.
+    pub fn sharing_images(mut self, images: Arc<Mutex<HashMap<String, Vec<u8>>>>) -> Self {
+        self.images = images;
+        self
+    }
+
+    /// Fakes the Account's clock from now on.
+    pub fn set_account_time(&self, now: i64) {
+        *self.account_now.lock().unwrap() = Some(now);
     }
 }
 
@@ -93,7 +108,11 @@ impl Remote for LocalRemote {
                 .run_stored_image(image, change.read_revision, change.client_change_id.clone())
                 .map_err(refused);
         }
-        self.account.run_command(change.envelope()).map_err(refused)
+        match *self.account_now.lock().unwrap() {
+            Some(now) => self.account.run_command_at(change.envelope(), now),
+            None => self.account.run_command(change.envelope()),
+        }
+        .map_err(refused)
     }
 
     fn rows(
@@ -148,7 +167,9 @@ impl Feed for LocalFeed {
             return Ok(self.queue.remove(0));
         }
         match self.account.feed_after(self.after, 500).map_err(refused)? {
-            FeedRead::Resync { last_seq } => Ok(FeedMessage::Resync(last_seq)),
+            FeedRead::Resync { last_seq, restored } => {
+                Ok(FeedMessage::Resync { last_seq, restored })
+            }
             FeedRead::Entries { entries, last_seq } => {
                 if entries.is_empty() {
                     std::thread::sleep(Duration::from_millis(10));

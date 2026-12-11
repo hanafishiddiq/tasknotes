@@ -16,7 +16,7 @@ export interface AccountInfo {
 
 /** The connection, as the session sees it. */
 export interface AccountStatus {
-  /** Past the grace: the "Offline, read only" banner. */
+  /** Past the grace: the "Offline — your changes are sent when you're back" banner. */
   offline: boolean;
   /** This Mac's copy is being built from the Account. */
   loading: boolean;
@@ -56,9 +56,32 @@ export type AccountEvent =
   | { kind: "status"; status: AccountStatus }
   | { kind: "applied"; outside: boolean }
   | { kind: "refused"; command: string; code: string; message: string }
-  | { kind: "dropped"; commands: string[] }
+  | { kind: "overwritten"; count: number }
+  | { kind: "notice"; notice: ChangeNotice }
   | { kind: "rebuilt" }
   | { kind: "signedOut" };
+
+/** What a change of this Mac's left to be told once (the core's `overwritten::Notice`). */
+export type ChangeNotice =
+  | { notice: "overwritten"; kind: string; id: string; field: string }
+  | { notice: "kept_in_removed"; kind: string; id: string }
+  | { notice: "renamed"; kind: string; id: string; name: string };
+
+/** A value an edit made elsewhere replaced (the core's `OverwrittenVersion`). */
+export interface OverwrittenVersion {
+  id: string;
+  /** task, note, list, note_folder, subtask, link, also_in, or new for a whole change. */
+  kind: string;
+  itemId: string;
+  field: string;
+  value: unknown;
+  editedAt: number;
+  writer: string;
+  writerName: string;
+  overwrittenAt: number;
+  dismissedAt: number | null;
+  itemTitle: string | null;
+}
 
 export const accountApi = {
   state: () => invoke<AccountState>("account_state"),
@@ -73,6 +96,11 @@ export const accountApi = {
   revokeKey: (id: string) => invoke<void>("revoke_agent_key", { id }),
   prepareMove: () => invoke<{ before: Counts; backup: string }>("prepare_move"),
   sendMove: () => invoke<MoveReport>("send_move"),
+  overwritten: (dismissed: boolean) => invoke<OverwrittenVersion[]>("list_overwritten", { dismissed }),
+  countOverwritten: () => invoke<number>("count_overwritten"),
+  bringBack: (id: string) => invoke<unknown>("bring_back_overwritten", { id }),
+  dismissOverwritten: (id: string) => invoke<unknown>("dismiss_overwritten", { id }),
+  undismissOverwritten: (id: string) => invoke<unknown>("undismiss_overwritten", { id }),
 };
 
 export function listenForAccount(handler: (event: AccountEvent) => void) {
@@ -88,6 +116,8 @@ export interface AccountNotice {
 interface Snapshot {
   state: AccountState | null;
   notices: AccountNotice[];
+  /** Bumped when Overwritten Versions may have changed, so Settings reads again. */
+  overwritten: number;
 }
 
 /**
@@ -132,7 +162,7 @@ function keptNotices(): AccountNotice[] {
 }
 
 export const accountStore = (() => {
-  let snapshot: Snapshot = { state: null, notices: keptNotices() };
+  let snapshot: Snapshot = { state: null, notices: keptNotices(), overwritten: 0 };
   let nextNotice = snapshot.notices.reduce((most, n) => Math.max(most, n.id), 0) + 1;
   const listeners = new Set<() => void>();
   // A restore asked for in this window is waiting for its answer, and the
@@ -173,6 +203,7 @@ export const accountStore = (() => {
     notice(text: string) {
       set({ ...snapshot, notices: [...snapshot.notices.slice(-2), { id: nextNotice++, text }] });
     },
+    overwrittenChanged: () => set({ ...snapshot, overwritten: snapshot.overwritten + 1 }),
     dismiss: (id: number) => set({ ...snapshot, notices: snapshot.notices.filter((n) => n.id !== id) }),
     /**
      * This Mac's copy was built anew (a restore, here or elsewhere): every
@@ -237,8 +268,26 @@ export function refusalText(command: string, message: string): string {
   return `${action} could not be kept: ${message} This window shows your Account as it is now.`;
 }
 
-export function droppedText(commands: string[]): string {
-  const n = commands.length;
-  const which = commands.map((command) => ACTIONS[command] ?? "A change").join("; ");
-  return `${n === 1 ? "A change" : `${n} changes`} made on this Mac could not be kept, because this Mac read your Account again from the start (a restore, or a long time away): ${which}.`;
+/** Told once when edits of this Mac's lost to later ones made elsewhere. */
+export function overwrittenText(count: number): string {
+  return `${count === 1 ? "1 edit was" : `${count} edits were`} overwritten — see Settings › Overwritten.`;
+}
+
+const KINDS: Record<string, string> = {
+  task: "Task", note: "Note", list: "List", note_folder: "Note Folder", subtask: "subtask",
+  link: "link", also_in: "Task", settings: "setting", view_sort: "sort",
+};
+
+/** A notice a change of this Mac's left, in the person's words. */
+export function changeNoticeText(notice: ChangeNotice): string | null {
+  const kind = KINDS[notice.kind] ?? "item";
+  switch (notice.notice) {
+    case "kept_in_removed":
+      return `Your change went into a ${kind} that was moved to Removed elsewhere; it stays in Removed with your change.`;
+    case "renamed":
+      return `A ${kind} with that name was added elsewhere, so yours is called “${notice.name}”.`;
+    // Counted, and told by the "overwritten" event once.
+    case "overwritten":
+      return null;
+  }
 }

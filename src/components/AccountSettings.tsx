@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   accountApi, accountStore, useAccount, type AgentKey, type Counts, type MoveReport,
+  type OverwrittenVersion,
 } from "../lib/account-api";
 import { errorMessage } from "../lib/error-message";
 
@@ -38,7 +39,8 @@ function ordered(counts: Counts): string[] {
 
 /**
  * The Account in Settings (batch 6, Ticket 03): who is signed in, the
- * display name, Agent Keys, the one-time move of the data from before
+ * display name, Agent Keys, the values edits made elsewhere replaced
+ * (Overwritten, Ticket 07), the one-time move of the data from before
  * Accounts, and signing out. Nothing without an Account.
  */
 export default function AccountSettings({ active }: { active: boolean }) {
@@ -47,6 +49,7 @@ export default function AccountSettings({ active }: { active: boolean }) {
   return (
     <>
       <AccountSection active={active} />
+      <Overwritten active={active} />
       <AgentKeys active={active} />
       {(state.canMove || state.moved) && <MoveData />}
     </>
@@ -108,13 +111,16 @@ function AccountSection({ active }: { active: boolean }) {
         </button>
       </form>
       {saved && <p className="settings-hint" role="status">Display name saved.</p>}
-      {state.status?.offline && <p className="settings-hint">Offline, read only.</p>}
+      {state.status?.offline && (
+        <p className="settings-hint">Offline — your changes are sent when you're back.</p>
+      )}
       {confirming ? (
         <div className="settings-confirm" role="group" aria-label="Sign out of this Mac?">
           <p className="settings-hint">
-            Sign out of this Mac? Its copy of your Account is removed from this Mac
-            {pending > 0 && `, with ${pending} change${pending === 1 ? "" : "s"} not yet sent, which will be lost`}.
-            Your Account online keeps everything else.
+            {pending > 0
+              ? `Sign out of this Mac? ${pending} change${pending === 1 ? "" : "s"} not yet sent stay${pending === 1 ? "s" : ""} on this Mac and ${pending === 1 ? "is" : "are"} sent when you sign in to this Account again.`
+              : "Sign out of this Mac? Its copy of your Account is removed from this Mac."}
+            {" "}Your Account online keeps everything else.
           </p>
           <div className="settings-shortcut-row">
             <button type="button" className="button button-small button-primary" disabled={busy} onClick={signOut}>
@@ -132,6 +138,140 @@ function AccountSection({ active }: { active: boolean }) {
           </button>
         </div>
       )}
+      {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+/** What each field is called in Settings › Overwritten. */
+const FIELD_LABELS: Record<string, string> = {
+  title: "Title", description: "Notes", status: "Status", priority: "Priority",
+  difficulty: "Difficulty", nextStep: "Next Step", listId: "List", dueDate: "Deadline",
+  removed: "Removed", markdown: "Text", folderId: "Folder", pinned: "Pinned",
+  private: "Exclude from AI", name: "Name", parentId: "Place", icon: "Icon", color: "Colour",
+  text: "Text", done: "Done", linked: "Link", new: "A change made before a Restore",
+};
+
+const KIND_LABELS: Record<string, string> = {
+  task: "Task", note: "Note", list: "List", note_folder: "Note Folder", subtask: "Subtask",
+  link: "Link", also_in: "Task", new: "",
+};
+
+/** The value as the person wrote it, short. */
+function shownValue(version: OverwrittenVersion): string {
+  const value = version.value as Record<string, unknown> | null;
+  if (version.field === "new" && value && typeof value === "object") {
+    const args = (value.args ?? {}) as Record<string, unknown>;
+    const said = args.title ?? args.name ?? args.markdown ?? args.text;
+    return typeof said === "string" ? said : "";
+  }
+  if (value && typeof value === "object") {
+    const parts = Object.values(value).filter((part) => part !== null && part !== "");
+    const first = parts.find((part) => typeof part === "string") ?? parts[0];
+    if (first === undefined) return "(empty)";
+    if (typeof first === "boolean" || first === 0 || first === 1) {
+      return first === true || first === 1 ? "On" : "Off";
+    }
+    return String(first);
+  }
+  return value === null ? "(empty)" : String(value);
+}
+
+function clip(text: string, length = 160): string {
+  return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+}
+
+/**
+ * Settings › Overwritten (ADR 0021): every value an edit made elsewhere
+ * replaced, with what it was, when and who wrote it. Bring back makes it a
+ * new edit now (what it replaces is kept in turn); Dismiss puts one away
+ * and Show dismissed brings it back to the list. Nothing is deleted.
+ */
+function Overwritten({ active }: { active: boolean }) {
+  const { overwritten: changed } = useAccount();
+  const [versions, setVersions] = useState<OverwrittenVersion[] | null>(null);
+  const [count, setCount] = useState(0);
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => Promise.all([accountApi.overwritten(showDismissed), accountApi.countOverwritten()])
+    .then(([list, n]) => { setVersions(list); setCount(n); })
+    .catch((reason) => setError(errorMessage(reason)));
+  useEffect(() => {
+    if (active) void load();
+  }, [active, showDismissed, changed]);
+
+  async function act(version: OverwrittenVersion, action: (id: string) => Promise<unknown>) {
+    setBusy(version.id);
+    setError(null);
+    try {
+      await action(version.id);
+      await load();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className="settings-section" aria-labelledby="settings-overwritten">
+      <h2 className="settings-heading" id="settings-overwritten">
+        Overwritten{count > 0 && ` (${count})`}
+      </h2>
+      <p className="settings-hint">
+        When the same thing was changed in two places that had not seen each other, the change made
+        last is kept and the other is listed here, so you can bring it back.
+      </p>
+      {versions && versions.length === 0 && (
+        <p className="settings-hint">Nothing has been overwritten.</p>
+      )}
+      {versions && versions.length > 0 && (
+        <ul className="settings-backups" aria-label="Overwritten versions">
+          {versions.map((version) => {
+            const field = FIELD_LABELS[version.field] ?? version.field;
+            const kind = KIND_LABELS[version.kind] ?? "";
+            const where = version.itemTitle ? `${kind} “${clip(version.itemTitle, 60)}”` : kind;
+            const label = `${field}${where ? ` of ${where}` : ""}`;
+            return (
+              <li key={version.id} className="settings-backup" aria-label={label}>
+                <div>
+                  <strong>{label}</strong>
+                  <p className="settings-hint">{clip(shownValue(version))}</p>
+                  <p className="settings-hint">
+                    Written by {version.writerName} on {when.format(new Date(version.editedAt))};
+                    replaced {when.format(new Date(version.overwrittenAt))}.
+                  </p>
+                </div>
+                <div className="settings-shortcut-row">
+                  {version.dismissedAt === null ? (
+                    <>
+                      <button type="button" className="button button-small" disabled={busy !== null}
+                        onClick={() => void act(version, accountApi.bringBack)}>
+                        Bring back
+                      </button>
+                      <button type="button" className="button button-small" disabled={busy !== null}
+                        onClick={() => void act(version, accountApi.dismissOverwritten)}>
+                        Dismiss
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" className="button button-small" disabled={busy !== null}
+                      onClick={() => void act(version, accountApi.undismissOverwritten)}>
+                      Undismiss
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <label className="settings-choice">
+        <input type="checkbox" checked={showDismissed} onChange={(event) => setShowDismissed(event.target.checked)} />
+        <span>Show dismissed</span>
+      </label>
       {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
     </section>
   );

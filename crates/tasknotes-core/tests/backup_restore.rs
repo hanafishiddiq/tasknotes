@@ -6,7 +6,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
-use support::BEFORE_V29;
+use support::{BEFORE_V29, BEFORE_V35};
 
 use std::path::PathBuf;
 
@@ -1018,7 +1018,7 @@ fn a_backup_from_an_older_schema_is_upgraded_on_restore() {
         rusqlite::Connection::open(snapshot_path(&fx, &backup))
             .unwrap()
             .execute_batch(&format!(
-                "DROP TABLE pomodoro_sessions;
+                "{BEFORE_V35} DROP TABLE pomodoro_sessions;
                  DROP TABLE retired_revisions;
                  DROP TABLE bulk_requests;
                  ALTER TABLE audit_entries DROP COLUMN agent_key;

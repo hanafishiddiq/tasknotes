@@ -51,6 +51,15 @@ impl Place {
         self.account_dir(account_id).join("copy.db")
     }
 
+    /// Whether this Account's copy holds changes not yet sent.
+    pub fn holds_pending(&self, account_id: &str) -> bool {
+        let path = self.copy_path(account_id);
+        path.is_file()
+            && tasknotes_core::device_copy::DeviceCopy::open(&path, account_id)
+                .and_then(|copy| copy.pending())
+                .is_ok_and(|pending| !pending.is_empty())
+    }
+
     /// The database from before Accounts, which is only ever read.
     pub fn before_accounts(&self) -> PathBuf {
         self.root.join("tasknotes.db")
@@ -83,8 +92,9 @@ impl Place {
     }
 
     /// Forgets the sign-in: the session, the record and the Account's
-    /// Device Copy (its unsent changes with it). The data from before
-    /// Accounts and its Backups stay.
+    /// Device Copy, unless the copy still holds Pending Changes: those stay
+    /// and are sent once this Mac signs in to the same Account again
+    /// (ADR 0021). The data from before Accounts and its Backups stay.
     pub fn sign_out(&self, secrets: &dyn Secrets) -> Result<(), String> {
         let saved = std::fs::read(self.account_file())
             .ok()
@@ -92,7 +102,7 @@ impl Place {
         secrets.remove()?;
         if let Some(saved) = saved {
             let dir = self.account_dir(&saved.account.id);
-            if dir.exists() {
+            if dir.exists() && !self.holds_pending(&saved.account.id) {
                 std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
             }
         }

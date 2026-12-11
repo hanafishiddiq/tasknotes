@@ -8,10 +8,12 @@
 //!
 //! A connection lost for less than the grace (about 30 seconds) changes
 //! nothing on screen: changes wait as Pending Changes. Past it the Mac is
-//! Offline: read only, except a Quick Capture Task and a finished Pomodoro
-//! Session, which only add and wait like any Pending Change. Back online,
-//! the sender sends what waited and the follower resumes after the last
-//! sequence.
+//! Offline, and still takes every change but a Bulk Change decision (ADR
+//! 0021): each waits as a Pending Change, carrying when it was made by the
+//! Account's clock, measured from each answer. Back online, the sender
+//! sends what waited, oldest first, and the Account decides each field an
+//! edit elsewhere met by the clock. A rebuild (a long absence, a Restore)
+//! keeps every Pending Change.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,7 +22,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 use tasknotes_core::commands::{Refusal, fed_tables};
-use tasknotes_core::device_copy::{Answered, Applied, DeviceCopy, OutsideChanges, PendingChange};
+use tasknotes_core::device_copy::{Answered, Applied, DeviceCopy, OutsideChanges};
+use tasknotes_core::overwritten::Notice;
 use tasknotes_core::task_images::{AddTaskImage, TaskImage};
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
@@ -33,8 +36,7 @@ const ROWS_PAGE: u32 = 500;
 /// The longest wait between two tries to reach the Account.
 const RETRY_MAX: Duration = Duration::from_secs(10);
 
-/// What kind of change the person makes: Offline, only the two that only
-/// add are taken.
+/// What kind of change the person makes. Every kind is taken Offline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     Edit,
@@ -42,16 +44,14 @@ pub enum ChangeKind {
     PomodoroSession,
 }
 
-impl ChangeKind {
-    fn taken_offline(self) -> bool {
-        matches!(self, Self::QuickCapture | Self::PomodoroSession)
-    }
-}
+/// The commands that decide a Bulk Change: only online, so a stale preview
+/// is never applied (ADR 0021).
+pub const ONLINE_ONLY: &[&str] = &["approve_bulk_request", "decline_bulk_request"];
 
 /// Why a change was not made.
 #[derive(Debug)]
 pub enum ChangeError {
-    /// Offline, read only.
+    /// A Bulk Change decision, Offline.
     Offline,
     /// The copy is still being built from the Account.
     Loading,
@@ -70,9 +70,9 @@ impl std::fmt::Display for ChangeError {
     }
 }
 
-/// What the window says about edits while Offline.
+/// What the window says about a Bulk Change decision while Offline.
 pub const OFFLINE_REASON: &str =
-    "Offline, read only: changes can be made again once Tasknotes is back online";
+    "Approve and Decline need Tasknotes online, so a Bulk Change is decided on its latest preview";
 
 impl From<TaskError> for ChangeError {
     fn from(error: TaskError) -> Self {
@@ -84,7 +84,8 @@ impl From<TaskError> for ChangeError {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    /// Past the grace: the "Offline, read only" banner.
+    /// Past the grace: the "Offline — your changes are sent when you're
+    /// back" banner.
     pub offline: bool,
     /// The copy is being built from the Account.
     pub loading: bool,
@@ -104,8 +105,12 @@ pub enum Event {
         args: Value,
         refusal: Refusal,
     },
-    /// A rebuild dropped these Pending Changes.
-    Dropped(Vec<PendingChange>),
+    /// Edits of this Mac's that lost to a later edit made elsewhere, kept
+    /// as Overwritten Versions: told once (ADR 0021).
+    Overwritten(usize),
+    /// A change of this Mac's went into an item Removed elsewhere, or took a
+    /// numbered name: told once.
+    Notice(Notice),
     /// The copy was built anew; every window reads everything again.
     Rebuilt,
     /// The device session ended; the app asks to sign in again.
@@ -123,6 +128,8 @@ struct Shared {
     /// Woken when a change waits to be sent.
     wake: (Mutex<bool>, Condvar),
     rebuild: AtomicBool,
+    /// The rebuild asked for is because of a Restore.
+    restored: AtomicBool,
     stop: AtomicBool,
     last_status: Mutex<Option<Status>>,
 }
@@ -162,6 +169,7 @@ impl Session {
                 }),
                 wake: (Mutex::new(false), Condvar::new()),
                 rebuild: AtomicBool::new(false),
+                restored: AtomicBool::new(false),
                 stop: AtomicBool::new(false),
                 last_status: Mutex::new(None),
             }),
@@ -203,7 +211,7 @@ impl Session {
         command: &str,
         args: Value,
     ) -> Result<Value, ChangeError> {
-        self.admit(kind)?;
+        self.admit(kind, command)?;
         let local = self.shared.copy.apply_local(command, args)?;
         self.shared.wake_sender();
         self.shared.publish_status();
@@ -212,19 +220,19 @@ impl Session {
 
     /// Adds an image under `id`, kept on the copy and uploaded.
     pub fn add_image(&self, id: &str, input: AddTaskImage) -> Result<Value, ChangeError> {
-        self.admit(ChangeKind::Edit)?;
+        self.admit(ChangeKind::Edit, "add_task_image")?;
         let local = self.shared.copy.apply_local_image(id, input)?;
         self.shared.wake_sender();
         self.shared.publish_status();
         Ok(local.answer?)
     }
 
-    fn admit(&self, kind: ChangeKind) -> Result<(), ChangeError> {
+    fn admit(&self, _kind: ChangeKind, command: &str) -> Result<(), ChangeError> {
         let status = self.shared.status();
         if status.loading {
             return Err(ChangeError::Loading);
         }
-        if status.offline && !kind.taken_offline() {
+        if status.offline && ONLINE_ONLY.contains(&command) {
             return Err(ChangeError::Offline);
         }
         Ok(())
@@ -402,9 +410,12 @@ impl Shared {
             } else {
                 None
             };
+            let sent_at = self.copy.now();
             let answered = match self.remote.send(&change, body) {
                 Ok(outcome) => {
                     self.reached();
+                    self.measure(sent_at, outcome.now);
+                    self.tell(&outcome.notices);
                     self.copy.answered(&outcome)
                 }
                 Err(RemoteError::Refused(refusal)) => {
@@ -412,6 +423,7 @@ impl Shared {
                     self.copy.refused(&change.client_change_id, refusal)
                 }
                 Err(RemoteError::Restored) => {
+                    self.restored.store(true, Ordering::SeqCst);
                     self.rebuild.store(true, Ordering::SeqCst);
                     return Ok(());
                 }
@@ -430,6 +442,33 @@ impl Shared {
                 Err(error) => return Err(RemoteError::Unreachable(error.to_string())),
             }
             self.publish_status();
+        }
+    }
+
+    /// Keeps the Account's clock against this Mac's, measured from one
+    /// answer: half the round trip is taken as the way back.
+    fn measure(&self, sent_at: i64, account_now: Option<i64>) {
+        let Some(account_now) = account_now else {
+            return;
+        };
+        let received_at = self.copy.now();
+        let midway = sent_at + (received_at - sent_at) / 2;
+        let _ = self.copy.set_clock_offset(account_now - midway);
+    }
+
+    /// Tells the window once what a change of this Mac's left.
+    fn tell(&self, notices: &[Notice]) {
+        let lost = notices
+            .iter()
+            .filter(|n| matches!(n, Notice::Overwritten { .. }))
+            .count();
+        if lost > 0 {
+            self.emit(Event::Overwritten(lost));
+        }
+        for notice in notices {
+            if !matches!(notice, Notice::Overwritten { .. }) {
+                self.emit(Event::Notice(notice.clone()));
+            }
         }
     }
 
@@ -483,8 +522,11 @@ impl Shared {
                         return Ok(());
                     }
                 }
-                FeedMessage::Resync(_) => {
+                FeedMessage::Resync { restored, .. } => {
                     self.apply(&mut batch)?;
+                    if restored {
+                        self.restored.store(true, Ordering::SeqCst);
+                    }
                     self.rebuild.store(true, Ordering::SeqCst);
                     return Ok(());
                 }
@@ -505,20 +547,22 @@ impl Shared {
         }
         let applied = self.copy.apply_feed(batch).map_err(core)?;
         batch.clear();
+        if applied.overwritten > 0 {
+            self.emit(Event::Overwritten(applied.overwritten));
+        }
         self.emit(Event::Applied(applied));
         self.publish_status();
         Ok(())
     }
 
-    /// Builds the copy anew from the Account's rows, page by page,
-    /// reporting the Pending Changes it drops.
+    /// Builds the copy anew from the Account's rows, page by page, then
+    /// replays the Pending Changes on top; after a Restore they are kept as
+    /// Overwritten Versions instead.
     fn rebuild_copy(&self) -> Result<(), RemoteError> {
         self.publish_status();
-        let dropped = self.copy.begin_rebuild().map_err(core)?;
+        let restored = self.restored.swap(false, Ordering::SeqCst);
+        self.copy.begin_rebuild(restored).map_err(core)?;
         self.publish_status();
-        if !dropped.is_empty() {
-            self.emit(Event::Dropped(dropped));
-        }
         let mut first = None;
         for table in fed_tables() {
             let mut after: Option<Value> = None;

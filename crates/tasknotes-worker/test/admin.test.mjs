@@ -134,6 +134,8 @@ test("Admin shows each Account's email, dates and storage, the Waitlist and the 
     assert.ok(account.storage_bytes > 0, JSON.stringify(account));
     assert.equal(account.quota_bytes, 1024 ** 3);
     assert.equal(typeof account.snapshots, "number");
+    // Overwritten Versions are counted, never shown (Ticket 07).
+    assert.equal(account.overwritten, 0);
   }
   assert.deepEqual(waitlist.map((w) => w.email), ["third@example.test"]);
   assert.equal(log[0].action, "signup_limit_set");

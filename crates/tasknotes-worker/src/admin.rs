@@ -196,6 +196,7 @@ async fn overview(env: &Env) -> Result<Response> {
             if let Some(usage) = ask_account(env, &id, "usage", Method::Get).await? {
                 account["storage_bytes"] = usage["storage_bytes"].clone();
                 account["snapshots"] = usage["snapshots"].clone();
+                account["overwritten"] = usage["overwritten"].clone();
             }
         }
     }

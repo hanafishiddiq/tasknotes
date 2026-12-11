@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
-  accountApi, accountStore, droppedText, listenForAccount, refusalText, useAccount,
+  accountApi, accountStore, changeNoticeText, listenForAccount, overwrittenText, refusalText,
+  useAccount,
 } from "../lib/account-api";
 import SignInView from "./SignInView";
 
@@ -31,9 +32,15 @@ export default function AccountGate({ children }: { children: ReactNode }) {
         case "refused":
           accountStore.notice(refusalText(event.command, event.message));
           break;
-        case "dropped":
-          accountStore.notice(droppedText(event.commands));
+        case "overwritten":
+          accountStore.notice(overwrittenText(event.count));
+          accountStore.overwrittenChanged();
           break;
+        case "notice": {
+          const text = changeNoticeText(event.notice);
+          if (text) accountStore.notice(text);
+          break;
+        }
         // The copy was built anew (a restore): every view reads everything
         // again. The first build happens behind the loading screen.
         case "rebuilt":

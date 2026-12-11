@@ -223,6 +223,7 @@ fn a_restore_makes_every_copy_rebuild_and_refuses_changes_read_before_it() {
             }),
             read_revision: 0,
             client_change_id: "before".into(),
+            ..Default::default()
         })
         .unwrap();
     let read = renamed.seq.unwrap();
@@ -236,6 +237,7 @@ fn a_restore_makes_every_copy_rebuild_and_refuses_changes_read_before_it() {
         args: serde_json::json!({"title": "Synthetic late", "description": ""}),
         read_revision: read,
         client_change_id: "after".into(),
+        ..Default::default()
     });
     assert!(matches!(stale, Err(TaskError::DatabaseRestored)));
 }

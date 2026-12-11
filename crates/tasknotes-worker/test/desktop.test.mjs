@@ -89,7 +89,7 @@ test("the Mac app's suite passes against the Account", async (t) => {
   await setUp();
   const { code, out } = await cargoTest();
   assert.equal(code, 0, out.slice(-8000));
-  assert.match(out, /test result: ok\. 5 passed/);
+  assert.match(out, /test result: ok\. 6 passed/);
   // Recorded for the ticket: the live-update latency and the move's counts.
   for (const [line] of out.matchAll(/(LIVE-UPDATE|MOVE-COUNTS)[^\n]*/g)) t.diagnostic(line);
 });

@@ -12,12 +12,19 @@
 //!   and replays the Pending Changes still waiting on top.
 //! - **A refusal** takes its change out the same way: put back, replay the
 //!   others.
-//! - **A resync** (`begin_rebuild`) drops the Pending Changes, which the
-//!   caller reports, and rebuilds the copy from the Account's rows.
+//! - **A resync** (`begin_rebuild`) rebuilds the copy from the Account's
+//!   rows and replays the Pending Changes on top (ADR 0021): none is
+//!   dropped. After a Restore they are kept as Overwritten Versions instead
+//!   of applied.
 //!
-//! A Pending Change replayed on newer data may now be refused by the copy
-//! (a remote edit came first). It stays waiting, showing nothing, until the
-//! Account's own answer, which alone is reported. The ids a change creates
+//! Each change carries when it was made (the device's clock corrected by
+//! its measured difference from the Account's) and the fields it changed
+//! against what the device read (`overwritten`), so the Account decides it
+//! field by field by the clock. A replay is decided the same way here.
+//!
+//! A Pending Change replayed on newer data that the copy now refuses stays
+//! waiting, showing nothing, until the Account's own answer, which alone is
+//! reported. The ids a change creates
 //! come from its `client_change_id` (`ids`), so the copy's guess and the
 //! Account's rows agree, and its next changes can name them.
 //!
@@ -30,6 +37,7 @@ use uuid::Uuid;
 use crate::audit::{AuditAction, AuditOutcome, Interface};
 use crate::commands::{Envelope, FED_TABLES, FeedEntry, FeedRow, Outcome, Refusal, RowsPage};
 use crate::db::{OptionalExtension, Transaction, params};
+use crate::overwritten::{DeviceEdit, FieldEdit};
 use crate::task_images::{AddTaskImage, TaskImage};
 use crate::tasks::{TaskError, TaskStore, current_millis};
 
@@ -48,6 +56,19 @@ pub struct PendingChange {
     pub made_at: i64,
     /// Set once the Account applied it, until the feed brings that entry.
     pub confirmed_seq: Option<i64>,
+    /// When it was made, by the device's clock corrected by its difference
+    /// from the Account's (ADR 0021).
+    #[serde(default)]
+    pub edited_at: Option<i64>,
+    /// The fields it changed against what the device read.
+    #[serde(default)]
+    pub fields: Vec<FieldEdit>,
+    /// Made before a Restore: kept as Overwritten Versions, not applied.
+    #[serde(default)]
+    pub keep_as_overwritten: bool,
+    /// The device's name, shown with what it wrote.
+    #[serde(default)]
+    pub device_name: Option<String>,
 }
 
 impl PendingChange {
@@ -59,6 +80,10 @@ impl PendingChange {
             args: self.args.clone(),
             read_revision: self.read_revision,
             client_change_id: self.client_change_id.clone(),
+            edited_at: self.edited_at,
+            fields: self.fields.clone(),
+            device_name: self.device_name.clone(),
+            keep_as_overwritten: self.keep_as_overwritten,
         }
     }
 
@@ -95,6 +120,10 @@ pub struct Applied {
     pub outside: bool,
     /// Tasks those entries created, which the window marks as new.
     pub created_tasks: Vec<String>,
+    /// Edits of this device's that a later edit from elsewhere overwrote:
+    /// the window tells the person once (ADR 0021).
+    #[serde(default)]
+    pub overwritten: usize,
 }
 
 /// What the window asks to learn whether someone else changed the data,
@@ -117,6 +146,18 @@ pub struct DeviceCopy {
     /// SQLite's busy handler, whose sleeps (1 to 50 ms) cost a change its
     /// feedback budget. Reads never wait for it.
     writing: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The device's clock (the tests fake it).
+    clock: DeviceClock,
+}
+
+/// The device's clock, in ms since the epoch.
+#[derive(Clone)]
+struct DeviceClock(std::sync::Arc<dyn Fn() -> i64 + Send + Sync>);
+
+impl std::fmt::Debug for DeviceClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceClock")
+    }
 }
 
 impl DeviceCopy {
@@ -126,6 +167,11 @@ impl DeviceCopy {
         let store = TaskStore::open_as(path, Interface::Desktop)?.acting_account(account)?;
         let device = store.write(|tx| {
             tx.execute_batch(COPY_TABLES)?;
+            add_column(tx, "copy_state", "offset_ms", "INTEGER NOT NULL DEFAULT 0")?;
+            add_column(tx, "copy_state", "device_name", "TEXT")?;
+            add_column(tx, "copy_pending", "edited_at", "INTEGER")?;
+            add_column(tx, "copy_pending", "fields", "TEXT NOT NULL DEFAULT '[]'")?;
+            add_column(tx, "copy_pending", "keep", "INTEGER NOT NULL DEFAULT 0")?;
             tx.execute(
                 "INSERT OR IGNORE INTO copy_state (id, device, account) VALUES (1, ?1, ?2)",
                 params![Uuid::new_v4().simple().to_string(), account],
@@ -152,6 +198,60 @@ impl DeviceCopy {
             store,
             device,
             writing: std::sync::Arc::default(),
+            clock: DeviceClock(std::sync::Arc::new(|| current_millis().unwrap_or_default())),
+        })
+    }
+
+    /// Reads the device's clock from `clock` instead (the tests).
+    pub fn with_clock(self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        Self {
+            clock: DeviceClock(std::sync::Arc::new(clock)),
+            ..self
+        }
+    }
+
+    /// The device's clock now.
+    pub fn now(&self) -> i64 {
+        (self.clock.0)()
+    }
+
+    /// This device's id: the first part of every change it makes.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// The writer the Account names this device's edits by.
+    pub fn writer(&self) -> String {
+        format!("device:{}", self.device)
+    }
+
+    /// How far the Account's clock is ahead of this device's, in ms, as
+    /// last measured: what each change's time is corrected by.
+    pub fn clock_offset(&self) -> Result<i64, TaskError> {
+        self.state("offset_ms")
+    }
+
+    /// Keeps a new measure of the Account's clock against this device's.
+    pub fn set_clock_offset(&self, offset_ms: i64) -> Result<(), TaskError> {
+        let _writing = self.writing();
+        self.store.write(|tx| {
+            tx.execute(
+                "UPDATE copy_state SET offset_ms = ?1 WHERE id = 1",
+                params![offset_ms],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The device's name, sent with its changes.
+    pub fn set_device_name(&self, name: &str) -> Result<(), TaskError> {
+        let _writing = self.writing();
+        self.store.write(|tx| {
+            tx.execute(
+                "UPDATE copy_state SET device_name = ?1 WHERE id = 1",
+                params![name],
+            )?;
+            Ok(())
         })
     }
 
@@ -221,24 +321,37 @@ impl DeviceCopy {
     ) -> Result<LocalChange, TaskError> {
         let _writing = self.writing();
         let client_change_id = format!("{}:{}", self.device, Uuid::new_v4());
-        let now = current_millis()?;
+        let now = self.now();
         let answer = self.store.in_one_command(|| {
             self.store.write(|tx| {
                 let read_revision = last_seq_in(tx)?;
+                let offset = state_in(tx, "offset_ms")?;
                 tx.execute(
                     "INSERT INTO copy_pending
-                       (client_change_id, command, args, body, read_revision, made_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                       (client_change_id, command, args, body, read_revision, made_at, edited_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         client_change_id,
                         command,
                         args.to_string(),
                         body.clone(),
                         read_revision,
-                        now
+                        now,
+                        now.saturating_add(offset)
                     ],
                 )?;
-                let answer = self.run_pending(tx, &client_change_id, command, &args, body)?;
+                tx.execute("DELETE FROM copy_step", params![])?;
+                let answer = self.run_pending(tx, &client_change_id, command, &args, body, None)?;
+                // The fields it changed, against what this device read.
+                let fields = step_fields(tx)?;
+                tx.execute(
+                    "UPDATE copy_pending SET fields = ?2 WHERE client_change_id = ?1",
+                    params![
+                        client_change_id,
+                        serde_json::to_string(&fields)
+                            .map_err(|e| TaskError::InvalidCommand(e.to_string()))?
+                    ],
+                )?;
                 // Storage failed under the change: nothing is kept or sent.
                 if let Err(error) = &answer
                     && matches!(error.code(), "storage_unavailable" | "database_restored")
@@ -265,12 +378,28 @@ impl DeviceCopy {
         command: &str,
         args: &Value,
         body: Option<Vec<u8>>,
+        edit: Option<&DeviceEdit>,
     ) -> Result<Result<Value, TaskError>, TaskError> {
         tx.execute(
             "UPDATE copy_state SET capturing = 1 WHERE id = 1",
             params![],
         )?;
         let answer = crate::ids::seeded(client_change_id, || {
+            if let Some(edit) = edit
+                && command != IMAGE_COMMAND
+            {
+                // Replayed on newer data: decided as the Account will.
+                let now = (self.clock.0)();
+                return crate::overwritten::run_device(
+                    &self.store,
+                    tx,
+                    command,
+                    args.clone(),
+                    edit,
+                    now,
+                    &mut Vec::new(),
+                );
+            }
             if command == IMAGE_COMMAND {
                 let image: ImageArgs = serde_json::from_value(args.clone())
                     .map_err(|e| TaskError::InvalidCommand(e.to_string()))?;
@@ -300,32 +429,51 @@ impl DeviceCopy {
     pub fn pending(&self) -> Result<Vec<PendingChange>, TaskError> {
         let conn = self.store.connect()?;
         let mut statement = conn.prepare(
-            "SELECT client_change_id, command, args, read_revision, made_at, confirmed_seq
-             FROM copy_pending ORDER BY n",
+            "SELECT p.client_change_id, p.command, p.args, p.read_revision, p.made_at,
+                    p.confirmed_seq, p.edited_at, p.fields, p.keep, s.device_name
+             FROM copy_pending AS p, copy_state AS s ORDER BY p.n",
         )?;
         let rows = statement
             .query_map(params![], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, Option<i64>>(5)?,
+                    (
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ),
+                    (
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, i64>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                    ),
                 ))
             })?
             .collect::<crate::db::Result<Vec<_>>>()?;
+        let read = |text: &str| -> Result<Value, TaskError> {
+            serde_json::from_str(text).map_err(|e| TaskError::InvalidCommand(e.to_string()))
+        };
         rows.into_iter()
             .map(
-                |(id, command, args, read_revision, made_at, confirmed_seq)| {
+                |(
+                    (id, command, args, read_revision, made_at),
+                    (confirmed_seq, edited_at, fields, keep, device_name),
+                )| {
                     Ok(PendingChange {
                         client_change_id: id,
                         command,
-                        args: serde_json::from_str(&args)
-                            .map_err(|e| TaskError::InvalidCommand(e.to_string()))?,
+                        args: read(&args)?,
                         read_revision,
                         made_at,
                         confirmed_seq,
+                        edited_at,
+                        fields: serde_json::from_value(read(&fields)?)
+                            .map_err(|e| TaskError::InvalidCommand(e.to_string()))?,
+                        keep_as_overwritten: keep == 1,
+                        device_name,
                     })
                 },
             )
@@ -424,10 +572,8 @@ impl DeviceCopy {
         self.answered(&Outcome {
             client_change_id: client_change_id.to_owned(),
             ok: false,
-            result: None,
             error: Some(refusal),
-            seq: None,
-            replayed: false,
+            ..Outcome::default()
         })
     }
 
@@ -443,6 +589,7 @@ impl DeviceCopy {
             });
         }
         let device = format!("{}:", self.device);
+        let writer = self.writer();
         self.store.in_one_command(|| {
             self.store.write(|tx| {
                 let mut applied = Applied {
@@ -457,13 +604,16 @@ impl DeviceCopy {
                         if entry.seq != applied.last_seq + 1 {
                             return Err(TaskError::InvalidFeedPosition);
                         }
-                        write_rows(tx, &entry.rows)?;
-                        keep_pending_image_bytes(tx)?;
-                        applied.last_seq = entry.seq;
                         let own = entry
                             .client_change_id
                             .as_deref()
                             .is_some_and(|id| id.starts_with(&device));
+                        if !own {
+                            applied.overwritten += overwritten_mine(tx, &entry.rows, &writer)?;
+                        }
+                        write_rows(tx, &entry.rows)?;
+                        keep_pending_image_bytes(tx)?;
+                        applied.last_seq = entry.seq;
                         if let Some(id) = &entry.client_change_id {
                             tx.execute(
                                 "DELETE FROM copy_pending WHERE client_change_id = ?1",
@@ -534,12 +684,14 @@ impl DeviceCopy {
     }
 
     /// Starts building the copy again from the Account (a first sign-in, a
-    /// reader too far behind, a Restore): every Pending Change is dropped and
-    /// returned, for the window to say which, and every row goes. Then load
-    /// the Account's rows with `load_rows` and end with `finish_rebuild`.
-    pub fn begin_rebuild(&self) -> Result<Vec<PendingChange>, TaskError> {
+    /// reader too far behind, a Restore): every row goes, and the Pending
+    /// Changes wait to be replayed on the new rows and sent (ADR 0021).
+    /// After a Restore (`restored`) those not yet applied are kept as
+    /// Overwritten Versions instead, and those it applied are gone with
+    /// it. Then load the Account's rows with `load_rows` and end with
+    /// `finish_rebuild`.
+    pub fn begin_rebuild(&self, restored: bool) -> Result<(), TaskError> {
         let _writing = self.writing();
-        let dropped = self.pending()?;
         self.store.write(|tx| {
             with_guards_lifted(tx, |tx| {
                 undo(tx)?;
@@ -549,14 +701,18 @@ impl DeviceCopy {
                 tx.execute("DELETE FROM progress_fts", params![])?;
                 Ok(())
             })?;
+            if restored {
+                tx.execute_batch(
+                    "DELETE FROM copy_pending WHERE confirmed_seq IS NOT NULL;
+                     UPDATE copy_pending SET keep = 1;",
+                )?;
+            }
             tx.execute_batch(
-                "DELETE FROM copy_pending;
-                 DELETE FROM copy_outside;
+                "DELETE FROM copy_outside;
                  UPDATE copy_state SET last_seq = 0, outside_seq = 0, loaded = 0 WHERE id = 1;",
             )?;
             Ok(())
-        })?;
-        Ok(dropped)
+        })
     }
 
     /// One page of the Account's rows, during a rebuild.
@@ -572,12 +728,19 @@ impl DeviceCopy {
     /// sequence of the first page read. Follow the feed after it.
     pub fn finish_rebuild(&self, last_seq: i64) -> Result<(), TaskError> {
         let _writing = self.writing();
-        self.store.write(|tx| {
-            tx.execute(
-                "UPDATE copy_state SET last_seq = ?1, loaded = 1 WHERE id = 1",
-                params![last_seq],
-            )?;
-            Ok(())
+        self.store.in_one_command(|| {
+            self.store.write(|tx| {
+                tx.execute(
+                    "UPDATE copy_state SET last_seq = ?1, loaded = 1 WHERE id = 1",
+                    params![last_seq],
+                )?;
+                // Applied before the rows were read: already in them.
+                tx.execute(
+                    "DELETE FROM copy_pending WHERE confirmed_seq <= ?1",
+                    params![last_seq],
+                )?;
+                self.rebase(tx, |_| Ok(()))
+            })
         })
     }
 
@@ -609,25 +772,47 @@ impl DeviceCopy {
         tx.defer_foreign_keys()?;
         undo(tx)?;
         between(tx)?;
-        let mut statement = tx
-            .prepare("SELECT client_change_id, command, args, body FROM copy_pending ORDER BY n")?;
+        let mut statement = tx.prepare(
+            "SELECT p.client_change_id, p.command, p.args, p.body, p.read_revision,
+                    coalesce(p.edited_at, p.made_at), p.fields, p.keep, s.device_name
+             FROM copy_pending AS p, copy_state AS s ORDER BY p.n",
+        )?;
         let waiting = statement
             .query_map(params![], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<Vec<u8>>>(3)?,
+                    (
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?,
+                    ),
+                    (
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                    ),
                 ))
             })?
             .collect::<crate::db::Result<Vec<_>>>()?;
         drop(statement);
-        for (id, command, args, body) in waiting {
+        let writer = self.writer();
+        for ((id, command, args, body), (read_revision, edited_at, fields, keep, name)) in waiting {
             let args: Value = serde_json::from_str(&args)
                 .map_err(|e| TaskError::InvalidCommand(e.to_string()))?;
+            let edit = DeviceEdit {
+                edited_at,
+                read_revision,
+                fields: serde_json::from_str(&fields)
+                    .map_err(|e| TaskError::InvalidCommand(e.to_string()))?,
+                keep: keep == 1,
+                writer: writer.clone(),
+                writer_name: name.unwrap_or_else(|| "Mac".into()),
+            };
             // A change the copy now refuses waits, showing nothing, for the
             // Account's own answer.
-            let _ = self.run_pending(tx, &id, &command, &args, body)?;
+            let _ = self.run_pending(tx, &id, &command, &args, body, Some(&edit))?;
         }
         Ok(())
     }
@@ -673,7 +858,98 @@ const COPY_TABLES: &str = "
         seq INTEGER NOT NULL,
         task_id TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS copy_step (
+        n INTEGER PRIMARY KEY AUTOINCREMENT,
+        tbl TEXT NOT NULL,
+        key TEXT NOT NULL,
+        row TEXT,
+        UNIQUE (tbl, key)
+    );
 ";
+
+/// Adds a column a copy made by an older version lacks.
+fn add_column(tx: &Transaction, table: &str, column: &str, sql: &str) -> Result<(), TaskError> {
+    let found: i64 = tx.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, column],
+        |row| row.get(0),
+    )?;
+    if found == 0 {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {sql};"))?;
+    }
+    Ok(())
+}
+
+fn state_in(tx: &Transaction, column: &str) -> Result<i64, TaskError> {
+    Ok(tx.query_row(
+        &format!("SELECT {column} FROM copy_state WHERE id = 1"),
+        params![],
+        |row| row.get(0),
+    )?)
+}
+
+/// The fields the change just run changed, from the rows it noted in
+/// `copy_step` as they were before it.
+fn step_fields(tx: &Transaction) -> Result<Vec<FieldEdit>, TaskError> {
+    let mut statement = tx.prepare("SELECT tbl, key, row FROM copy_step ORDER BY n")?;
+    let noted = statement
+        .query_map(params![], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<crate::db::Result<Vec<_>>>()?;
+    drop(statement);
+    let read = |text: &str| -> Result<Value, TaskError> {
+        serde_json::from_str(text).map_err(|e| TaskError::InvalidCommand(e.to_string()))
+    };
+    let mut fields = Vec::new();
+    for (table, key, before) in noted {
+        let key = read(&key)?;
+        let before = before.as_deref().map(read).transpose()?;
+        let Some((_, columns)) = FED_TABLES.iter().find(|(name, _)| *name == table) else {
+            continue;
+        };
+        let select = crate::commands::row_select(tx, &table, columns)?;
+        let after: Option<String> = tx
+            .query_row(&select, params![key.to_string()], |row| row.get(0))
+            .optional()?;
+        let after = after.as_deref().map(read).transpose()?;
+        fields.extend(crate::overwritten::changed_fields(
+            &table,
+            &key,
+            before.as_ref(),
+            after.as_ref(),
+        ));
+    }
+    tx.execute("DELETE FROM copy_step", params![])?;
+    Ok(fields)
+}
+
+/// How many Overwritten Versions in `rows` are new and hold an edit of
+/// this device's.
+fn overwritten_mine(tx: &Transaction, rows: &[FeedRow], writer: &str) -> Result<usize, TaskError> {
+    let mut mine = 0;
+    for row in rows.iter().filter(|r| r.table == "overwritten_versions") {
+        let Some(values) = &row.row else { continue };
+        if values["writer"] != writer || !values["dismissed_at"].is_null() {
+            continue;
+        }
+        let known: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM overwritten_versions WHERE id = ?1",
+                params![values["id"].as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if known.is_none() {
+            mine += 1;
+        }
+    }
+    Ok(mine)
+}
 
 fn last_seq_in(tx: &Transaction) -> Result<i64, TaskError> {
     Ok(tx.query_row(
@@ -712,20 +988,18 @@ fn before_triggers(tx: &Transaction, table: &str, key: &[&str]) -> Result<String
     };
     let when = "WHEN (SELECT capturing FROM copy_state WHERE id = 1)";
     let note = "INSERT OR IGNORE INTO copy_before (tbl, key, row) VALUES";
+    // The same rows as this one change first found them (`copy_step`).
+    let step = "INSERT OR IGNORE INTO copy_step (tbl, key, row) VALUES";
+    let (new, old, old_row, existing_new) =
+        (key_of("NEW"), key_of("OLD"), object("OLD"), existing("NEW"));
     Ok(format!(
         "CREATE TRIGGER copy_{table}_insert AFTER INSERT ON \"{table}\" {when}
-         BEGIN {note} ('{table}', {}, NULL); END;
+         BEGIN {note} ('{table}', {new}, NULL); {step} ('{table}', {new}, NULL); END;
          CREATE TRIGGER copy_{table}_update BEFORE UPDATE ON \"{table}\" {when}
-         BEGIN {note} ('{table}', {}, {}), ('{table}', {}, {}); END;
+         BEGIN {note} ('{table}', {old}, {old_row}), ('{table}', {new}, {existing_new});
+               {step} ('{table}', {old}, {old_row}), ('{table}', {new}, {existing_new}); END;
          CREATE TRIGGER copy_{table}_delete BEFORE DELETE ON \"{table}\" {when}
-         BEGIN {note} ('{table}', {}, {}); END;",
-        key_of("NEW"),
-        key_of("OLD"),
-        object("OLD"),
-        key_of("NEW"),
-        existing("NEW"),
-        key_of("OLD"),
-        object("OLD"),
+         BEGIN {note} ('{table}', {old}, {old_row}); {step} ('{table}', {old}, {old_row}); END;"
     ))
 }
 

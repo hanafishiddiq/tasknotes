@@ -6,7 +6,8 @@
 //!   for each test. Open it with [`open`] or [`open_as`]; read or change its
 //!   rows directly with [`sql`], which speaks the core's storage seam on
 //!   both.
-//! - [`BEFORE_V29`]: for the tests that fake an older file.
+//! - [`BEFORE_V35`] and [`BEFORE_V29`]: for the tests that fake an older
+//!   file, `BEFORE_V35` first.
 //!
 //! A test that can only run on a file is marked
 //! `#[cfg(not(target_arch = "wasm32"))]`, with a comment saying why.
@@ -146,6 +147,36 @@ pub mod durable {
             .expect("a test inside a Durable Object has one database: TestDb::new ran twice")
     }
 }
+
+/// Takes out what schema v35 added (Ticket 07): first in a script that fakes
+/// an older file, since its triggers name columns such scripts drop.
+pub const BEFORE_V35: &str = "
+     DROP TRIGGER IF EXISTS clock_tasks;
+     DROP TRIGGER IF EXISTS clock_notes;
+     DROP TRIGGER IF EXISTS clock_lists;
+     DROP TRIGGER IF EXISTS clock_note_folders;
+     DROP TRIGGER IF EXISTS clock_task_subtasks;
+     DROP TRIGGER IF EXISTS clock_task_note_links;
+     DROP TRIGGER IF EXISTS clock_task_list_links;
+     DROP TRIGGER IF EXISTS clock_account_settings;
+     DROP TRIGGER IF EXISTS clock_view_sorts;
+     DROP TRIGGER IF EXISTS clock_task_list_links_new;
+     DROP TRIGGER IF EXISTS clock_task_tags_insert;
+     DROP TRIGGER IF EXISTS clock_task_tags_update;
+     DROP TRIGGER IF EXISTS clock_task_tags_delete;
+     DROP VIEW IF EXISTS clock_stamp;
+     DROP TRIGGER IF EXISTS feed_field_clocks_insert;
+     DROP TRIGGER IF EXISTS feed_field_clocks_update;
+     DROP TRIGGER IF EXISTS feed_field_clocks_delete;
+     DROP TRIGGER IF EXISTS feed_overwritten_versions_insert;
+     DROP TRIGGER IF EXISTS feed_overwritten_versions_update;
+     DROP TRIGGER IF EXISTS feed_overwritten_versions_delete;
+     DROP TABLE IF EXISTS field_clocks;
+     DROP TABLE IF EXISTS overwritten_versions;
+     ALTER TABLE feed_state DROP COLUMN edit_at;
+     ALTER TABLE feed_state DROP COLUMN writer;
+     ALTER TABLE feed_state DROP COLUMN writer_name;
+";
 
 /// What schema v29 (`schema_meta`), v30 (the change feed) and v31 (the
 /// Account's settings) added: a fixture runs it before setting an older
