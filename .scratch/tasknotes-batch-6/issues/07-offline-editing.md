@@ -15,6 +15,15 @@
 - The version that loses is not thrown away. It goes into a section of its own, likely in Settings, where the person can see it.
 - This replaces ADR 0016's "Offline, read only" rule once built. Until then the Mac app stays read only past 30 s Offline, with Quick Capture and finished Pomodoro Sessions taken (Ticket 03).
 
+## Grilling, round 1 (owner, 2026-12-11: "ya semua")
+
+- **Per field, not per item.** Edits of different fields of one item both apply. Only the same field edited in two places, neither seeing the other, makes an Overwritten Version. A Note's body (and a Task's note) is one field: the later one wins whole, and the other is kept whole, with no merging of text. A position (order, which List) and Removed are fields too.
+- **Whose clock.** Each edit carries the device's clock when it was made, corrected by the difference between that device's clock and the Account's, measured when it last reached the Account. On a tie, the edit that reached the Account first wins.
+- **One rule for every writer.** The Mac, Windows, the website, the CLI and MCP (an Agent Key) and, with Ticket 05, Members. An Overwritten Version names who wrote it.
+- **The name and the place.** Overwritten Version, listed in an "Overwritten" section in Settings: the item, the field, the value, when it was edited and by whom.
+- **Kept until dismissed.** Dismiss hides one and can be undone; nothing is deleted automatically.
+- **Long Offline and Restore.** A device back after the feed's 30 days rebuilds its copy and then still sends its Pending Changes, decided by the clock rule. After a Restore, Pending Changes are not applied (the Restore was the person's choice to go back), but each is kept as an Overwritten Version, so it can be brought back. Nothing a person typed is dropped without a way back.
+
 ## Questions for the spec
 
 - Whether the clock rule applies to the whole item or to each field. For example, a title changed on one device and a note on the other: does one of them lose?

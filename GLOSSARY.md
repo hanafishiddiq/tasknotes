@@ -155,6 +155,10 @@ _Avoid_: Cache (in UI text), Replica, Offline copy, Local database.
 A change already shown from the Device Copy that the Account's database online has not yet confirmed. Confirmed, it stays; refused (a revision conflict or a permission), it is taken back and the person is told.
 _Avoid_: Unsaved (that is an edit not yet submitted), Queued, Draft.
 
+**Overwritten Version**:
+The value a field held from one writer (a device, an Agent Key or a Member) that a later edit of the same field replaced, when the two edits did not see each other: the edit made last by the clock wins, and the other is kept here. Kept until the person dismisses it, which hides it and can be undone; bringing one back is a new edit made now.
+_Avoid_: Conflict (that is a refused change), Lost edit, Losing version.
+
 **Offline**:
 A device that has lost its connection for longer than a short grace (about 30 seconds). It keeps showing its Device Copy, read only, except that a Task added through Quick Capture and a finished Pomodoro Session are still taken; it sends its Pending Changes once it is back.
 
