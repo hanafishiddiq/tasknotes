@@ -453,3 +453,7 @@ Recorded, not changed now:
   - matching error codes as strings;
   - a module of its own for the fed tables.
 
+### 2026-12-11 · Merge approved
+
+After the review fixes, the owner approved merging PR #71 into `main` ("Ya, merge"), once CI is green. Nothing is deployed by the merge; the owner's real database is untouched until a separately approved install.
+
