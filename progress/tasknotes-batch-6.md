@@ -66,7 +66,9 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [x] PR #74 di-merge ke `main` (`57d12d9`, "ya" Han 2026-12-11, CI hijau) dan di-deploy (versi Worker `526ffe03`, "ya" Han; rollback ke `e05bdb62`). Dicek live: `/privacy` 200, `/signin` → Google, `/admin` dan Snapshot tanpa sesi 401, Akun Han terbaca lewat MCP. Bagian Settings baru tampil di app Mac sesudah build install berikutnya, dan di website lewat Tiket 04
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11)
   - [x] `/grill-with-docs` selesai (2026-12-11, 3 ronde, Han "ya semua"): per field, yang diedit terakhir menurut jam menang, versi lain jadi Overwritten Version di Settings dan disimpan sampai di-dismiss. Private selalu menang; CLI/MCP tetap pakai cek revisi; tag digabung; tidak ada edit yang dibuang tanpa jalan kembali. Dicatat di ADR 0021, glosarium, dan file tiket
-  - [ ] `/to-spec` lalu ready-for-agent
+  - [x] `/to-spec` (2026-12-12): spec di file tiket 07, status ready-for-agent. 50 user story; aturannya hidup di core dan diuji di tiga titik yang Han setujui (core di file + Durable Object, client Mac in-process dengan jam palsu, jendela), plus satu uji ujung-ke-ujung lewat Worker lokal. Schema v35
+  - [ ] Dibangun (Draft PR + `/code-review`)
+  - [ ] 🔒 Merge, deploy, build install ("ya" Han)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
