@@ -53,7 +53,8 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Offline (Han, 2026-12-11): edit tetap jalan saat offline; versi yang diedit paling akhir menang, versi lain disimpan di bagian khusus. Ini jadi Tiket 07 sesudah deploy
     - [ ] 🟡 Han: Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya), atau disembunyikan
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
-    - [ ] 🔒 Han: pindah sungguhan (Akun production sudah ada dan masih kosong; perlu merge #73 dan redeploy dulu)
+    - [x] PR #73 di-merge ke `main` (`1c81466`, "ya" Han 2026-12-11, CI hijau) dan di-redeploy (versi Worker `e05bdb62`); Admin dan Akun Han tetap terbuka sesudahnya
+    - [ ] 🔒 Han: pindah sungguhan (Akun production sudah ada dan masih kosong)
     - [ ] 🔒 Han: satu build install; lalu cek di jendela (scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture) dan Agent Key untuk MCP Claude
   - [ ] Tiket 04–06
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
