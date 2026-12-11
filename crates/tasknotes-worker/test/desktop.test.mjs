@@ -67,11 +67,11 @@ async function start() {
 
 after(() => browser?.close());
 
-function cargoTest() {
+function cargoTest(...only) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "cargo",
-      ["test", "--manifest-path", "../tasknotes-client/Cargo.toml", "--test", "online", "--", "--nocapture", "--test-threads=1"],
+      ["test", "--manifest-path", "../tasknotes-client/Cargo.toml", "--test", "online", "--", "--nocapture", "--test-threads=1", ...only],
       {
         env: { ...process.env, TASKNOTES_TEST_URL: base, TASKNOTES_TEST_BROWSER: browserUrl },
         stdio: ["ignore", "pipe", "pipe"],
@@ -93,3 +93,17 @@ test("the Mac app's suite passes against the Account", async (t) => {
   // Recorded for the ticket: the live-update latency and the move's counts.
   for (const [line] of out.matchAll(/(LIVE-UPDATE|MOVE-COUNTS)[^\n]*/g)) t.diagnostic(line);
 });
+
+// The owner's dry run of the move (ADR 0020), only when asked for:
+// `TASKNOTES_DRY_RUN_DB=<a copy of a real database, outside the repository>
+// node --test --test-name-pattern "dry run" test/desktop.test.mjs`.
+// The copy moves into a fresh synthetic Account here; nothing leaves this
+// Mac, and wrangler dev's state is removed when the run ends.
+test("a dry run of the move", { skip: !process.env.TASKNOTES_DRY_RUN_DB }, async (t) => {
+  await setUp();
+  const { code, out } = await cargoTest("--ignored", "--exact", "a_dry_run_of_the_move");
+  assert.equal(code, 0, out.slice(-8000));
+  assert.match(out, /test result: ok\. 1 passed/);
+  for (const [line] of out.matchAll(/DRY-RUN-[A-Z]+[^\n]*/g)) t.diagnostic(line);
+});
+

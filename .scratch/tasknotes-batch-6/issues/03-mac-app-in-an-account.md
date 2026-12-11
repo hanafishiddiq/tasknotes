@@ -93,8 +93,21 @@ Decisions taken (each can be changed):
 - Offline edits are refused when tried, with the reason, under the banner. They are not greyed out beforehand: the owner's choice.
 - The Mac app's Backups list, create and restore the Account's Snapshots.
 
+### 2026-12-11 · the dry run on a copy of the owner's database (agent, with the owner's "ya")
+
+- **The copy.** The installed app was open, and there was no `-wal` file. The copy's SHA-256 matched the original before and after copying, and `integrity_check` was ok (schema 28).
+- **The run.** The copy went into a fresh synthetic Account in local `wrangler dev`, with the fake Google: `TASKNOTES_DRY_RUN_DB=… node --test --test-name-pattern "dry run" test/desktop.test.mjs`, which runs `online.rs::a_dry_run_of_the_move`.
+- **Result: passed.**
+  - Every one of the 17 tables arrived row for row as read, after the upgrade to the latest schema, and counts before equalled after.
+  - The image's bytes read back from the Account with the same SHA-256.
+  - A Mac signed in to the Account built a copy with the same rows.
+  - A second move was refused with `account_not_empty`.
+  - The file named was never written: same SHA-256. Reading it through SQLite left an empty `-wal` and the `-shm` index beside it, which is how a read that sees an unflushed WAL works.
+  - The move took 0.2 s.
+  - The counts went to the owner in the session, not into this public repository.
+- **Clean-up.** Nothing left this Mac. wrangler dev's state and `.dev.vars` were removed by the run, the copy and its Backups were deleted, and the original's SHA-256 is unchanged.
+
 Still open:
-- 🔒 the dry run on a copy of the owner's real database into local `wrangler dev`;
 - 🔒 the real move;
 - 🔒 one install build;
 - the in-window budget on an awake screen with a real wheel (scrolling FPS, feedback through the window), measured on the installed build;

@@ -346,3 +346,84 @@ fn the_data_from_before_accounts_moves_once_into_an_empty_account() {
         Err(MoveError::AccountNotEmpty)
     ));
 }
+
+/// The owner's dry run of the move (ADR 0020): the database named by
+/// `TASKNOTES_DRY_RUN_DB`, a copy of a real one kept outside the repository,
+/// moves into a fresh synthetic Account in `wrangler dev`. It checks every
+/// row and image, that a Mac signed in to it builds the same copy, that the
+/// file is never written, and that a second move is refused. It prints
+/// counts and digests only, never content. Run through `desktop.test.mjs`.
+#[test]
+#[ignore = "the owner's dry run: desktop.test.mjs with TASKNOTES_DRY_RUN_DB"]
+fn a_dry_run_of_the_move() {
+    let origin = origin().expect("TASKNOTES_TEST_URL");
+    let old = std::path::PathBuf::from(
+        std::env::var("TASKNOTES_DRY_RUN_DB").expect("TASKNOTES_DRY_RUN_DB"),
+    );
+    let digest = |path: &std::path::Path| {
+        tasknotes_core::task_images::sha256_hex(&std::fs::read(path).unwrap())
+    };
+    let untouched = digest(&old);
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+
+    let signed = sign_in(&origin, &person("dry-run"));
+    let online = Online::new(&origin, &signed.account.id, &signed.token);
+    let started = Instant::now();
+    let prepared = moving::prepare(&old, now()).unwrap();
+    let prepared_in = started.elapsed();
+    let report = moving::send(&prepared, &online, &signed.account.id, now()).unwrap();
+    let moved_in = started.elapsed();
+    assert!(report.matches(), "{report:?}");
+    assert_eq!(report.before, report.after);
+
+    // Every row as it was, not replayed.
+    let taken = online.take_snapshot().unwrap();
+    let theirs = online.snapshot(&taken.id).unwrap();
+    for (mine, account) in prepared.snapshot.tables.iter().zip(&theirs.tables) {
+        assert_eq!(mine.name, account.name);
+        assert!(mine == account, "the table {} differs", mine.name);
+    }
+    assert_eq!(prepared.snapshot.tables.len(), theirs.tables.len());
+    assert_eq!(theirs.images, prepared.snapshot.images);
+    // Every image's bytes, read back from the Account.
+    let remote = HttpRemote::new(&origin, &signed.account.id, &signed.token);
+    for image in &prepared.snapshot.images {
+        let bytes = tasknotes_client::remote::Remote::image(&remote, &image.id).unwrap();
+        assert_eq!(
+            tasknotes_core::task_images::sha256_hex(&bytes),
+            image.sha256
+        );
+    }
+    // A Mac signed in to the Account builds the same copy.
+    let mac = tempfile::tempdir().unwrap();
+    let (copy, _) = session(&origin, &signed, mac.path());
+    assert!(eventually(Duration::from_secs(30), || {
+        copy.store().take_snapshot().unwrap().tables == theirs.tables
+    }));
+    copy.close();
+
+    // The file named is never written, and the move is not made twice.
+    let again = moving::prepare(&old, now()).unwrap();
+    assert!(matches!(
+        moving::send(&again, &online, &signed.account.id, now()),
+        Err(MoveError::AccountNotEmpty)
+    ));
+    assert_eq!(digest(&old), untouched);
+    println!(
+        "DRY-RUN-COUNTS {}",
+        serde_json::to_string(&report.after).unwrap()
+    );
+    println!(
+        "DRY-RUN-TIMES prepare {} ms, move {} ms; schema {} -> {}; source sha256 unchanged {}",
+        prepared_in.as_millis(),
+        (moved_in - prepared_in).as_millis(),
+        prepared.snapshot.schema_version,
+        theirs.schema_version,
+        &untouched[..12]
+    );
+}
