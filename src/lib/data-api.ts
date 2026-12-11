@@ -34,7 +34,7 @@ export interface ExportSummary {
 }
 
 export const dataApi = {
-  /** Newest first. */
+  /** In the order the Account keeps them; the section shows the newest first. */
   listSnapshots: () => invoke<SnapshotEntry[]>("list_snapshots"),
   /** A Manual Snapshot; the 10 newest are kept. */
   takeSnapshot: () => invoke<SnapshotEntry>("take_snapshot"),

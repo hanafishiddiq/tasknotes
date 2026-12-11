@@ -49,8 +49,20 @@ ADR 0012 kept image bytes in SQLite so that one database file carried everything
 - **Not yet.**
   - Quota checks on upload: Ticket 02, with Accounts.
   - Erasing the R2 prefix on Account Deletion: ADR 0017's ticket.
-  - The window's Settings for Snapshots.
-  - Restoring a Snapshot taken under an older schema. Today only the current schema is accepted, which holds while the schema stays at v33. The next schema change must bring Snapshots forward too, by loading an older one through the same migrations a file Backup gets. Otherwise every kept Snapshot stops being restorable (review, 2026-12-11).
+  - The window's Settings for Snapshots: built in Ticket 08 (below).
+  - Restoring a Snapshot taken under an older schema: built in Ticket 08 (below). Until then only the current schema was accepted (review, 2026-12-11).
 - **The one-time move (Ticket 03, 2026-12-11).** `tasknotes_client::moving` opens the pre-Account database read-only and copies it, with SQLite's backup API, into `before-account/` beside it. That folder is never pruned. It upgrades a second copy to the current schema, takes its Snapshot and counts its rows per table. It then sends the Snapshot to `POST /v1/db/<id>/import` and the images to `PUT …/images/<id>`, takes a Manual Snapshot of the Account and counts its rows. The move counts as done only when every table matches; `moved.json` records it. An Account that holds anything refuses (`account_not_empty`), so a second attempt changes nothing. The Mac app's Backups are now the Account's Snapshots, and its JSON export comes from the Account.
 - **The owner's choice for Settings (2026-12-11).** Backups in Settings become the Account's Snapshots, with restore, rather than staying hidden. Built in batch 6 Ticket 08, which also carries the older-schema restore above.
+
+## Implementation (batch 6, Ticket 08, 2026-12-11)
+
+- **Older schemas.** A Snapshot keeps the schema it was taken under. One from v33 (the first schema Snapshots were taken under, `OLDEST_SNAPSHOT_SCHEMA`) up to the current one is brought forward before it is restored or imported:
+  - its schema is built again in an empty database by the migrations up to its version (`migrate_to`);
+  - its rows load there as they were;
+  - the later migrations run over them, the same ones a file Backup gets;
+  - the result is read back, still dated when it was taken.
+
+  A Durable Object cannot hold a second schema beside the Account's, so the Worker does this in a new Durable Object of its own, which refuses if it holds anything and is erased once it answers. Natively it is done in memory. A Snapshot from no schema this core knows, or one whose rows do not fit its schema's tables, is refused before a Pre-restore Snapshot is kept. Proven with `tasknotes-core/tests/fixtures/snapshot-v33.json`, taken by the v33 core itself from synthetic data, in the core's tests and in the Worker's (import, and restore of one kept in R2).
+- **Settings.** Backups in Settings are the Account's Snapshots, newest first, each with its kind, time and size; a Pre-restore one says it is never removed automatically. "Take a Snapshot now" takes a Manual one. Restore asks first and names what it keeps (a Pre-restore Snapshot of the data now, the Audit Entries since, Notes made private since, Bulk Changes decided since). The list carries each Snapshot's size from R2.
+- **The window after a Restore.** Every Device Copy rebuilds through its `resync`, this Mac's too, and the window reloads only once its own copy has rebuilt, whichever of the two (the restore's answer, the rebuild) comes first. It opens again in Settings, with a notice of what was restored. The section reaches the Snapshots through the transport seam (`list_snapshots`, `take_snapshot`, `restore_snapshot`), so the website shows the same (Ticket 04).
 

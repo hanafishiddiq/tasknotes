@@ -60,7 +60,10 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
-- [ ] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11; siap dikerjakan agen)
+- [ ] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
+  - [x] Dibangun (2026-12-11, branch `feat/batch6-08-snapshots-in-settings`): Settings menampilkan Snapshot Akun (terbaru dulu, jenis, waktu, ukuran; Pre-restore ditandai tidak pernah dihapus otomatis), "Take a Snapshot now", restore yang bertanya dulu dan menyebut apa yang tetap disimpan; jendela reload setelah copy Mac ini dibangun ulang lalu kembali ke Settings. Snapshot schema lama (v33) dibawa maju lewat migrasi yang sama dengan Backup file, dibuktikan dengan fixture asli dari kode v33
+  - [ ] Draft PR + `/code-review`
+  - [ ] 🔒 Merge dan deploy ("ya" Han)
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 

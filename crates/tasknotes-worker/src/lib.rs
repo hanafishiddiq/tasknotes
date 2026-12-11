@@ -21,6 +21,9 @@
 //!   one after taking a Pre-restore one, and `POST /v1/db/<id>/import` loads
 //!   a Snapshot into an Account that holds nothing yet. A Daily Snapshot is
 //!   taken before the first change of each day on the Account's calendar.
+//!   The list gives each Snapshot's size. One taken under an older schema
+//!   is brought forward through the migrations in a new Durable Object of
+//!   its own before it is restored or imported (Ticket 08).
 //!
 //! Every request is signed in (`sign_in`): the website's cookie is the
 //! interface `web`, a desktop session `desktop`, an Agent Key `mcp` or

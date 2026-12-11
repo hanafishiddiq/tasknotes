@@ -21,11 +21,11 @@ const DEC_9 = Date.UTC(2026, 11, 9, 7, 30);
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 beforeEach(() => {
-  // The shell lists them newest first.
+  // As the Worker lists them: by id, oldest first.
   snapshots = [
-    snapshot("s-daily", "daily", DEC_11),
-    snapshot("s-pre", "pre_restore", DEC_10, 1_250_000),
     snapshot("s-manual", "manual", DEC_9, 900),
+    snapshot("s-pre", "pre_restore", DEC_10, 1_250_000),
+    snapshot("s-daily", "daily", DEC_11),
   ];
   accountStore.finishRestore(null);
   call.mockReset();
@@ -35,7 +35,7 @@ beforeEach(() => {
       case "list_snapshots": return snapshots.map((s) => ({ ...s }));
       case "take_snapshot": {
         const made = snapshot("s-new", "manual", DEC_11 + 60_000);
-        snapshots = [made, ...snapshots];
+        snapshots = [...snapshots, made];
         return made;
       }
       case "restore_snapshot":

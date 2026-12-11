@@ -19,6 +19,11 @@ const KIND_LABELS: Record<SnapshotKind, string> = {
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const oneDecimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
+/** Newest first; one moment's ties by id, as the Worker names them. */
+function newestFirst(snapshots: SnapshotEntry[]): SnapshotEntry[] {
+  return [...snapshots].sort((a, b) => b.takenAt - a.takenAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+}
+
 /** A size as Finder shows one: kilobytes and megabytes of 1,000. */
 export function sizeText(bytes: number): string {
   if (bytes < 1_000_000) return `${Math.max(1, Math.round(bytes / 1_000))} KB`;
@@ -60,7 +65,9 @@ export default function DataSettings({ active }: DataSettingsProps) {
     let live = true;
     dataApi.listSnapshots()
       .then((snapshots) => {
-        if (live) setLoading(Array.isArray(snapshots) ? { kind: "ready", snapshots } : { kind: "unreadable" });
+        if (live) {
+          setLoading(Array.isArray(snapshots) ? { kind: "ready", snapshots: newestFirst(snapshots) } : { kind: "unreadable" });
+        }
       })
       .catch(() => { if (live) setLoading((now) => (now.kind === "ready" ? now : { kind: "unreadable" })); });
     return () => { live = false; };
@@ -84,7 +91,7 @@ export default function DataSettings({ active }: DataSettingsProps) {
     if (await act(dataApi.takeSnapshot)) {
       setMessage("Snapshot taken.");
       const snapshots = await dataApi.listSnapshots().catch(() => null);
-      if (Array.isArray(snapshots)) setLoading({ kind: "ready", snapshots });
+      if (Array.isArray(snapshots)) setLoading({ kind: "ready", snapshots: newestFirst(snapshots) });
     }
   }
 

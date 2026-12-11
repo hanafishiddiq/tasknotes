@@ -67,21 +67,11 @@ pub struct Restored {
     pre_restore: SnapshotEntry,
 }
 
-/// The Account's Snapshots (Daily, Manual and Pre-restore), newest first,
-/// each with its size (batch 6, Ticket 08).
+/// The Account's Snapshots (Daily, Manual and Pre-restore), each with its
+/// size (batch 6, Ticket 08); the window orders them.
 #[tauri::command(async)]
 pub fn list_snapshots(desk: State<'_, Desk>) -> Result<Vec<SnapshotEntry>, String> {
-    let mut entries = desk
-        .signed()?
-        .online
-        .snapshots()
-        .map_err(|e| e.to_string())?;
-    newest_first(&mut entries);
-    Ok(entries)
-}
-
-fn newest_first(entries: &mut [SnapshotEntry]) {
-    entries.sort_by(|a, b| (b.taken_at, &b.id).cmp(&(a.taken_at, &a.id)));
+    desk.signed()?.online.snapshots().map_err(|e| e.to_string())
 }
 
 /// A Manual Snapshot of the Account; the Worker keeps the 10 newest.
@@ -177,18 +167,7 @@ fn unused_path(folder: PathBuf, name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{newest_first, unused_path};
-    use tasknotes_core::snapshot::{SnapshotEntry, SnapshotKind};
-
-    #[test]
-    fn snapshots_are_listed_newest_first() {
-        let daily = SnapshotEntry::new(SnapshotKind::Daily, 1_000);
-        let manual = SnapshotEntry::new(SnapshotKind::Manual, 3_000);
-        let pre = SnapshotEntry::new(SnapshotKind::PreRestore, 2_000);
-        let mut entries = vec![daily.clone(), manual.clone(), pre.clone()];
-        newest_first(&mut entries);
-        assert_eq!(entries, vec![manual, pre, daily]);
-    }
+    use super::unused_path;
 
     #[test]
     fn a_second_export_in_the_same_minute_gets_its_own_name() {

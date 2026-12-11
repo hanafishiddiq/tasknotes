@@ -17,6 +17,11 @@
 //!   The live rows are set aside in `restore_live_<table>` tables for the
 //!   rules to read, since a Durable Object cannot attach a second database,
 //!   and dropped before the transaction commits.
+//!
+//! Both take the current schema only. A Snapshot taken under an older one
+//! is first brought forward through the migrations a file Backup gets
+//! ([`Snapshot::brought_forward`], or [`bring_forward_on_durable_object`]
+//! in the Worker), so kept Snapshots stay restorable (batch 6, Ticket 08).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
