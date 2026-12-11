@@ -516,6 +516,9 @@ test("a Snapshot taken under the previous schema imports and restores through th
   const restored = await call(`/v1/db/${db}/snapshots/${kept}/restore`, { method: "POST" });
   assert.equal(restored.status, 200, JSON.stringify(restored.json));
   assert.equal(restored.json.pre_restore.kind, "pre_restore");
+  // The answer already carries the size it was stored with.
+  const listedPre = (await snapshotsOf(db)).find((s) => s.id === restored.json.pre_restore.id);
+  assert.equal(restored.json.pre_restore.sizeBytes, listedPre.sizeBytes);
   const back = (await call(`/v1/db/${db}/rows?table=tasks`)).json.rows.map((r) => r.row).find((t) => t.id === shelf.id);
   assert.equal(back.title, "Synthetic shelf");
   assert.ok(back.revision > renamed.json.result.revision, "a new revision");

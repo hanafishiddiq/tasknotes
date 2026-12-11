@@ -113,6 +113,13 @@ export function takeOpenAfterReload(): "settings" | null {
   }
 }
 
+/**
+ * How long a window that restored its Account waits for this Mac's copy to
+ * say it rebuilt before reloading anyway: offline, the rebuild comes only
+ * later, and the window must not stay locked meanwhile.
+ */
+export const RESTORE_RELOAD_WAIT_MS = 20_000;
+
 /** Notices kept over a reload (a rebuilt copy reloads the window). */
 function keptNotices(): AccountNotice[] {
   try {
@@ -133,6 +140,7 @@ export const accountStore = (() => {
   let restoring = false;
   let rebuiltMeanwhile = false;
   let restoredHere = false;
+  let reloadAnyway: ReturnType<typeof setTimeout> | undefined;
   const keepForReload = () => {
     try {
       window.sessionStorage.setItem(KEPT_NOTICES, JSON.stringify(snapshot.notices));
@@ -142,6 +150,8 @@ export const accountStore = (() => {
     }
   };
   const reload = () => {
+    clearTimeout(reloadAnyway);
+    reloadAnyway = undefined;
     keepForReload();
     restoredHere = false;
     window.location.reload();
@@ -182,7 +192,8 @@ export const accountStore = (() => {
     /**
      * Its answer: `notice` names what happened, or null when it was
      * refused. A restore that happened reloads the window into Settings
-     * once this Mac's copy has rebuilt, as every other device's does.
+     * once this Mac's copy has rebuilt, as every other device's does, or
+     * after `RESTORE_RELOAD_WAIT_MS` when that does not come.
      */
     finishRestore(notice: string | null) {
       restoring = false;
@@ -193,6 +204,8 @@ export const accountStore = (() => {
       if (rebuiltMeanwhile) {
         rebuiltMeanwhile = false;
         reload();
+      } else if (notice !== null) {
+        reloadAnyway = setTimeout(reload, RESTORE_RELOAD_WAIT_MS);
       }
     },
   };

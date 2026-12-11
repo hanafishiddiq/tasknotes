@@ -2141,3 +2141,21 @@ mod column_tests {
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_to_tests {
+    use super::*;
+
+    /// An older Snapshot is brought forward by building its own schema
+    /// first (Ticket 08), so every migration must stop at the target it is
+    /// given: one that forgot `&& N <= target` would build a newer schema
+    /// than the Snapshot's rows.
+    #[test]
+    fn every_migration_stops_at_the_schema_it_is_asked_for() {
+        for target in 2..=SCHEMA_VERSION {
+            let mut connection = Connection::open_in_memory().unwrap();
+            migrate_to(&mut connection, target).unwrap();
+            assert_eq!(database_version(&connection).unwrap(), target);
+        }
+    }
+}

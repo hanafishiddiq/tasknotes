@@ -87,8 +87,10 @@ impl Snapshot {
 }
 
 /// [`Snapshot::brought_forward`] in the Durable Object whose storage this
-/// is, which must hold nothing: the Worker gives it a new one and erases it
-/// afterwards, since an Account's own database cannot hold a second schema.
+/// is, which must hold nothing: the Worker gives it a new one, since an
+/// Account's own database cannot hold a second schema. It all runs in one
+/// transaction that is always rolled back, so the Account's rows are never
+/// stored there, even when the object stops halfway.
 #[cfg(target_arch = "wasm32")]
 pub fn bring_forward_on_durable_object(
     storage: wasm_bindgen::JsValue,
@@ -99,7 +101,7 @@ pub fn bring_forward_on_durable_object(
     }
     let db = crate::db::Database::from_storage(storage);
     let mut conn = db.connect()?;
-    db.boundary(|| bring_forward_in(&mut conn, snapshot))
+    db.in_transaction_sync(|| bring_forward_in(&mut conn, snapshot), true)
 }
 
 /// Builds `snapshot`'s schema in the empty database `conn`, loads its rows,
@@ -116,14 +118,18 @@ fn bring_forward_in(
     }
     crate::tasks::migrate_to(conn, snapshot.schema_version)?;
     let tx = conn.transaction()?;
-    // Exactly the tables a Snapshot held under that schema.
+    // Exactly the tables a Snapshot held under that schema, each once, in
+    // any order (rows load with their keys deferred). A later migration that
+    // drops or renames one of them fails `tests/older_snapshots.rs` first.
     let mut expected = Vec::new();
     for (name, _) in crate::commands::snapshot_tables() {
         if tx.has_table(name)? {
             expected.push(name);
         }
     }
-    let named: Vec<&str> = snapshot.tables.iter().map(|t| t.name.as_str()).collect();
+    let mut named: Vec<&str> = snapshot.tables.iter().map(|t| t.name.as_str()).collect();
+    expected.sort_unstable();
+    named.sort_unstable();
     if named != expected {
         return Err(TaskError::SnapshotNotUsable);
     }

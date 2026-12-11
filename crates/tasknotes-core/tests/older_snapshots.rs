@@ -18,6 +18,7 @@ use support::*;
 use serde_json::Value;
 use tasknotes_core::audit::AuditAction;
 use tasknotes_core::bulk::BulkRequestStatus;
+use tasknotes_core::privacy::SetNoteExcludeFromAi;
 use tasknotes_core::snapshot::{OLDEST_SNAPSHOT_SCHEMA, Snapshot};
 use tasknotes_core::tasks::{SCHEMA_VERSION, TaskError, TaskStore, UpdateTask};
 
@@ -111,7 +112,20 @@ fn an_older_snapshot_restores_an_account_under_the_restore_rules() {
     store
         .load_snapshot_into_empty(&old.brought_forward().unwrap())
         .unwrap();
-    // After the Snapshot: a rename, and the private Note shared again.
+    // After the Snapshot: a rename, and the shared Note made private.
+    let plan = rows(&old, "notes")
+        .iter()
+        .find(|n| n["exclude_from_ai"] == 0)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store
+        .set_note_exclude_from_ai(SetNoteExcludeFromAi {
+            id: plan.clone(),
+            exclude_from_ai: true,
+        })
+        .unwrap();
     let shelf = task_titled(&store, "Synthetic shelf");
     let renamed = store
         .update_task(UpdateTask {
@@ -151,7 +165,19 @@ fn an_older_snapshot_restores_an_account_under_the_restore_rules() {
         .as_str()
         .unwrap();
     assert!(store.get_note(diary).unwrap().unwrap().exclude_from_ai);
+    assert!(
+        store.get_note(&plan).unwrap().unwrap().exclude_from_ai,
+        "a Note made private since stays private"
+    );
     assert_eq!(task_titled(&store, "Synthetic inbox").progress, 0);
+}
+
+#[test]
+fn an_older_snapshot_holding_its_tables_in_another_order_is_still_brought_forward() {
+    let mut shuffled = v33();
+    shuffled.tables.reverse();
+    let current = shuffled.brought_forward().unwrap();
+    assert_eq!(current, v33().brought_forward().unwrap());
 }
 
 #[test]
@@ -191,6 +217,19 @@ fn a_snapshot_no_schema_this_core_knows_is_refused() {
         misfit.brought_forward(),
         Err(TaskError::SnapshotNotUsable)
     ));
+    // Only the tables a Snapshot held under its schema, each once.
+    let mut stranger = old.clone();
+    stranger.tables[0].name = "account_settings".into();
+    let mut short = old.clone();
+    short.tables.pop();
+    let mut twice = old.clone();
+    twice.tables.push(old.tables[0].clone());
+    for wrong in [stranger, short, twice] {
+        assert!(matches!(
+            wrong.brought_forward(),
+            Err(TaskError::SnapshotNotUsable)
+        ));
+    }
     // A broken link between rows is refused too, not loaded half.
     let mut broken = old;
     let links = broken

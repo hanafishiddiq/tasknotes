@@ -441,8 +441,8 @@ impl Account {
         kind: SnapshotKind,
     ) -> std::result::Result<SnapshotEntry, String> {
         let snapshot = store.take_snapshot().map_err(|e| e.to_string())?;
-        let entry = SnapshotEntry::new(kind, snapshot.taken_at);
         let body = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+        let entry = SnapshotEntry::new(kind, snapshot.taken_at).with_size(body.len() as u64);
         self.files()
             .map_err(|e| e.to_string())?
             .put(snapshot_key(account, &entry.id), body)
@@ -1368,8 +1368,8 @@ impl DurableObject for Account {
         if self.erasing.get() {
             return refuse(404, "not_found", "No such database");
         }
-        // Admin's own questions, from the Worker only: no public address
-        // leads here.
+        // The Worker's own questions (Admin's, and bringing an older
+        // Snapshot forward in a new object): no public address leads here.
         if let Some(rest) = req.path().strip_prefix("/internal/") {
             return match rest.split('/').collect::<Vec<_>>().as_slice() {
                 [account, "usage"] => self.usage(account).await,

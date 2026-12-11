@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import AccountGate from "./components/AccountGate";
 import AccountNotices from "./components/AccountNotices";
 import AccountSettings from "./components/AccountSettings";
-import { ACCOUNT_EVENT, accountStore, type AccountState } from "./lib/account-api";
+import { ACCOUNT_EVENT, RESTORE_RELOAD_WAIT_MS, accountStore, type AccountState } from "./lib/account-api";
 import { tauriEvents } from "./test/tauri-events";
 
 // Batch 6, Ticket 03: the Mac app inside an Account. The shell is faked at
@@ -178,6 +178,37 @@ describe("the Account's notices in the Task view", () => {
       vi.resetModules();
       expect((await import("./lib/account-api")).takeOpenAfterReload()).toBeNull();
     } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: location });
+    }
+  });
+
+  it("reloads into Settings after a restore made here even when this Mac's copy never says it rebuilt", () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...location, reload } });
+    vi.useFakeTimers();
+    try {
+      // Offline right after the answer: the copy's rebuild does not come.
+      accountStore.beginRestore();
+      accountStore.finishRestore("Your Account was restored to the Snapshot from Dec 9.");
+      vi.advanceTimersByTime(RESTORE_RELOAD_WAIT_MS - 1);
+      expect(reload).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(window.sessionStorage.getItem("tasknotes.open-after-reload")).toBe("settings");
+      window.sessionStorage.clear();
+
+      // When the rebuild does come, it alone reloads.
+      reload.mockClear();
+      accountStore.beginRestore();
+      accountStore.finishRestore("Restored again.");
+      accountStore.rebuilt();
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(RESTORE_RELOAD_WAIT_MS * 2);
+      expect(reload).toHaveBeenCalledTimes(1);
+      window.sessionStorage.clear();
+    } finally {
+      vi.useRealTimers();
       Object.defineProperty(window, "location", { configurable: true, value: location });
     }
   });
