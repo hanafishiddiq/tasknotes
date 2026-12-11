@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ListToolsResult,
+    PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
@@ -19,7 +19,7 @@ use tasknotes_core::ai_access;
 use tasknotes_core::audit::Interface;
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
-use crate::tools::{Context, ToolDef};
+use tasknotes_mcp::tools::ToolDef;
 
 /// How often a running server checks whether the day's backup is due, like
 /// the desktop.
@@ -27,15 +27,6 @@ const BACKUP_CHECK: Duration = Duration::from_secs(60 * 60);
 /// How often it looks for access and a database until both exist, so the
 /// first write of a short session still gets its backup. Opens nothing.
 const BACKUP_WAIT: Duration = Duration::from_secs(5);
-
-const INSTRUCTIONS: &str = "Tasknotes: the person's local Tasks, Lists and Notes. \
-Every tool answers with one JSON envelope {schema_version, ok, item | items + next_cursor | error}. \
-Changes name the revision you last read; a revision_conflict means someone else changed it, \
-so read again before retrying. A database_restored means the person restored a backup: \
-forget what you read and read again before changing anything. Removed is reversible: nothing is ever deleted. \
-Changing several items at once, or removing a List or Note Folder that holds anything, goes through \
-bulk_preview: it waits for the person to approve it in the Tasknotes app (you cannot approve it); \
-read its outcome with bulk_status.";
 
 pub struct Tasknotes {
     data_dir: PathBuf,
@@ -58,7 +49,7 @@ impl Tasknotes {
             data_dir,
             opening: Arc::new(Mutex::new(())),
             seen_epoch: Mutex::new(None),
-            tools: crate::tools::all(),
+            tools: tasknotes_mcp::tools::all(),
         }
     }
 
@@ -84,21 +75,19 @@ impl Tasknotes {
 
     /// Run one tool call to its envelope.
     fn run(&self, tool: &ToolDef, arguments: Option<Map<String, Value>>) -> Value {
-        match self.run_inner(tool, arguments) {
-            Ok(envelope) => envelope,
+        match self.open() {
+            Ok(store) => {
+                tasknotes_mcp::envelope(&store, tool, Value::Object(arguments.unwrap_or_default()))
+            }
             Err(error) => contract::failure(&error),
         }
     }
 
-    fn run_inner(
-        &self,
-        tool: &ToolDef,
-        arguments: Option<Map<String, Value>>,
-    ) -> Result<Value, CliError> {
+    /// The store for one call, once access and the Restore Epoch allow it.
+    fn open(&self) -> Result<TaskStore, CliError> {
         if !ai_access::is_authorized(&self.data_dir, Interface::Mcp) {
             return Err(not_trusted());
         }
-        let arguments = Value::Object(arguments.unwrap_or_default());
         // The core checks authorization again and refuses before the
         // database is opened, created or migrated.
         let store = {
@@ -110,7 +99,7 @@ impl Tasknotes {
             error => CliError::from(error),
         })?;
         self.require_same_data(&store)?;
-        tool.call(&Context { store: &store }, arguments)
+        Ok(store)
     }
 
     /// Refuse the first call after a restore, whatever it is, so the client
@@ -160,9 +149,7 @@ fn not_trusted() -> CliError {
 
 impl ServerHandler for Tasknotes {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("tasknotes", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        tasknotes_mcp::server_config()
     }
 
     async fn list_tools(

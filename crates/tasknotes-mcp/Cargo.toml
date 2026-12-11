@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Local Tasknotes MCP server over stdio: the shared core for trusted AI clients"
 
+[lib]
+name = "tasknotes_mcp"
+path = "src/lib.rs"
+
 [[bin]]
 name = "tasknotes-mcp"
 path = "src/main.rs"
@@ -11,11 +15,18 @@ path = "src/main.rs"
 [dependencies]
 tasknotes-core = { path = "../tasknotes-core" }
 tasknotes-cli = { path = "../tasknotes-cli" }
-rmcp = { version = "=3.5.1", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+# The model and the server's types (no transport): the tools and the remote
+# protocol also run inside a Durable Object (wasm).
+rmcp = { version = "=3.5.1", default-features = false, features = ["server"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "=1.2.3"
+base64 = "0.22"
+
+# The local stdio server.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rmcp = { version = "=3.5.1", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

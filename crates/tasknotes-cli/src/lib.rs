@@ -1,11 +1,18 @@
 //! `tasknotes`: a local, structured JSON command line over the shared core
 //! (ADR-0001). It holds no business rules: validation, revisions, Removed and
 //! Audit Entries all live in `tasknotes-core`. It never listens on a port.
+//!
+//! Inside a Durable Object (wasm) only what the MCP tools share is built:
+//! `contract` and `bulk`. Running the command line, its access file, Backups
+//! and exports are for a local data directory.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod access;
 mod args;
 pub mod bulk;
 pub mod contract;
+#[cfg(not(target_arch = "wasm32"))]
 mod data;
 mod notes;
 mod subtasks;
@@ -14,6 +21,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
 use tasknotes_core::ai_access;
 use tasknotes_core::audit::Interface;
 use tasknotes_core::pomodoro::HistoryRange;
@@ -26,18 +34,21 @@ use tasknotes_core::tasks::{
     TaskScope, TaskStore, TaskView, WorkStatus,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use access::Environment;
 use args::{Parsed, Spec, parse};
 use contract::CliError;
 
 /// What the process prints on stdout and exits with.
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Outcome {
     pub exit_code: i32,
     pub body: Value,
 }
 
 /// Shown at the terminal by `access grant`; the person types `allow`.
+#[cfg(not(target_arch = "wasm32"))]
 fn grant_prompt(interface: Interface) -> String {
     let through = match interface {
         Interface::Mcp => "MCP clients you set up to start tasknotes-mcp",
@@ -53,6 +64,7 @@ fn grant_prompt(interface: Interface) -> String {
 /// Run one command. `confirm` shows the person at the terminal a prompt and
 /// returns what they typed; it is only called on an interactive terminal,
 /// by `access grant` and `backup restore`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(
     args: &[OsString],
     env: &Environment,
@@ -79,6 +91,7 @@ pub fn run(
     outcome
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn dispatch(
     args: &[String],
     env: &Environment,
@@ -180,6 +193,7 @@ pub(crate) const USAGE: &str = "Usage: tasknotes [--data-dir DIR] \
 
 pub(crate) const NO_FLAGS: Spec = flags(&[], 0);
 
+#[cfg(not(target_arch = "wasm32"))]
 fn access_status(data_dir: &Path) -> Value {
     contract::success_item(json!({
         "cli": ai_access::is_authorized(data_dir, Interface::Cli),

@@ -501,6 +501,39 @@ impl TaskStore {
         })
     }
 
+    /// One AI call outside a command envelope, such as a remote MCP tool
+    /// (batch 6, Ticket 02): its writes nest in one transaction, and the rows
+    /// they touched reach the change feed as one entry named `name`, so every
+    /// copy sees what an agent changed. A call that writes nothing appends
+    /// nothing. Returns the call's own answer and the entry's sequence.
+    pub fn run_fed<T>(
+        &self,
+        name: &str,
+        call: impl FnOnce(&TaskStore) -> T,
+    ) -> Result<(T, Option<i64>), TaskError> {
+        if name.is_empty() || name.chars().count() > 60 {
+            return Err(TaskError::InvalidCommand(
+                "a fed call's name is 1–60 characters".into(),
+            ));
+        }
+        let now = current_millis()?;
+        self.in_one_command(|| {
+            self.write(|tx| {
+                prune(tx, now)?;
+                tx.execute("UPDATE feed_state SET capturing = 1 WHERE id = 1", ())?;
+                let answer = call(self);
+                tx.execute("UPDATE feed_state SET capturing = 0 WHERE id = 1", ())?;
+                let rows = drain_capture(tx)?;
+                let seq = if rows.is_empty() {
+                    None
+                } else {
+                    Some(append(tx, now, name, None, self, &rows)?)
+                };
+                Ok((answer, seq))
+            })
+        })
+    }
+
     /// One command's writes on one connection, so they nest in its
     /// transaction. A Durable Object has only the one storage already.
     fn in_one_command<T>(&self, f: impl FnOnce() -> Result<T, TaskError>) -> Result<T, TaskError> {

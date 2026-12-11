@@ -534,3 +534,67 @@ fn a_file_restore_keeps_the_feed_moving_forward_and_every_reader_rebuilds() {
     let first = new_task(&w.desktop, "Synthetic ignored", "f-3");
     assert_eq!(first["title"], "Synthetic after too");
 }
+
+/// Batch 6, Ticket 02: a remote MCP tool is not a command envelope, yet its
+/// change must reach every copy. `run_fed` feeds it as one entry under the
+/// tool's name and the AI interface; a call that changes nothing adds none.
+#[test]
+fn an_ai_call_outside_an_envelope_is_fed_as_one_entry() {
+    use tasknotes_core::tasks::CreateTask;
+    let w = world();
+    let ((made, also), seq) = w
+        .mcp
+        .run_fed("task_create", |store| {
+            let made = store.create_task(CreateTask {
+                title: "Synthetic by an agent".into(),
+                description: String::new(),
+            });
+            let also = store.create_task(CreateTask {
+                title: "Synthetic second".into(),
+                description: String::new(),
+            });
+            (made, also)
+        })
+        .unwrap();
+    let (made, also) = (made.unwrap(), also.unwrap());
+    assert_eq!(seq, Some(1));
+    let fed = entries(&w.desktop, 0);
+    assert_eq!(fed.len(), 1);
+    assert_eq!(
+        (
+            fed[0].command.as_str(),
+            fed[0].interface.as_str(),
+            fed[0].client_change_id.as_deref()
+        ),
+        ("task_create", "mcp", None)
+    );
+    let tasks: Vec<&str> = rows_of(&fed[0], "tasks")
+        .iter()
+        .map(|row| row.row.as_ref().unwrap()["id"].as_str().unwrap())
+        .collect();
+    assert!(tasks.contains(&made.id.as_str()) && tasks.contains(&also.id.as_str()));
+
+    // A read changes nothing and feeds nothing.
+    let (listed, seq) = w
+        .mcp
+        .run_fed("task_get", |store| store.get_task(&made.id))
+        .unwrap();
+    assert!(listed.unwrap().is_some());
+    assert_eq!(seq, None);
+    // A refusal worth keeping (a stale revision) feeds its audit entry, as a
+    // refused command does; the feed stays gap-free.
+    let (refused, seq) = w
+        .mcp
+        .run_fed("task_change", |store| {
+            store.change_task(tasknotes_core::tasks::ChangeTask {
+                id: made.id.clone(),
+                expected_revision: 99,
+                status: Some(tasknotes_core::tasks::WorkStatus::InProgress),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    assert!(refused.is_err());
+    assert_eq!(seq, Some(2));
+    assert_eq!(entries(&w.desktop, 0).len(), 2);
+}
