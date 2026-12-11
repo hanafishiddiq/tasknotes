@@ -6,13 +6,33 @@
 //! to that key's own Account, whose Durable Object answers it
 //! (`tasknotes_mcp::remote`) under the interface `mcp`, or `cli` when asked.
 //! A browser page from another origin is refused, as the protocol requires.
+//!
+//! `POST /cli` is the `tasknotes` command line with an Agent Key: the same
+//! door, always the interface `cli`; the Account runs the command
+//! (`tasknotes_cli::run_in_account`) and sends back its outcome.
 
+use tasknotes_core::audit::Interface;
 use worker::*;
 
 use crate::sign_in::{self, SignedIn, bearer};
 use crate::{forwarded, refuse};
 
 pub async fn serve(req: Request, env: &Env) -> Result<Response> {
+    agent_door(req, env, "mcp", None).await
+}
+
+pub async fn serve_cli(req: Request, env: &Env) -> Result<Response> {
+    agent_door(req, env, "cli", Some(Interface::Cli)).await
+}
+
+/// An Agent Key's request, sent to `route` of its own Account, as
+/// `interface` when given.
+async fn agent_door(
+    req: Request,
+    env: &Env,
+    route: &str,
+    interface: Option<Interface>,
+) -> Result<Response> {
     if req.method() != Method::Post {
         // No stream to open and no session to end.
         let headers = Headers::new();
@@ -27,7 +47,7 @@ pub async fn serve(req: Request, env: &Env) -> Result<Response> {
     if !bearer(&req).is_some_and(|token| token.starts_with("tnk_")) {
         return unauthorized();
     }
-    let signed: SignedIn = match sign_in::signed_in(&req, env).await? {
+    let mut signed: SignedIn = match sign_in::signed_in(&req, env).await? {
         Some(Ok(signed)) if signed.agent_key.is_some() => signed,
         Some(Ok(_)) | None => return unauthorized(),
         Some(Err(refusal)) => return Ok(refusal),
@@ -35,7 +55,13 @@ pub async fn serve(req: Request, env: &Env) -> Result<Response> {
     let stub = env
         .durable_object("ACCOUNT")?
         .get_by_name(&signed.account_id)?;
-    let url = format!("https://account.internal/v1/db/{}/mcp", signed.account_id);
+    if let Some(interface) = interface {
+        signed.interface = interface;
+    }
+    let url = format!(
+        "https://account.internal/v1/db/{}/{route}",
+        signed.account_id
+    );
     stub.fetch_with_request(forwarded(&req, &signed, &url)?)
         .await
 }

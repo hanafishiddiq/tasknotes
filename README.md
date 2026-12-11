@@ -88,6 +88,15 @@ Sign-in (Ticket 02, ADR 0017) is Google's:
 
 `POST /mcp` is the remote MCP (ADR 0018): stateless Streamable HTTP with the local `tasknotes-mcp`'s own tools, schemas and envelopes, for protocol versions 2024-11-05 to 2026-07-28. Only an Agent Key opens it. Claude Code: `claude mcp add --transport http tasknotes <origin>/mcp --header "Authorization: Bearer tnk_…"`; claude.ai: a custom connector with the API key sent as `Authorization: Bearer`. A tool's change reaches the change feed like a command, and the first call through a key after a Restore answers `database_restored`.
 
+**The CLI and the stdio MCP with an Agent Key** are thin clients of the Account (ADR 0018). Each takes the key from `TASKNOTES_AGENT_KEY`, or else from the system keychain. It takes the Account's address from `TASKNOTES_URL`: `https://` only, or plain `http://` to the loopback address for tests.
+- On macOS, store the key with `security add-generic-password -s tasknotes -a agent-key -w`, which asks for it, so it never lands in the shell history. On Linux the Secret Service holds it: `secret-tool store --label="Tasknotes Agent Key" service tasknotes account agent-key`.
+- `tasknotes` keeps its commands and JSON output. It sends each command to `POST /cli` (an Agent Key only, always the interface `cli`), where the Account runs it on its own database.
+  - `export` writes the Account's export here, without Notes excluded from AI.
+  - `backup` points to the Account's own Snapshots.
+  - `access grant` and `access revoke` point to Agent Keys.
+- `tasknotes-mcp` passes each JSON-RPC message to `POST /mcp`. Neither program keeps a copy of the data.
+- Until the owner's data moves into the Account (Ticket 03), a data directory named with `--data-dir` or `TASKNOTES_DATA_DIR` still means the local database, and with no Agent Key both programs work locally as before (owner's decision, 2026-12-11).
+
 An Agent Key (`Authorization: Bearer tnk_…`) acts as the interface `mcp`, or `cli` when the request says `X-Tasknotes-Interface: cli`, never as the person's own window. It reaches its own Account only, and a revoked key is refused at once. Keys travel in that header only, never in an address.
 
 The API tests build the Worker with `--features dev-token`, which also takes a bearer token equal to `TASKNOTES_DEV_TOKEN` in a local `.dev.vars` (never committed) with any interface, to reach a fresh database per test. A normal build has no such code.
@@ -118,7 +127,7 @@ A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}
 Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo install worker-build --version 0.9.0`) and Node.js.
 
 ```bash
-cd crates/tasknotes-worker && npm install && npm test   # the API, sign-in, MCP, Admin and limits, in wrangler dev
+cd crates/tasknotes-worker && npm install && npm test   # the API, sign-in, MCP, Admin, limits, and the CLI and MCP suites as thin clients, in wrangler dev
 npm run bench                                          # the 5,000-Task numbers, in wrangler dev
 cd ../tasknotes-do-harness && npm install && npm test   # the core inside a Durable Object, compared with a file
 ```

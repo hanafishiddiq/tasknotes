@@ -75,6 +75,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if path == "/mcp" {
         return mcp::serve(req, &env).await;
     }
+    if path == "/cli" {
+        return mcp::serve_cli(req, &env).await;
+    }
     if path == "/privacy" {
         return admin::privacy(&env);
     }
@@ -88,8 +91,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let ["v1", "db", id, rest @ ..] = parts.as_slice() else {
         return refuse(404, "not_found", "No such address");
     };
-    // The remote MCP's one door is `/mcp`.
-    let Some(route) = Route::of(rest).filter(|route| *route != Route::Mcp) else {
+    // The remote MCP's one door is `/mcp`, the CLI's `/cli`.
+    let Some(route) = Route::of(rest).filter(|route| !matches!(route, Route::Mcp | Route::Cli))
+    else {
         return refuse(404, "not_found", "No such address");
     };
     if !valid_account_id(id) {
@@ -229,6 +233,8 @@ enum Route<'a> {
     Import,
     /// The remote MCP, reached through `/mcp` only.
     Mcp,
+    /// The CLI with an Agent Key, reached through `/cli` only.
+    Cli,
     #[cfg(feature = "panic-probe")]
     Panic,
 }
@@ -247,6 +253,7 @@ impl<'a> Route<'a> {
             ["snapshots", snapshot, "restore"] => Self::Restore(snapshot),
             ["import"] => Self::Import,
             ["mcp"] => Self::Mcp,
+            ["cli"] => Self::Cli,
             #[cfg(feature = "panic-probe")]
             ["panic"] => Self::Panic,
             _ => return None,
@@ -742,12 +749,33 @@ impl Account {
             .ok()
             .and_then(|q| q.private)
             .unwrap_or(false);
+        match self.export_document(account, store, private).await? {
+            Ok(document) => {
+                let headers = Headers::new();
+                headers.set("Content-Type", "application/json")?;
+                headers.set(
+                    "Content-Disposition",
+                    "attachment; filename=\"tasknotes-export.json\"",
+                )?;
+                Ok(Response::from_bytes(document)?.with_headers(headers))
+            }
+            Err(error) => refused(&error),
+        }
+    }
+
+    /// The JSON export, every image read from R2 into it.
+    async fn export_document(
+        &self,
+        account: &str,
+        store: &TaskStore,
+        private: bool,
+    ) -> Result<std::result::Result<Vec<u8>, TaskError>> {
         let files = self.files()?;
         let mut bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for _round in 0..3 {
             let images = match store.list_task_images() {
                 Ok(images) => images,
-                Err(error) => return refused(&error),
+                Err(error) => return Ok(Err(error)),
             };
             for image in images {
                 if bytes.contains_key(&image.id) {
@@ -760,20 +788,11 @@ impl Account {
                 }
             }
             match store.export_json(private, &|id| bytes.get(id).cloned()) {
-                Ok(document) => {
-                    let headers = Headers::new();
-                    headers.set("Content-Type", "application/json")?;
-                    headers.set(
-                        "Content-Disposition",
-                        "attachment; filename=\"tasknotes-export.json\"",
-                    )?;
-                    return Ok(Response::from_bytes(document)?.with_headers(headers));
-                }
                 Err(TaskError::TaskImageElsewhere) => continue,
-                Err(error) => return refused(&error),
+                done => return Ok(done),
             }
         }
-        refused(&TaskError::TaskImageElsewhere)
+        Ok(Err(TaskError::TaskImageElsewhere))
     }
 
     async fn command(&self, mut req: Request, store: &TaskStore) -> Result<Response> {
@@ -810,6 +829,81 @@ impl Account {
     /// day's Snapshot is taken before one, and the first call through a key
     /// after a Restore is refused with `database_restored`, as the local
     /// server refuses the first call after one.
+    /// One `tasknotes` command from a CLI with an Agent Key: `{"args": […]}`
+    /// runs it here as the local CLI would, and `{"export": true}` sends the
+    /// JSON export for the CLI to write. The answer is its outcome,
+    /// `{exit_code, body}`, whatever the command's own result.
+    async fn cli(&self, mut req: Request, account: &str, store: &TaskStore) -> Result<Response> {
+        if req.headers().get(KEY_ID_HEADER)?.is_none() {
+            return refuse(
+                403,
+                "not_trusted",
+                "The Tasknotes CLI takes an Agent Key only",
+            );
+        }
+        let body = req.bytes().await?;
+        if body.len() > ENVELOPE_MAX {
+            return refuse(413, "invalid_input", "The command is too large");
+        }
+        #[derive(serde::Deserialize)]
+        struct Call {
+            args: Option<Vec<String>>,
+            #[serde(default)]
+            export: bool,
+        }
+        let call: Call = match serde_json::from_slice(&body) {
+            Ok(call) => call,
+            Err(_) => return refuse(400, "invalid_input", "Not a Tasknotes CLI request"),
+        };
+        let outcome = match (call.args, call.export) {
+            (None, true) => match self.export_document(account, store, false).await? {
+                Ok(document) => match serde_json::from_slice(&document) {
+                    Ok(body) => tasknotes_cli::Outcome { exit_code: 0, body },
+                    Err(error) => return Err(Error::RustError(error.to_string())),
+                },
+                Err(error) => cli_failure(error),
+            },
+            (Some(args), false) => {
+                if tasknotes_cli::writes(&args) {
+                    if let Err(wait) = self
+                        .write_limit
+                        .borrow_mut()
+                        .hit("writes", Date::now().as_millis() as i64)
+                    {
+                        return rate_limited(wait);
+                    }
+                    if let Some(full) = self.over_quota(&req, store, body.len()) {
+                        return full;
+                    }
+                    self.daily_snapshot(account).await;
+                }
+                // Named as the matching MCP tool is, for the feed.
+                let name = match args.as_slice() {
+                    [noun, verb, ..] => format!("{noun}_{verb}").replace('-', "_"),
+                    _ => String::new(),
+                };
+                let name = if (1..=60).contains(&name.chars().count()) {
+                    name
+                } else {
+                    "cli".to_owned()
+                };
+                match store.run_fed(&name, |store| tasknotes_cli::run_in_account(store, &args)) {
+                    Ok((outcome, seq)) => {
+                        if seq.is_some() {
+                            self.send_new_entries();
+                        }
+                        outcome
+                    }
+                    Err(error) => cli_failure(error),
+                }
+            }
+            _ => return refuse(400, "invalid_input", "Not a Tasknotes CLI request"),
+        };
+        let headers = Headers::new();
+        headers.set("Content-Type", "application/json")?;
+        Ok(Response::ok(serde_json::to_string(&outcome)?)?.with_headers(headers))
+    }
+
     async fn mcp(&self, mut req: Request, account: &str, store: &TaskStore) -> Result<Response> {
         let Some(key_id) = req.headers().get(KEY_ID_HEADER)? else {
             return refuse(403, "not_trusted", "Tasknotes MCP takes an Agent Key only");
@@ -1139,6 +1233,15 @@ fn writes(body: &[u8], tools: &[tasknotes_mcp::tools::ToolDef]) -> bool {
         })
 }
 
+/// A refusal as the CLI shows it.
+fn cli_failure(error: TaskError) -> tasknotes_cli::Outcome {
+    let error = tasknotes_cli::contract::CliError::from(error);
+    tasknotes_cli::Outcome {
+        exit_code: error.exit_code(),
+        body: tasknotes_cli::contract::failure(&error),
+    }
+}
+
 /// The Agent Key's name the Worker set (base64url), for an AI request.
 fn agent_key_of(req: &Request) -> Option<String> {
     let encoded = req.headers().get(KEY_HEADER).ok().flatten()?;
@@ -1225,7 +1328,7 @@ impl DurableObject for Account {
             return rate_limited(wait);
         }
         if changes
-            && route != Route::Mcp
+            && !matches!(route, Route::Mcp | Route::Cli)
             && let Err(wait) = self.write_limit.borrow_mut().hit("writes", now)
         {
             return rate_limited(wait);
@@ -1256,6 +1359,9 @@ impl DurableObject for Account {
             }
             (Method::Post, Route::Commands) => self.command(req, &store).await,
             (Method::Post, Route::Mcp) => self.mcp(req, &account, &store).await,
+            (Method::Post, Route::Cli) if interface == Interface::Cli => {
+                self.cli(req, &account, &store).await
+            }
             (Method::Post, Route::Images) => self.add_image(req, &account, &store).await,
             (Method::Get, Route::Export) => self.export(&req, &account, &store).await,
             (Method::Post, Route::Restore(id)) => self.restore(&account, id, &store).await,

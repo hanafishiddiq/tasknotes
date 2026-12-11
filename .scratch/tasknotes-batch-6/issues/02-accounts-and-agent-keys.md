@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. The owner creates the Google OAuth client and approves the first deploy (see Owner steps).
 
-**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code), C (Agent Keys, the key's name in the audit), D (the remote MCP at `/mcp`) and E (Admin, Account Deletion, `/privacy`, quotas, rate limits) are done; see Comments.
+**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code), C (Agent Keys, the key's name in the audit), D (the remote MCP at `/mcp`), E (Admin, Account Deletion, `/privacy`, quotas, rate limits) and F (the CLI and stdio MCP as thin clients) are done; see Comments. Retiring the local mode and `access grant` moved to Ticket 03 (owner, 2026-12-11).
 
 ## Acceptance criteria
 
@@ -158,4 +158,38 @@ Step C, Agent Keys (ADR 0018):
   - Core: `tests/directory.rs` (+2 tests, 12 in all), `tests/limits.rs` (2) and `tests/task_images.rs` (+1).
   - Worker: `test/admin.test.mjs` (5) and `test/limits.test.mjs` (4).
   - Five deliberate breaks each turned tests red: Admin open to any signed-in person; no quota check; the database kept on erase; R2 kept on erase; no per-address limit.
+
+### 2026-12-11 · Step F: the CLI and the stdio MCP as thin clients
+
+- **Owner's decision (🔴, 2026-12-11), recorded as a change to this ticket:** "two modes until Ticket 03".
+  - The spec retires `ai_access` and `tasknotes access grant` here. The owner's real data (127 Tasks) stays in the local database until Ticket 03 moves it, and a build installed in between must not cut Claude off from it.
+  - So a data directory named outright (`--data-dir` or `TASKNOTES_DATA_DIR`) is still the local database, and with no Agent Key both programs work locally as before.
+  - With a key and no data directory named, they use the Account. Retiring the local mode moved to Ticket 03's criteria.
+- **The key and the address:** `TASKNOTES_AGENT_KEY`, or else the system keychain (macOS Keychain or the Secret Service: service `tasknotes`, account `agent-key`; Windows Credential Manager comes with Ticket 06).
+  - The address is `TASKNOTES_URL`: `https://` only, or plain `http://` to the loopback address for tests.
+  - The key goes only in the `Authorization` header and is never printed (`tasknotes_cli::remote`).
+- **`tasknotes`** keeps every command and its JSON envelope by construction: it sends `{"args": […]}` to `POST /cli`, and the Account runs `tasknotes_cli::run_in_account`, the same code as a local run, on its own database.
+  - `/cli` takes an Agent Key only and is always the interface `cli`. The database's own address has no CLI door.
+  - A write goes through the write limit, the quota and the day's Snapshot, and reaches the change feed (`run_fed`). Reads (`list`, `get`, `history`, `notes`, `tasks`, `options`, `status`) skip the write limit, but count as AI requests like every CLI call.
+  - `export json|markdown --out` writes the Account's JSON export here, through the core's own writer (`write_received_export`). It never holds a Note excluded from AI, and an existing destination is refused before anything is sent.
+  - `backup` points to the Account's daily Snapshots on the website.
+  - `access status` names the Account and where the key came from. `access grant` and `access revoke` answer `uses_agent_key` (exit 5) with a message about Agent Keys.
+- **`tasknotes-mcp`** passes each JSON-RPC line to `POST /mcp`. It sets the protocol version from `initialize` and, from 2026-07-28, `Mcp-Method` and `Mcp-Name`. A refusal by the Worker (no key, 429, 507) becomes a JSON-RPC error for that request.
+- **A gap found by the thin client:** the remote `/mcp` answered a message without `"jsonrpc": "2.0"`, which the local server refuses. It now answers 400 with -32600, tested in `tests/remote.rs`.
+- **Audit:** a CLI change is recorded with the Account, the interface `cli` and the key's name. `audit list` shows them; `task_history` lists Progress Entries, which name nobody, as step C decided.
+- **The existing suites against `wrangler dev`:** `test/thin.test.mjs` runs `cargo test` for `tasknotes-cli` and `tasknotes-mcp` with `TASKNOTES_TEST_URL`. Each test gets a fresh synthetic Account and its own Agent Key, made through the fake Google sign-in.
+  - **CLI:** 28 of its 70 integration tests run against the Account.
+  - **MCP:** 22 of its 58 run against it, 18 through the stdio bridge and 4 that test the protocol in-process.
+  - **The rest return early (`local_only`):**
+    - tests of the local file itself: the access file, Backups, SQLite locks and upgrades;
+    - tests seeded through the desktop's store on that file.
+    - What those rules do inside an Account is covered by the core's suite inside Durable Objects and the Worker tests, such as the ported privacy tests.
+- **Evidence:**
+  - `test/thin.test.mjs`: 5 tests. The two suites, plus three direct checks:
+    - the audit, `access`, `backup`, and the quota (a write refused with `quota_exceeded`, a read still answered);
+    - the export without excluded Notes, never overwriting;
+    - `/cli` refusing no key, a website session, a wrong key, and the database address; the client refusing a non-key and a plain-HTTP remote address.
+  - Unit tests: `tasknotes_cli::remote` (3), the bridge (2), core Base64 (1).
+  - Three deliberate breaks each turned tests red: `/cli` not forcing the interface `cli`, CLI writes not counted, the export asking for excluded Notes.
+  - Suites: core 538 and the conformance report, 354 inside Durable Objects, Worker 44, CLI 74, MCP 61, e2e 8, bench 3, Tauri 92. Wasm is 1.0 MB gzip, under the 3 MB budget.
 
