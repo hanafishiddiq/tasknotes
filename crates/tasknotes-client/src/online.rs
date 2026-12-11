@@ -77,12 +77,11 @@ impl Online {
         parse(self.call("GET", &path, None)?)
     }
 
-    /// Restores a Snapshot over the Account (a Pre-restore one is kept
-    /// first); every copy rebuilds.
-    pub fn restore(&self, id: &str) -> Result<(), RemoteError> {
+    /// Restores a Snapshot over the Account; every copy rebuilds. Answers
+    /// the Pre-restore Snapshot kept first.
+    pub fn restore(&self, id: &str) -> Result<SnapshotEntry, RemoteError> {
         let path = self.db(&format!("snapshots/{}/restore", query_value(id)));
-        self.call("POST", &path, Some(Vec::new()))?;
-        Ok(())
+        field(self.call("POST", &path, Some(Vec::new()))?, "pre_restore")
     }
 
     /// The JSON export, with images; `private` adds the Notes excluded from

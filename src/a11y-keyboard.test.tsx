@@ -292,7 +292,7 @@ describe("focus when an inline question closes", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Settings" }));
-    const restore = (await screen.findAllByRole("button", { name: /^Restore the backup/ }))[1];
+    const restore = (await screen.findAllByRole("button", { name: /^Restore the Snapshot/ }))[1];
     await user.click(restore);
     return { user, restore };
   }
@@ -302,17 +302,25 @@ describe("focus when an inline question closes", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
-  it("goes back to the backup's Restore button on Cancel", async () => {
+  it("goes back to the Snapshot's Restore button on Cancel", async () => {
     const { user, restore } = await askToRestore();
     await user.keyboard("{Enter}");
-    expect(screen.queryByRole("button", { name: "Replace and restore" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     expect(restore).toHaveFocus();
   });
 
-  it("goes back to the backup's Restore button when the restore is refused", async () => {
-    world.refuse.set("restore_backup", "Synthetic refusal");
+  it("opens in Settings after the reload a restore made there brought, once", async () => {
+    window.sessionStorage.setItem("tasknotes.open-after-reload", "settings");
+    render(<App />);
+    expect(await screen.findByRole("list", { name: "Snapshots" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(window.sessionStorage.getItem("tasknotes.open-after-reload")).toBeNull();
+  });
+
+  it("goes back to the Snapshot's Restore button when the restore is refused", async () => {
+    world.refuse.set("restore_snapshot", "Synthetic refusal");
     const { user, restore } = await askToRestore();
-    await user.click(screen.getByRole("button", { name: "Replace and restore" }));
+    await user.click(screen.getByRole("button", { name: "Restore" }));
     await screen.findByRole("alert");
     await waitFor(() => expect(restore).toHaveFocus());
   });

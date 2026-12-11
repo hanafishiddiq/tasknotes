@@ -489,7 +489,7 @@ impl Account {
                     .strip_prefix(&prefix)
                     .and_then(|name| name.strip_suffix(".json"));
                 if let Some(entry) = id.and_then(SnapshotEntry::parse) {
-                    entries.push(entry);
+                    entries.push(entry.with_size(object.size()));
                 }
             }
             if !page.truncated() {
@@ -561,6 +561,10 @@ impl Account {
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body.bytes().await?) else {
             return refused(&TaskError::SnapshotNotUsable);
         };
+        let snapshot = match self.current_snapshot(snapshot).await? {
+            Ok(snapshot) => snapshot,
+            Err(refusal) => return Ok(refusal),
+        };
         if let Err(error) = store.check_restorable(&snapshot) {
             return refused(&error);
         }
@@ -584,6 +588,94 @@ impl Account {
         }
     }
 
+    /// `snapshot` under the current schema: itself when it is, else brought
+    /// forward through the migrations (ADR 0020, batch 6 Ticket 08) in a
+    /// new Durable Object of its own, since this Account's database cannot
+    /// hold a second schema. That one is erased once it answers. A refusal
+    /// is answered as the core gives it.
+    async fn current_snapshot(
+        &self,
+        snapshot: Snapshot,
+    ) -> Result<std::result::Result<Snapshot, Response>> {
+        match snapshot.is_current() {
+            Ok(true) => return Ok(Ok(snapshot)),
+            Ok(false) => {}
+            Err(error) => return Ok(Err(refused(&error)?)),
+        }
+        let body = serde_json::to_string(&snapshot).map_err(|e| Error::RustError(e.to_string()))?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_body(Some(JsValue::from_str(&body)));
+        let stub = self
+            .env
+            .durable_object("ACCOUNT")?
+            .unique_id()?
+            .get_stub()?;
+        let mut answer = stub
+            .fetch_with_request(Request::new_with_init(
+                "https://account.internal/internal/bring-forward",
+                &init,
+            )?)
+            .await?;
+        let status = answer.status_code();
+        let bytes = answer.bytes().await?;
+        if status != 200 {
+            let headers = Headers::new();
+            headers.set("Content-Type", "application/json")?;
+            return Ok(Err(Response::from_bytes(bytes)?
+                .with_status(status)
+                .with_headers(headers)));
+        }
+        match serde_json::from_slice(&bytes) {
+            Ok(current) => Ok(Ok(current)),
+            Err(_) => Ok(Err(unavailable(
+                "The Snapshot could not be brought forward",
+            )?)),
+        }
+    }
+
+    /// `POST /internal/bring-forward`, answered only by a new Durable
+    /// Object the Worker made for it (`current_snapshot`): the Snapshot in
+    /// the body under the current schema. It refuses if it holds anything,
+    /// and afterwards holds nothing again.
+    async fn bring_forward(&self, mut req: Request) -> Result<Response> {
+        if self.holds_tables()? {
+            return refuse(409, "invalid_input", "This database is in use");
+        }
+        let body = req.bytes().await?;
+        let outcome = match serde_json::from_slice::<Snapshot>(&body) {
+            Ok(snapshot) => {
+                let storage: JsValue = self.state.storage().as_raw().into();
+                tasknotes_core::snapshot::bring_forward_on_durable_object(storage, &snapshot)
+            }
+            Err(_) => Err(TaskError::SnapshotNotUsable),
+        };
+        self.state.storage().delete_all().await?;
+        match outcome {
+            Ok(current) => Response::from_json(&current),
+            Err(error) => refused(&error),
+        }
+    }
+
+    /// Whether any table of ours is in this database.
+    fn holds_tables(&self) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Left {
+            tables: i64,
+        }
+        let left: Left = self
+            .state
+            .storage()
+            .sql()
+            .exec(
+                "SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table'
+                 AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+                None,
+            )?
+            .one()?;
+        Ok(left.tables != 0)
+    }
+
     /// Loads a Snapshot into an Account that holds nothing yet; its images'
     /// bytes follow with `PUT images/<id>`.
     async fn import(&self, mut req: Request, store: &TaskStore) -> Result<Response> {
@@ -596,6 +688,10 @@ impl Account {
         }
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body) else {
             return refused(&TaskError::SnapshotNotUsable);
+        };
+        let snapshot = match self.current_snapshot(snapshot).await? {
+            Ok(snapshot) => snapshot,
+            Err(refusal) => return Ok(refusal),
         };
         match store.load_snapshot_into_empty(&snapshot) {
             Ok(()) => {
@@ -1066,21 +1162,7 @@ impl Account {
         self.state.storage().delete_all().await?;
         // Proof that the database is gone, not only its keys: no table of
         // ours is left.
-        #[derive(Deserialize)]
-        struct Left {
-            tables: i64,
-        }
-        let left: Left = self
-            .state
-            .storage()
-            .sql()
-            .exec(
-                "SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table'
-                 AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
-                None,
-            )?
-            .one()?;
-        if left.tables != 0 {
+        if self.holds_tables()? {
             self.erasing.set(false);
             return unavailable("The Account's database could not all be erased; try again");
         }
@@ -1289,6 +1371,7 @@ impl DurableObject for Account {
             return match rest.split('/').collect::<Vec<_>>().as_slice() {
                 [account, "usage"] => self.usage(account).await,
                 [account, "erase"] if req.method() == Method::Post => self.erase(account).await,
+                ["bring-forward"] if req.method() == Method::Post => self.bring_forward(req).await,
                 _ => refuse(404, "not_found", "No such address"),
             };
         }

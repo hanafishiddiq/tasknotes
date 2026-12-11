@@ -135,6 +135,53 @@ describe("the Account's notices in the Task view", () => {
     }
   });
 
+  it("waits for a restore made here, then reloads into Settings once this Mac's copy has rebuilt", async () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...location, reload } });
+    try {
+      call.mockImplementation(async (command) => (command === "account_state" ? state() : null));
+      render(<AccountGate><p>The app</p></AccountGate>);
+      await screen.findByText("The app");
+      // The copy rebuilt before the restore's answer arrived: wait for it.
+      accountStore.beginRestore();
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).not.toHaveBeenCalled();
+      accountStore.finishRestore("Your Account was restored to the Snapshot from Dec 9.");
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      const fresh = await import("./lib/account-api");
+      expect(fresh.accountStore.get().notices.map((n) => n.text)).toEqual([
+        "Your Account was restored to the Snapshot from Dec 9.",
+      ]);
+      // The window comes back where the restore was asked for, once.
+      expect(fresh.takeOpenAfterReload()).toBe("settings");
+      expect(fresh.takeOpenAfterReload()).toBeNull();
+
+      // The answer first: the reload waits for the copy's rebuild.
+      reload.mockClear();
+      accountStore.beginRestore();
+      accountStore.finishRestore("Restored again.");
+      expect(reload).not.toHaveBeenCalled();
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      expect((await import("./lib/account-api")).takeOpenAfterReload()).toBe("settings");
+
+      // A refused restore changes nothing, and a later rebuild reloads as before.
+      reload.mockClear();
+      accountStore.beginRestore();
+      accountStore.finishRestore(null);
+      expect(reload).not.toHaveBeenCalled();
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      expect((await import("./lib/account-api")).takeOpenAfterReload()).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: location });
+    }
+  });
+
   it("offers the data from before Accounts until it is moved", async () => {
     accountStore.setState(state({ canMove: true }));
     const open = vi.fn();

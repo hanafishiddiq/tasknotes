@@ -259,6 +259,81 @@ fn the_copy_follows_the_account_and_another_clients_change_shows_within_a_second
 }
 
 #[test]
+fn a_restore_from_the_mac_keeps_a_pre_restore_snapshot_and_every_copy_rebuilds() {
+    let Some(origin) = origin() else { return };
+    let mac = sign_in(&origin, &person("restore"));
+    let online = Online::new(&origin, &mac.account.id, &mac.token);
+    let dir = tempfile::tempdir().unwrap();
+    let (session, events) = session(&origin, &mac, dir.path());
+    let other = tempfile::tempdir().unwrap();
+    let (laptop, laptop_events) = self::session(&origin, &mac, other.path());
+    let task = session
+        .change(
+            ChangeKind::Edit,
+            "create_task",
+            json!({"title": "Synthetic before", "description": ""}),
+        )
+        .unwrap();
+    assert!(eventually(Duration::from_secs(20), || session
+        .status()
+        .pending
+        == 0));
+    let taken = online.take_snapshot().unwrap();
+    session
+        .change(
+            ChangeKind::Edit,
+            "update_task",
+            json!({"id": task["id"], "title": "Synthetic after", "description": "",
+                   "expectedRevision": task["revision"]}),
+        )
+        .unwrap();
+    assert!(eventually(Duration::from_secs(20), || session
+        .status()
+        .pending
+        == 0));
+
+    // Listed newest first by the caller, each with its size.
+    let listed = online.snapshots().unwrap();
+    assert!(
+        listed.iter().all(|s| s.size_bytes.is_some_and(|n| n > 0)),
+        "{listed:?}"
+    );
+
+    let rebuilt = |heard: &Events| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| *e == Event::Rebuilt)
+            .count()
+    };
+    let built_before = [rebuilt(&events), rebuilt(&laptop_events)];
+    let pre = online.restore(&taken.id).unwrap();
+    assert_eq!(pre.kind, tasknotes_core::snapshot::SnapshotKind::PreRestore);
+    assert!(online.snapshots().unwrap().iter().any(|s| s.id == pre.id));
+    let id = task["id"].as_str().unwrap().to_owned();
+    // This Mac's copy and the other one both rebuild through the resync.
+    for ((copy, heard), before) in [(&session, &events), (&laptop, &laptop_events)]
+        .into_iter()
+        .zip(built_before)
+    {
+        assert!(
+            eventually(Duration::from_secs(20), || {
+                rebuilt(heard) > before
+                    && copy
+                        .store()
+                        .get_task(&id)
+                        .unwrap()
+                        .is_some_and(|t| t.title == "Synthetic before")
+            }),
+            "the copy rebuilt"
+        );
+    }
+    laptop.close();
+    session.close();
+}
+
+#[test]
 fn a_copy_built_again_from_the_account_matches_it() {
     let Some(origin) = origin() else { return };
     let mac = sign_in(&origin, &person("rebuild"));
