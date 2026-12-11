@@ -344,6 +344,127 @@ test("signing out ends that session only", async () => {
   assert.equal((await fetch(`${base}/v1/me`, { headers: withSession(other) })).status, 200);
 });
 
+const sha256hex = (text) => createHash("sha256").update(text).digest("hex");
+
+async function json(path, { method = "GET", headers = {}, body } = {}) {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: response.status, json: await response.json() };
+}
+
+async function myId(session) {
+  return (await json("/v1/me", { headers: withSession(session) })).json.account.id;
+}
+
+test("the Mac app signs in through the website and trades a one-time code for a device session", async () => {
+  const verifier = randomBytes(32).toString("hex");
+  const start = await fetch(`${base}/signin?port=51234&challenge=${sha256hex(verifier)}`, { redirect: "manual" });
+  assert.equal(start.status, 302);
+  const toGoogle = new URL(start.headers.get("location"));
+  const back = await callback(await googleAnswers(toGoogle, people.operator), cookiesOf(start).tn_signin);
+  assert.equal(back.status, 302, await back.clone().text());
+  // The code goes to the app's loopback port; no cookie is left here.
+  const toApp = new URL(back.headers.get("location"));
+  assert.equal(`${toApp.protocol}//${toApp.host}${toApp.pathname}`, "http://127.0.0.1:51234/");
+  const code = toApp.searchParams.get("code");
+  assert.match(code, /^tnc_[0-9a-f]{64}$/);
+  assert.equal(cookiesOf(back).tn_session, undefined);
+
+  // Another program that caught the code cannot use it.
+  const stolen = await json("/v1/device/session", { method: "POST", body: { code, verifier: "a guess" } });
+  assert.equal(stolen.status, 400);
+  const traded = await json("/v1/device/session", { method: "POST", body: { code, verifier } });
+  assert.equal(traded.status, 200, JSON.stringify(traded.json));
+  assert.match(traded.json.token, /^tns_[0-9a-f]{64}$/);
+  assert.equal(traded.json.account.email, "operator@example.test");
+  const again = await json("/v1/device/session", { method: "POST", body: { code, verifier } });
+  assert.equal(again.status, 400);
+
+  // The device session is the Mac app: it reads every row, with no Origin.
+  const device = { Authorization: `Bearer ${traded.json.token}` };
+  const id = traded.json.account.id;
+  const rows = await json(`/v1/db/${id}/rows?table=notes&limit=5`, { headers: device });
+  assert.equal(rows.status, 200, JSON.stringify(rows.json));
+
+  // A port below 1024 or a missing challenge starts nothing.
+  for (const query of ["port=80&challenge=" + sha256hex(verifier), "port=51234"]) {
+    const refused = await fetch(`${base}/signin?${query}`, { redirect: "manual" });
+    assert.equal(refused.status, 400, query);
+  }
+});
+
+test("an Agent Key is shown once, acts as AI only, and is refused as soon as it is revoked", async () => {
+  const session = (await signIn(people.operator)).session;
+  const id = await myId(session);
+  const person = withSession(session, { Origin: base });
+
+  const created = await json("/v1/keys", { method: "POST", headers: person, body: { name: "Synthetic agent" } });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const secret = created.json.secret;
+  assert.match(secret, /^tnk_[0-9a-f]{64}$/);
+  const keyId = created.json.key.id;
+
+  // Listed with its last use, never its secret.
+  const listed = await json("/v1/keys", { headers: person });
+  assert.deepEqual(listed.json.keys.map((key) => key.name), ["Synthetic agent"]);
+  assert.equal(JSON.stringify(listed.json).includes(secret.slice(4)), false);
+  assert.equal(listed.json.keys[0].last_used_at, null);
+
+  const agent = { Authorization: `Bearer ${secret}` };
+  const made = await json(`/v1/db/${id}/commands`, {
+    method: "POST",
+    headers: { ...agent, Origin: "https://anywhere.example.test" },
+    body: {
+      command: "create_task",
+      args: { title: "Synthetic by an agent", description: "" },
+      read_revision: 0,
+      client_change_id: randomUUID(),
+    },
+  });
+  assert.equal(made.status, 200, JSON.stringify(made.json));
+  assert.equal(made.json.ok, true, JSON.stringify(made.json));
+
+  // AI never reads every row, cannot claim to be a window, and does not
+  // manage the Account.
+  const rows = await json(`/v1/db/${id}/rows?table=notes`, { headers: agent });
+  assert.deepEqual([rows.status, rows.json.error.code], [403, "desktop_only"]);
+  const posing = await json(`/v1/db/${id}/rows?table=notes`, {
+    headers: { ...agent, "X-Tasknotes-Interface": "desktop" },
+  });
+  assert.equal(posing.status, 400);
+  for (const [path, method] of [["/v1/keys", "GET"], ["/v1/me", "GET"], [`/v1/keys/${keyId}`, "DELETE"]]) {
+    assert.equal((await json(path, { method, headers: agent })).status, 403, path);
+  }
+  // Another Account's database is not there for it.
+  assert.equal((await json("/v1/db/someone-else/rows", { headers: agent })).status, 404);
+
+  // The Audit Entry names the key, the interface and the Account.
+  const audit = await json(`/v1/db/${id}/rows?table=audit_entries&limit=500`, { headers: person });
+  const entry = audit.json.rows.map((r) => r.row).findLast((row) => row.action === "task.create");
+  assert.deepEqual(
+    [entry.interface, entry.agent_key, entry.account_id],
+    ["mcp", "Synthetic agent", id],
+  );
+  const used = await json("/v1/keys", { headers: person });
+  assert.equal(typeof used.json.keys[0].last_used_at, "number");
+
+  const revoked = await json(`/v1/keys/${keyId}`, { method: "DELETE", headers: person });
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.json));
+  const after = await json(`/v1/db/${id}/rows?table=tasks`, { headers: agent });
+  assert.equal(after.status, 401);
+  assert.deepEqual((await json("/v1/keys", { headers: person })).json.keys, []);
+});
+
+test("without the tests' own build, a dev token opens nothing", async () => {
+  const response = await fetch(`${base}/v1/db/any-database/rows`, {
+    headers: { Authorization: `Bearer ${"d".repeat(64)}`, "X-Tasknotes-Interface": "desktop" },
+  });
+  assert.equal(response.status, 401);
+});
+
 /** Stops `wrangler dev` and everything it started (see api.test.mjs). */
 function stopDev(child) {
   if (!child) return;

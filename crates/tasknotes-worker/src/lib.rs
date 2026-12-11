@@ -32,6 +32,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tasknotes_core::audit::Interface;
@@ -58,11 +60,16 @@ const FILES: &str = "FILES";
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
     match (req.method(), path.as_str()) {
-        (Method::Get, "/signin") => return sign_in::start(&env).await,
+        (Method::Get, "/signin") => return sign_in::start(&req, &env).await,
         (Method::Get, "/auth/callback") => return sign_in::callback(&req, &env).await,
         (Method::Post, "/signout") => return sign_in::sign_out(&req, &env).await,
         (_, "/v1/me") => return sign_in::me(req, &env).await,
+        (Method::Post, "/v1/device/session") => return sign_in::device_session(req, &env).await,
+        (_, "/v1/keys") => return sign_in::keys(req, &env, None).await,
         _ => {}
+    }
+    if let Some(key_id) = path.strip_prefix("/v1/keys/") {
+        return sign_in::keys(req, &env, Some(key_id)).await;
     }
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let ["v1", "db", id, rest @ ..] = parts.as_slice() else {
@@ -78,13 +85,16 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let signed = match sign_in::signed_in(&req, &env).await? {
         Some(Ok(signed)) => signed,
         Some(Err(refusal)) => return Ok(refusal),
-        // Until Agent Keys (Ticket 02, step C): the local dev token.
+        // The tests' own build also takes a local dev token.
+        #[cfg(feature = "dev-token")]
         None => {
             if let Some(refusal) = dev_token(&req, &env) {
                 return refusal;
             }
             return stub.fetch_with_request(req).await;
         }
+        #[cfg(not(feature = "dev-token"))]
+        None => return refuse(401, "not_signed_in", "Sign in to continue"),
     };
     // A session opens its own Account's database only.
     if signed.account_id != *id {
@@ -98,19 +108,23 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             "This request did not come from Tasknotes itself",
         );
     }
-    stub.fetch_with_request(as_interface(&req, signed.interface)?)
-        .await
+    stub.fetch_with_request(as_signed_in(&req, &signed)?).await
 }
 
-/// `req` with the interface the Worker decided, whatever the client said.
-fn as_interface(req: &Request, interface: Interface) -> Result<Request> {
+/// `req` as the Worker decided it: its interface and Agent Key, whatever
+/// the client said.
+fn as_signed_in(req: &Request, signed: &sign_in::SignedIn) -> Result<Request> {
     let headers = Headers::new();
     for (name, value) in req.headers().entries() {
-        if !name.eq_ignore_ascii_case("X-Tasknotes-Interface") {
+        if !name.eq_ignore_ascii_case(INTERFACE_HEADER) && !name.eq_ignore_ascii_case(KEY_HEADER) {
             headers.append(&name, &value)?;
         }
     }
-    headers.set("X-Tasknotes-Interface", interface.as_str())?;
+    headers.set(INTERFACE_HEADER, signed.interface.as_str())?;
+    if let Some(name) = &signed.agent_key {
+        // A header carries bytes, a key's name any text.
+        headers.set(KEY_HEADER, &URL_SAFE_NO_PAD.encode(name))?;
+    }
     let mut init = RequestInit::new();
     init.with_method(req.method())
         .with_headers(headers)
@@ -126,9 +140,9 @@ fn valid_account_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The local dev token, until Agent Keys replace it (step C): `None` when
-/// the request carries it. A Worker without `TASKNOTES_DEV_TOKEN` takes no
-/// dev token at all.
+/// The tests' local dev token (`--features dev-token` only; a deployed
+/// Worker has no such code): `None` when the request carries it.
+#[cfg(feature = "dev-token")]
 fn dev_token(req: &Request, env: &Env) -> Option<Result<Response>> {
     let Ok(secret) = env.secret("TASKNOTES_DEV_TOKEN") else {
         return Some(refuse(401, "not_signed_in", "Sign in to continue"));
@@ -154,6 +168,10 @@ fn dev_token(req: &Request, env: &Env) -> Option<Result<Response>> {
         Some(refuse(401, "not_signed_in", "Sign in to continue"))
     }
 }
+
+const INTERFACE_HEADER: &str = "X-Tasknotes-Interface";
+/// The Agent Key's name, base64url, set only by the Worker.
+const KEY_HEADER: &str = "X-Tasknotes-Agent-Key";
 
 /// Compares in time that depends only on the lengths.
 pub(crate) fn same_secret(given: &[u8], expected: &[u8]) -> bool {
@@ -826,6 +844,13 @@ fn sql_probe(state: &State) -> tasknotes_core::db::Connection {
         .expect("a Durable Object connection")
 }
 
+/// The Agent Key's name the Worker set (base64url), for an AI request.
+fn agent_key_of(req: &Request) -> Option<String> {
+    let encoded = req.headers().get(KEY_HEADER).ok().flatten()?;
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 fn interface_of(req: &Request) -> Option<Interface> {
     match req
         .headers()
@@ -866,10 +891,16 @@ impl DurableObject for Account {
             return refuse(404, "not_found", "No such address");
         };
         let account = account.to_string();
-        let store = match self.store(interface, &account) {
-            Ok(store) => store,
-            Err(error) => return refused(&error),
-        };
+        let store =
+            match self
+                .store(interface, &account)
+                .and_then(|store| match agent_key_of(&req) {
+                    Some(name) => store.acting_key(&name),
+                    None => Ok(store),
+                }) {
+                Ok(store) => store,
+                Err(error) => return refused(&error),
+            };
         // The Mac app and the website: the person's own windows.
         let own_device = interface.is_persons_own();
         let method = req.method();

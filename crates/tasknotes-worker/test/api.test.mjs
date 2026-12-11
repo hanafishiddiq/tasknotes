@@ -25,8 +25,9 @@ before(async () => {
     {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      // The probe route that panics on purpose exists only in this build.
-      env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features panic-probe" },
+      // The probe route that panics on purpose, and the dev token that
+      // reaches a fresh database per test, exist only in this build.
+      env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features panic-probe,dev-token" },
     },
   );
   dev.stdout.on("data", (d) => (log += d));

@@ -21,7 +21,12 @@ writeFileSync(".dev.vars", `TASKNOTES_DEV_TOKEN=${token}\n`, { mode: 0o600 });
 const dev = spawn(
   "npx",
   ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
-  { detached: true, stdio: ["ignore", "pipe", "pipe"] },
+  {
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    // The dev token reaches the bench's own database (`--features dev-token`).
+    env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features dev-token" },
+  },
 );
 let log = "";
 dev.stdout.on("data", (d) => (log += d));

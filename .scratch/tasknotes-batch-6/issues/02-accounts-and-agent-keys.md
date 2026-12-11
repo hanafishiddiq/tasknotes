@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. The owner creates the Google OAuth client and approves the first deploy (see Owner steps).
 
-**Implementation:** in progress on `feat/batch6-02-accounts`. Step A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions) is done; see Comments.
+**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code) and C (Agent Keys, the key's name in the audit) are done; see Comments.
 
 ## Acceptance criteria
 
@@ -78,4 +78,23 @@ Step A:
 - **Past the Sign-up Limit:** the page says "Tasknotes is limited to N people for now" ("1 person" at 1), and no session is made.
 - **Not yet:** the dev token stays for the CLI and MCP tests until step C. A Worker without `TASKNOTES_DEV_TOKEN` takes none.
 - **Evidence:** `test/signin.test.mjs` (6 tests) against a fake Google on the loopback address that checks the client, the redirect address and PKCE as Google does. Two deliberate breaks each turned the tests red: dropping the nonce check, and letting the client's interface header through.
+
+### 2026-12-11 · Steps B and C: the desktop sign-in, Agent Keys
+
+Step B, the desktop sign-in (ADR 0017):
+- **Start:** the app opens `/signin?port=<p>&challenge=<SHA-256 hex of a secret it keeps>`. A port below 1024 or a missing challenge starts nothing (400).
+- **After Google:** the browser goes to `http://127.0.0.1:<p>/?code=tnc_…`. The code is good for a minute, once, and no cookie is left in the browser.
+- **Exchange:** `POST /v1/device/session {code, verifier}` gives a device session (`tns_…`, rolling 30 days), the interface `desktop`. A program that caught the code but not the secret gets 400, and the code stays usable for the app.
+- **Not yet:** the Mac app's side (its loopback listener) arrives with Ticket 03.
+
+Step C, Agent Keys (ADR 0018):
+- **Keys** are `tnk_` and 64 random hex digits, shown once in the answer that creates them; the Directory keeps only their SHA-256.
+  - A name is 1 to 60 characters, unique among the Account's working keys; a revoked key's name can be used again.
+  - Listed with their creation and last use (written at most once an hour).
+  - A revoked key is refused at the next request.
+- **Routes:** `GET` / `POST /v1/keys` and `DELETE /v1/keys/<id>`, for the Account's own sessions only. A key cannot list, make or revoke keys, or read `/v1/me` (403).
+- **Acting:** a key is the interface `mcp`, or `cli` when the request asks for it. A key asking for `desktop` or `web` is refused (400), and the core refuses a key on the person's own interfaces as well. AI rules hold: no rows, feed, images or Snapshots.
+- **Audit:** schema v34 adds `agent_key` to Audit Entries; the Worker passes the name to the database's Durable Object in a header it sets itself (base64url), dropping any the client sent. A restore keeps it on carried-over entries. `audit_list` for a Task shows the Account, interface and key; `task_history` lists Progress Entries, which name nobody, so it is left as it is.
+- **The dev token** now exists only in builds with `--features dev-token` (the API tests and the bench). A normal build answers 401 to it.
+- **Evidence:** `tests/directory.rs` (10 tests, native and in a Durable Object), `tests/audit_web.rs` and `tests/schema_meta.rs` (the key in the audit, through a restore and a v33 upgrade), `test/signin.test.mjs` (9 tests). Deliberate breaks: dropping the restore's `agent_key` column turned the audit test red; not passing the key's name from the Worker turned the Worker test red; letting a key claim `desktop` in the Worker was still refused by the core.
 

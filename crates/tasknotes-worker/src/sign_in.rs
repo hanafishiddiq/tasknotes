@@ -10,9 +10,18 @@
 //!   The Directory then opens or creates the Account, or puts the address on
 //!   the Waitlist. A new web session is an HTTP-only, Secure, SameSite=Lax
 //!   cookie for a rolling 30 days.
+//! - `GET /signin?port=<p>&challenge=<sha256 hex>` is a desktop app's
+//!   sign-in: after Google, the browser goes to `http://127.0.0.1:<p>/` with
+//!   a one-time code, and `POST /v1/device/session {code, verifier}` trades
+//!   it for a device session (`Authorization: Bearer tns_…`), the interface
+//!   `desktop`.
 //! - `POST /signout` ends the session.
 //! - `GET /v1/me` reads the signed-in Account; `PATCH /v1/me` changes its
 //!   display name.
+//! - `GET` / `POST /v1/keys` and `DELETE /v1/keys/<id>`: the Account's Agent
+//!   Keys (ADR 0018), for its own sessions only. A key
+//!   (`Authorization: Bearer tnk_…`) is the interface `mcp`, or `cli` when
+//!   the request says so, and never the person's own window.
 //!
 //! Configuration: `GOOGLE_CLIENT_ID` and `PUBLIC_ORIGIN` are variables,
 //! `GOOGLE_CLIENT_SECRET` a secret. `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL` and
@@ -26,7 +35,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tasknotes_core::audit::Interface;
 use tasknotes_core::directory::{
-    AccountInfo, GoogleIdentity, PendingSignIn, SESSION_DAYS, Session, SessionKind, SignIn,
+    AccountInfo, AgentKeyUse, DeviceSignIn, GoogleIdentity, PendingSignIn, SESSION_DAYS, Session,
+    SessionKind, SignIn,
 };
 use wasm_bindgen::JsValue;
 use worker::*;
@@ -40,22 +50,28 @@ const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 
-/// Who a request comes from, once its session is checked.
+/// Who a request comes from, once its session or Agent Key is checked.
 pub struct SignedIn {
     pub account_id: String,
     pub interface: Interface,
     /// The session came as the website's cookie: a change must then come
     /// from the website's own origin.
     pub by_cookie: bool,
-    pub token: String,
+    /// The session's token; `None` for an Agent Key.
+    pub session: Option<String>,
+    /// The Agent Key's name, for an AI request.
+    pub agent_key: Option<String>,
 }
 
-/// The session a request carries: the website's cookie, or a device
-/// session (`Authorization: Bearer tns_…`). `Ok(None)` when it carries none.
-pub async fn signed_in(
-    req: &Request,
-    env: &Env,
-) -> Result<Option<std::result::Result<SignedIn, Response>>> {
+type Checked = Option<std::result::Result<SignedIn, Response>>;
+
+/// What a request carries: the website's cookie, a device session
+/// (`Authorization: Bearer tns_…`) or an Agent Key (`Bearer tnk_…`).
+/// `Ok(None)` when it carries none of them.
+pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
+    if let Some(secret) = bearer(req).filter(|token| token.starts_with("tnk_")) {
+        return agent(req, env, secret).await;
+    }
     let (token, by_cookie) = if let Some(token) = cookie(req, SESSION_COOKIE) {
         (token, true)
     } else if let Some(token) = bearer(req).filter(|token| token.starts_with("tns_")) {
@@ -71,15 +87,9 @@ pub async fn signed_in(
     )
     .await?
     {
-        Ok(Value::Null) => {
-            return Ok(Some(Err(refuse(
-                401,
-                "not_signed_in",
-                "Sign in to continue",
-            )?)));
-        }
+        Ok(Value::Null) => return not_signed_in(),
         Ok(value) => serde_json::from_value::<Session>(value)?,
-        Err((code, message)) => return Ok(Some(Err(refuse(503, &code, &message)?))),
+        Err((code, message)) => return Ok(Some(Err(directory_refusal(&code, &message)?))),
     };
     if by_cookie && req.method() != Method::Get && !same_origin(req, env) {
         return Ok(Some(Err(refuse(
@@ -95,8 +105,74 @@ pub async fn signed_in(
             SessionKind::Device => Interface::Desktop,
         },
         by_cookie,
-        token,
+        session: Some(token),
+        agent_key: None,
     })))
+}
+
+/// An AI request: its key must still work, and it acts as `mcp` or `cli`.
+async fn agent(req: &Request, env: &Env, secret: String) -> Result<Checked> {
+    let interface = match req
+        .headers()
+        .get("X-Tasknotes-Interface")
+        .ok()
+        .flatten()
+        .as_deref()
+    {
+        None | Some("mcp") => Interface::Mcp,
+        Some("cli") => Interface::Cli,
+        Some(_) => {
+            return Ok(Some(Err(refuse(
+                400,
+                "invalid_input",
+                "An Agent Key acts through the CLI or MCP",
+            )?)));
+        }
+    };
+    let key = match ask(env, &Call::AgentKey { secret }).await? {
+        Ok(Value::Null) => return not_signed_in(),
+        Ok(value) => serde_json::from_value::<AgentKeyUse>(value)?,
+        Err((code, message)) => return Ok(Some(Err(directory_refusal(&code, &message)?))),
+    };
+    Ok(Some(Ok(SignedIn {
+        account_id: key.account_id,
+        interface,
+        by_cookie: false,
+        session: None,
+        agent_key: Some(key.name),
+    })))
+}
+
+fn not_signed_in() -> Result<Checked> {
+    Ok(Some(Err(refuse(
+        401,
+        "not_signed_in",
+        "Sign in to continue",
+    )?)))
+}
+
+/// A Directory refusal, with the HTTP status that fits its code.
+fn directory_refusal(code: &str, message: &str) -> Result<Response> {
+    let status = match code {
+        "not_found" => 404,
+        "invalid_input" | "sign_in_expired" | "email_not_verified" => 400,
+        _ => 503,
+    };
+    refuse(status, code, message)
+}
+
+/// A request from one of the Account's own sessions, not an Agent Key.
+async fn person(req: &Request, env: &Env) -> Result<std::result::Result<SignedIn, Response>> {
+    Ok(match signed_in(req, env).await? {
+        Some(Ok(signed)) if signed.agent_key.is_none() => Ok(signed),
+        Some(Ok(_)) => Err(refuse(
+            403,
+            "desktop_only",
+            "Only the person's own windows manage the Account",
+        )?),
+        Some(Err(refusal)) => Err(refusal),
+        None => Err(refuse(401, "not_signed_in", "Sign in to continue")?),
+    })
 }
 
 /// The website's own origin is the only one that may change anything with
@@ -110,20 +186,37 @@ pub fn same_origin(req: &Request, env: &Env) -> bool {
     }
 }
 
-/// `GET /signin`.
-pub async fn start(env: &Env) -> Result<Response> {
+#[derive(Deserialize)]
+struct StartQuery {
+    port: Option<u16>,
+    challenge: Option<String>,
+}
+
+/// `GET /signin`, for the website, or for a desktop app with `port` and
+/// `challenge`.
+pub async fn start(req: &Request, env: &Env) -> Result<Response> {
     let Some(config) = Config::of(env) else {
         return not_configured();
     };
-    let pending: PendingSignIn = match ask(
-        env,
-        &Call::BeginSignIn {
-            loopback_port: None,
-        },
-    )
-    .await?
-    {
+    let device = match req.query::<StartQuery>() {
+        Ok(StartQuery {
+            port: None,
+            challenge: None,
+        }) => None,
+        Ok(StartQuery {
+            port: Some(port),
+            challenge: Some(challenge),
+        }) => Some(DeviceSignIn { port, challenge }),
+        _ => {
+            return page(
+                400,
+                "This sign-in link is incomplete. Start again from Tasknotes.",
+            );
+        }
+    };
+    let pending: PendingSignIn = match ask(env, &Call::BeginSignIn { device }).await? {
         Ok(value) => serde_json::from_value(value)?,
+        Err((code, message)) if code == "invalid_input" => return refuse(400, &code, &message),
         Err((code, message)) => return refuse(503, &code, &message),
     };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pending.verifier.as_bytes()));
@@ -200,35 +293,48 @@ pub async fn callback(req: &Request, env: &Env) -> Result<Response> {
     let Some(account) = signed.account() else {
         return page(403, &signed.refusal().unwrap_or_default());
     };
+    let forget_sign_in =
+        format!("{SIGN_IN_COOKIE}=; Path=/auth; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+    // A desktop app's sign-in: the code goes to the app, not a cookie here.
+    if let Some(device) = pending.device {
+        let code = match ask(
+            env,
+            &Call::IssueDeviceCode {
+                account_id: account.id.clone(),
+                challenge: device.challenge,
+            },
+        )
+        .await?
+        {
+            Ok(Value::String(code)) => code,
+            _ => return page(503, "The sign-in could not be finished. Try again."),
+        };
+        return redirect(
+            &format!("http://127.0.0.1:{}/?code={code}", device.port),
+            &[forget_sign_in],
+        );
+    }
     let token = match start_session(env, &account.id, SessionKind::Web).await? {
         Ok(token) => token,
         Err(response) => return Ok(response),
     };
     redirect(
         &format!("{}/", config.origin),
-        &[
-            session_cookie(&token),
-            format!("{SIGN_IN_COOKIE}=; Path=/auth; Max-Age=0; HttpOnly; Secure; SameSite=Lax"),
-        ],
+        &[session_cookie(&token), forget_sign_in],
     )
 }
 
 /// `POST /signout`: ends this session, never the Account's data.
 pub async fn sign_out(req: &Request, env: &Env) -> Result<Response> {
-    let signed = match signed_in(req, env).await? {
-        Some(Ok(signed)) => signed,
-        Some(Err(refusal)) => return Ok(refusal),
-        None => return refuse(401, "not_signed_in", "Sign in to continue"),
+    let signed = match person(req, env).await? {
+        Ok(signed) => signed,
+        Err(refusal) => return Ok(refusal),
     };
-    if let Err((code, message)) = ask(
-        env,
-        &Call::EndSession {
-            token: signed.token,
-        },
-    )
-    .await?
-    {
-        return refuse(503, &code, &message);
+    let Some(token) = signed.session else {
+        return refuse(401, "not_signed_in", "Sign in to continue");
+    };
+    if let Err((code, message)) = ask(env, &Call::EndSession { token }).await? {
+        return directory_refusal(&code, &message);
     }
     let headers = Headers::new();
     headers.set("Content-Type", "application/json")?;
@@ -240,16 +346,88 @@ pub async fn sign_out(req: &Request, env: &Env) -> Result<Response> {
 }
 
 #[derive(Deserialize)]
+struct DeviceCode {
+    code: String,
+    verifier: String,
+}
+
+/// `POST /v1/device/session`: a desktop app trades its one-time code and
+/// its secret for a device session.
+pub async fn device_session(mut req: Request, env: &Env) -> Result<Response> {
+    let Ok(DeviceCode { code, verifier }) = req.json::<DeviceCode>().await else {
+        return refuse(400, "invalid_input", "Send {\"code\": …, \"verifier\": …}");
+    };
+    match ask(env, &Call::RedeemDeviceCode { code, verifier }).await? {
+        Ok(value) => Response::from_json(&json!({
+            "ok": true,
+            "token": value["token"],
+            "account": value["account"],
+        })),
+        Err((code, message)) => directory_refusal(&code, &message),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewKey {
+    name: String,
+}
+
+/// `/v1/keys` and `/v1/keys/<id>`: the Account's Agent Keys.
+pub async fn keys(mut req: Request, env: &Env, key_id: Option<&str>) -> Result<Response> {
+    let signed = match person(&req, env).await? {
+        Ok(signed) => signed,
+        Err(refusal) => return Ok(refusal),
+    };
+    let account_id = signed.account_id;
+    let answer = match (req.method(), key_id) {
+        (Method::Get, None) => ask(env, &Call::AgentKeys { account_id }).await?,
+        (Method::Post, None) => {
+            let Ok(NewKey { name }) = req.json::<NewKey>().await else {
+                return refuse(400, "invalid_input", "Send {\"name\": …}");
+            };
+            ask(env, &Call::CreateAgentKey { account_id, name }).await?
+        }
+        (Method::Delete, Some(key_id)) => {
+            ask(
+                env,
+                &Call::RevokeAgentKey {
+                    account_id,
+                    key_id: key_id.to_owned(),
+                },
+            )
+            .await?
+        }
+        _ => {
+            return refuse(
+                405,
+                "invalid_input",
+                "Use GET or POST /v1/keys, or DELETE /v1/keys/<id>",
+            );
+        }
+    };
+    match answer {
+        Ok(Value::Array(keys)) => Response::from_json(&json!({"ok": true, "keys": keys})),
+        // Shown once: the secret is in this answer and nowhere else.
+        Ok(Value::Object(created)) => Response::from_json(&json!({
+            "ok": true,
+            "key": created["key"],
+            "secret": created["secret"],
+        })),
+        Ok(_) => Response::from_json(&json!({"ok": true})),
+        Err((code, message)) => directory_refusal(&code, &message),
+    }
+}
+
+#[derive(Deserialize)]
 struct MeChange {
     display_name: String,
 }
 
 /// `GET` and `PATCH /v1/me`.
 pub async fn me(mut req: Request, env: &Env) -> Result<Response> {
-    let signed = match signed_in(&req, env).await? {
-        Some(Ok(signed)) => signed,
-        Some(Err(refusal)) => return Ok(refusal),
-        None => return refuse(401, "not_signed_in", "Sign in to continue"),
+    let signed = match person(&req, env).await? {
+        Ok(signed) => signed,
+        Err(refusal) => return Ok(refusal),
     };
     let answer = match req.method() {
         Method::Get => {
@@ -285,14 +463,7 @@ fn account_answer(answer: Answer) -> Result<Response> {
             let account: AccountInfo = serde_json::from_value(value)?;
             Response::from_json(&json!({"ok": true, "account": account}))
         }
-        Err((code, message)) => {
-            let status = match code.as_str() {
-                "not_found" => 404,
-                "invalid_input" => 400,
-                _ => 503,
-            };
-            refuse(status, &code, &message)
-        }
+        Err((code, message)) => directory_refusal(&code, &message),
     }
 }
 

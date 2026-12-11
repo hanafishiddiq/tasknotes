@@ -76,16 +76,21 @@ Sign-in (Ticket 02, ADR 0017) is Google's:
 |---|---|
 | `GET /signin` | Starts a Google sign-in (OpenID Connect, `openid email profile`, PKCE, state and nonce). |
 | `GET /auth/callback` | Google's answer. It opens the Account, creates one while the Sign-up Limit allows it, or adds the address to the Waitlist. A new website session is an HTTP-only, Secure, SameSite=Lax cookie for a rolling 30 days. |
+| `GET /signin?port=<p>&challenge=<sha256 hex>` | A desktop app's sign-in: after Google, the browser goes to `http://127.0.0.1:<p>/?code=tnc_…`, a one-time code (a minute, used once). |
+| `POST /v1/device/session` | `{code, verifier}`: the app trades the code, with the secret whose SHA-256 it sent, for a device session (`Authorization: Bearer tns_…`, the interface `desktop`). |
 | `POST /signout` | Ends that session only. |
 | `GET` / `PATCH /v1/me` | The signed-in Account, or a change of its display name. |
+| `GET` / `POST /v1/keys`, `DELETE /v1/keys/<id>` | The Account's Agent Keys (ADR 0018), for its own sessions only. A new key's secret (`tnk_…`) is in that one answer; only its SHA-256 is kept. |
 
 - The Directory of Accounts, sessions, the Sign-up Limit (1 until the website ships) and the Waitlist live in a second Durable Object, `Directory` (`tasknotes_core::directory`).
 - A session opens its own Account's database only. The website's cookie is the interface `web`, whatever the client sends; with it, a change and the feed socket must come from the website's own origin.
 - Configuration: `GOOGLE_CLIENT_ID` and `PUBLIC_ORIGIN` are variables and `GOOGLE_CLIENT_SECRET` a secret, set by the owner at deploy. The tests point `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL` and `GOOGLE_ISSUER` at a fake Google on the loopback address.
 
-Until Agent Keys arrive (Ticket 02, later step), a local stub remains for the CLI and MCP tests: a bearer token equal to the `TASKNOTES_DEV_TOKEN` secret in a local `.dev.vars` (never committed), with an `X-Tasknotes-Interface` header (`desktop`, `web`, `cli` or `mcp`). A Worker without that secret takes no such token.
+An Agent Key (`Authorization: Bearer tnk_…`) acts as the interface `mcp`, or `cli` when the request says `X-Tasknotes-Interface: cli`, never as the person's own window. It reaches its own Account only, and a revoked key is refused at once. Keys travel in that header only, never in an address.
 
-Every Audit Entry names the Account that acted.
+The API tests build the Worker with `--features dev-token`, which also takes a bearer token equal to `TASKNOTES_DEV_TOKEN` in a local `.dev.vars` (never committed) with any interface, to reach a fresh database per test. A normal build has no such code.
+
+Every Audit Entry names the Account that acted and, for an AI change, the Agent Key's name (schema v34).
 
 Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` and `web` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
 

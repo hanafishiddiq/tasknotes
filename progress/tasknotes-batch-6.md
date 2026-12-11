@@ -34,8 +34,8 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] PR #71 di-merge ke `main` (2026-12-11, `811ad4a`), semua CI hijau
   - [ ] Tiket 02: akun, login, Admin, Agent Key (`feat/batch6-02-accounts`)
     - [x] A: login Google, Directory, batas daftar dan Waitlist, sesi website (2026-12-11). 7 tes core (native dan Durable Object), 6 tes Worker dengan Google palsu
-    - [ ] B: login app desktop lewat kode sekali pakai ke loopback
-    - [ ] C: Agent Key (menggantikan dev token), nama key di Audit
+    - [x] B: login app desktop lewat kode sekali pakai ke loopback (2026-12-11). Sisi Worker selesai; listener di app Mac menyusul di Tiket 03
+    - [x] C: Agent Key (menggantikan dev token), nama key di Audit (2026-12-11, schema v34). Dev token hanya ada di build tes
     - [ ] D: MCP online di `/mcp`
     - [ ] E: Admin, hapus Akun, halaman privasi, kuota, rate limit
     - [ ] F: CLI dan MCP stdio jadi thin client

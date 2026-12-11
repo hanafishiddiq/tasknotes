@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tasknotes_core::directory::{Directory as Rules, DirectoryError, GoogleIdentity, SessionKind};
+use tasknotes_core::directory::{
+    DeviceSignIn, Directory as Rules, DirectoryError, GoogleIdentity, SessionKind,
+};
 use wasm_bindgen::JsValue;
 use worker::*;
 
@@ -16,7 +18,29 @@ use worker::*;
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Call {
     BeginSignIn {
-        loopback_port: Option<u16>,
+        device: Option<DeviceSignIn>,
+    },
+    IssueDeviceCode {
+        account_id: String,
+        challenge: String,
+    },
+    RedeemDeviceCode {
+        code: String,
+        verifier: String,
+    },
+    CreateAgentKey {
+        account_id: String,
+        name: String,
+    },
+    AgentKeys {
+        account_id: String,
+    },
+    AgentKey {
+        secret: String,
+    },
+    RevokeAgentKey {
+        account_id: String,
+        key_id: String,
     },
     TakeSignIn {
         state: String,
@@ -90,8 +114,24 @@ impl Directory {
         let rules = self.rules()?;
         let now = Date::now().as_millis() as i64;
         Ok(match call {
-            Call::BeginSignIn { loopback_port } => {
-                to_value(&rules.begin_sign_in(loopback_port, now)?)
+            Call::BeginSignIn { device } => to_value(&rules.begin_sign_in(device, now)?),
+            Call::IssueDeviceCode {
+                account_id,
+                challenge,
+            } => json!(rules.issue_device_code(&account_id, &challenge, now)?),
+            Call::RedeemDeviceCode { code, verifier } => {
+                let (token, account) = rules.redeem_device_code(&code, &verifier, now)?;
+                json!({"token": token, "account": account})
+            }
+            Call::CreateAgentKey { account_id, name } => {
+                let (key, secret) = rules.create_agent_key(&account_id, &name, now)?;
+                json!({"key": key, "secret": secret})
+            }
+            Call::AgentKeys { account_id } => to_value(&rules.agent_keys(&account_id)?),
+            Call::AgentKey { secret } => to_value(&rules.agent_key(&secret, now)?),
+            Call::RevokeAgentKey { account_id, key_id } => {
+                rules.revoke_agent_key(&account_id, &key_id, now)?;
+                Value::Null
             }
             Call::TakeSignIn { state } => to_value(&rules.take_sign_in(&state, now)?),
             Call::SignIn { who } => to_value(&rules.sign_in(&who, now)?),

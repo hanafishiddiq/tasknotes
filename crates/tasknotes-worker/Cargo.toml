@@ -23,6 +23,10 @@ url = "2"
 # Adds `POST /v1/db/<id>/panic`, which panics on purpose: only the tests
 # build it (`TASKNOTES_WORKER_BUILD_FLAGS`), to prove the panic guard.
 panic-probe = []
+# Takes a local dev token (`TASKNOTES_DEV_TOKEN` in `.dev.vars`) with any
+# interface: only the API tests and the bench build it, to reach a fresh
+# database per test. A deployed Worker takes sessions and Agent Keys only.
+dev-token = []
 
 [profile.release]
 opt-level = "s"
