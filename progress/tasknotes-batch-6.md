@@ -67,7 +67,8 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11)
   - [x] `/grill-with-docs` selesai (2026-12-11, 3 ronde, Han "ya semua"): per field, yang diedit terakhir menurut jam menang, versi lain jadi Overwritten Version di Settings dan disimpan sampai di-dismiss. Private selalu menang; CLI/MCP tetap pakai cek revisi; tag digabung; tidak ada edit yang dibuang tanpa jalan kembali. Dicatat di ADR 0021, glosarium, dan file tiket
   - [x] `/to-spec` (2026-12-12): spec di file tiket 07, status ready-for-agent. 50 user story; aturannya hidup di core dan diuji di tiga titik yang Han setujui (core di file + Durable Object, client Mac in-process dengan jam palsu, jendela), plus satu uji ujung-ke-ujung lewat Worker lokal. Schema v35
-  - [ ] Dibangun (Draft PR + `/code-review`)
+  - [x] Dibangun (2026-12-12, branch `feat/batch6-07-offline-editing`): Mac menerima semua edit saat Offline (banner "Offline — your changes are sent when you're back" + jumlah yang menunggu); field yang sama diedit di dua tempat diputus jam, versi yang kalah jadi Overwritten Version di Settings › Overwritten (Bring back, Dismiss, Show dismissed, Undismiss). Schema v35 (`field_clocks`, `overwritten_versions`). Mac yang lewat 30 hari tetap mengirim perubahannya; sesudah Restore perubahan disimpan jadi Overwritten Version. Pending Change tahan restart dan sign-out. Approve/Decline Bulk Change mati saat Offline. Admin hanya melihat jumlah. Ikut diperbaiki: bug lama di mana memilih sort lagi, menautkan Note lagi, atau menampilkan Task di List lagi gagal di dalam command (upsert vs trigger feed)
+  - [ ] Draft PR + `/code-review`
   - [ ] 🔒 Merge, deploy, build install ("ya" Han)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
@@ -79,3 +80,4 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - 2026-12-09 · 53bb3154
 - 2026-12-09 · 97e95a1d
 - 2026-12-11 · 94ade3fe
+- 2026-12-12 · 074a97f6

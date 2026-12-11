@@ -1,6 +1,6 @@
 # Offline edits: the latest by the clock wins, per field, and the other is kept
 
-Status: accepted (2026-12-11, owner, Ticket 07 grilling); replaces ADR 0016's "Offline, read only" once batch 6 Ticket 07 is built. Until then the Mac app stays read only past the grace.
+Status: accepted (2026-12-11, owner, Ticket 07 grilling); built in batch 6 Ticket 07 (2026-12-12), replacing ADR 0016's "Offline, read only".
 
 One Account is used by one person, so two edits of the same thing that did not see each other happen only when a device had no internet. Editing must not stop for that, and nothing typed may be lost. So a device takes every edit while Offline, as Pending Changes, and sends them when it is back. Where two edits meet, the edit made last by the clock wins, and the value it replaced is kept as an **Overwritten Version** the person can bring back.
 
@@ -24,3 +24,15 @@ One Account is used by one person, so two edits of the same thing that did not s
 
 - The invariant "revision checks protect against concurrent edits" now holds for the CLI and MCP; a device's Pending Changes are decided by the clock instead.
 - When Ticket 07 is built, the glossary's **Offline** and **Pending Change** and ADR 0016's Offline rule change with it.
+
+## Implementation notes (Ticket 07, 2026-12-12)
+
+- **Schema v35.** `field_clocks` holds, for each field of each item, when it was last edited, by whom, and at which feed sequence; `overwritten_versions` holds the kept values. Both are fed to every Device Copy. A field's clock is stamped by triggers, from the time and writer the command run puts in `feed_state`, whenever a command changes the field; every table's triggers name the changed fields to one view, `clock_stamp`, whose single trigger stamps them, so the schema every connection parses stays small. Snapshots carry the clocks; Overwritten Versions are kept apart, so a Restore never takes them away.
+- **Fields.** A list in `tasknotes_core::overwritten` names each field and its columns: a Task's status, progress and Won't Do are one field, as are a Note's text and title. Each field has a policy: kept (an Overwritten Version), quiet (order, settings, "also in": the clock decides, nothing is kept), or private (Exclude from AI: private always wins). A Task's Tags are one field per Tag, merged as a set.
+- **A device's change** carries `edited_at` (its clock plus its measured difference from the Account's), the fields it changed against what it read (the Device Copy works them out from the rows the change touched), its device name and, after a Restore, "keep as Overwritten". The Account runs the command on the current revision, then for each changed field whose clock moved since the change was read, by another writer, compares the two times: the later stands, the other is kept. A field the change did not mean to change is never set back. A change whose every field lost still succeeds, with notices saying so.
+- **Items and names.** An edit to an item Removed elsewhere applies inside it and leaves it Removed; a List or Note Folder made or renamed into a name taken meanwhile gets the next free number ("Work 2"). Both come back as notices.
+- **Writers.** A device writes as `device:<id>`, an Agent Key as `agent_key:<name>`; the CLI and MCP send no `edited_at`, keep their revision check, and stamp the Account's time.
+- **The Account's clock** comes back in every outcome (`now`), which is how a device measures its difference.
+- **Commands.** `bring_back_overwritten` (a new edit now, keeping what it replaces in turn), `dismiss_overwritten`, `undismiss_overwritten`; with `list_overwritten` and `count_overwritten`, for the person's own windows only. AI interfaces get `desktop_only`. Admin shows the count only.
+- **Found on the way.** An `INSERT … ON CONFLICT DO UPDATE` on a fed table broke inside a command, because the upsert overrides the feed triggers' own `INSERT OR IGNORE`: choosing a sort again, linking a Note again and showing a Task in a List again. They are an update, then an insert when there was no row.
+

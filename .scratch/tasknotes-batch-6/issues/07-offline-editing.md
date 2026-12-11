@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. Grilled with the owner on 2026-12-11 (ADR 0021) and specified on 2026-12-12 (Spec below). The install build and the deploy each need the owner's "ya".
 
-**Implementation:** not started
+**Implementation:** built on `feat/batch6-07-offline-editing` (2026-12-12), Draft PR against `main`; merging, the install build and the deploy each need the owner's "ya". The Overwritten section lives in Settings as "Overwritten" (the glossary's term), not "Conflicts".
 
 ## The owner's decisions (2026-12-11)
 
