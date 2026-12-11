@@ -12,6 +12,14 @@
 //!   no one in. A session used within 30 days keeps going for 30 more.
 //! - A sign-in in progress (state, nonce and PKCE verifier) is used once,
 //!   within 10 minutes.
+//! - A desktop app signs in through the website (ADR 0017): the Worker hands
+//!   a one-time code (`tnc_`, a minute, used once) to the app's loopback
+//!   port, and the app trades it, with the secret whose SHA-256 it sent at
+//!   the start, for a device session. Another program that catches the code
+//!   cannot use it.
+//! - Agent Keys (ADR 0018) are `tnk_` and 64 random hex digits, shown once,
+//!   kept only as SHA-256, named uniquely within their Account, listed with
+//!   their last use, and refused at once when revoked.
 //!
 //! No Task, List or Note is ever here: the Directory knows people, not
 //! their content.
@@ -31,6 +39,8 @@ pub const FIRST_SIGNUP_LIMIT: u32 = 1;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const SIGN_IN_MS: i64 = 10 * 60 * 1000;
+const DEVICE_CODE_MS: i64 = 60 * 1000;
+const KEY_NAME_MAX: usize = 60;
 /// A session's expiry and last use are written at most this often, so a
 /// busy window does not write the Directory on every request.
 const TOUCH_MS: i64 = 60 * 60 * 1000;
@@ -47,6 +57,12 @@ pub enum DirectoryError {
     InvalidDisplayName,
     #[error("No such Account")]
     NoSuchAccount,
+    #[error("A desktop sign-in names a loopback port from 1024 and a SHA-256 challenge")]
+    InvalidDeviceSignIn,
+    #[error("An Agent Key's name is 1 to 60 characters, used by no other key of this Account")]
+    InvalidKeyName,
+    #[error("No such Agent Key")]
+    NoSuchKey,
     #[error("The Directory could not be read or written")]
     Storage(#[from] crate::db::Error),
     #[error("No secure random numbers are available")]
@@ -59,8 +75,10 @@ impl DirectoryError {
         match self {
             Self::EmailNotVerified => "email_not_verified",
             Self::SignInExpired => "sign_in_expired",
-            Self::InvalidDisplayName => "invalid_input",
-            Self::NoSuchAccount => "not_found",
+            Self::InvalidDisplayName | Self::InvalidDeviceSignIn | Self::InvalidKeyName => {
+                "invalid_input"
+            }
+            Self::NoSuchAccount | Self::NoSuchKey => "not_found",
             Self::Storage(_) | Self::Random => "storage_unavailable",
         }
     }
@@ -169,8 +187,43 @@ pub struct PendingSignIn {
     pub nonce: String,
     /// PKCE: only its SHA-256 goes to Google before the code comes back.
     pub verifier: String,
-    /// A desktop app's loopback port, for a desktop sign-in.
-    pub loopback_port: Option<u16>,
+    /// A desktop app's sign-in.
+    pub device: Option<DeviceSignIn>,
+}
+
+/// What a desktop app sends to start its sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSignIn {
+    /// The app's loopback port, where the one-time code goes.
+    pub port: u16,
+    /// SHA-256 (lowercase hex) of a secret only the app knows.
+    pub challenge: String,
+}
+
+impl DeviceSignIn {
+    fn check(&self) -> Result<(), DirectoryError> {
+        if self.port < 1024 || !is_digest(&self.challenge) {
+            return Err(DirectoryError::InvalidDeviceSignIn);
+        }
+        Ok(())
+    }
+}
+
+/// An Agent Key as its Account sees it: never its secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentKeyInfo {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// Who a request with an Agent Key comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentKeyUse {
+    pub account_id: String,
+    pub key_id: String,
+    pub name: String,
 }
 
 pub struct Directory {
@@ -314,17 +367,20 @@ impl Directory {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Starts a Google sign-in; a desktop sign-in names its loopback port.
+    /// Starts a Google sign-in, for the website or for a desktop app.
     pub fn begin_sign_in(
         &self,
-        loopback_port: Option<u16>,
+        device: Option<DeviceSignIn>,
         now: i64,
     ) -> Result<PendingSignIn, DirectoryError> {
+        if let Some(device) = &device {
+            device.check()?;
+        }
         let pending = PendingSignIn {
             state: random_hex(32)?,
             nonce: random_hex(32)?,
             verifier: random_hex(32)?,
-            loopback_port,
+            device,
         };
         self.conn.write_transaction(|tx| {
             tx.execute(
@@ -332,13 +388,18 @@ impl Directory {
                 params![now],
             )?;
             tx.execute(
-                "INSERT INTO pending_sign_ins (state_hash, nonce, verifier, loopback_port, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO pending_sign_ins
+                     (state_hash, nonce, verifier, loopback_port, app_challenge, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     hash(&pending.state),
                     pending.nonce,
                     pending.verifier,
-                    loopback_port.map(i64::from),
+                    pending.device.as_ref().map(|device| i64::from(device.port)),
+                    pending
+                        .device
+                        .as_ref()
+                        .map(|device| device.challenge.clone()),
                     now + SIGN_IN_MS
                 ],
             )?;
@@ -352,7 +413,7 @@ impl Directory {
             let state_hash = hash(state);
             let found = tx
                 .query_row(
-                    "SELECT nonce, verifier, loopback_port, expires_at
+                    "SELECT nonce, verifier, loopback_port, app_challenge, expires_at
                      FROM pending_sign_ins WHERE state_hash = ?1",
                     params![state_hash],
                     |row| {
@@ -360,7 +421,8 @@ impl Directory {
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
                             row.get::<_, Option<i64>>(2)?,
-                            row.get::<_, i64>(3)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, i64>(4)?,
                         ))
                     },
                 )
@@ -370,12 +432,15 @@ impl Directory {
                 params![state_hash],
             )?;
             match found {
-                Some((nonce, verifier, port, expires_at)) if now <= expires_at => {
+                Some((nonce, verifier, port, challenge, expires_at)) if now <= expires_at => {
                     Ok(PendingSignIn {
                         state: state.to_owned(),
                         nonce,
                         verifier,
-                        loopback_port: port.and_then(|port| u16::try_from(port).ok()),
+                        device: port
+                            .and_then(|port| u16::try_from(port).ok())
+                            .zip(challenge)
+                            .map(|(port, challenge)| DeviceSignIn { port, challenge }),
                     })
                 }
                 _ => Err(DirectoryError::SignInExpired),
@@ -465,6 +530,194 @@ impl Directory {
             Ok(())
         })
     }
+
+    /// A one-time code for the desktop app whose challenge started the
+    /// sign-in, after Google signed `account_id` in.
+    pub fn issue_device_code(
+        &self,
+        account_id: &str,
+        challenge: &str,
+        now: i64,
+    ) -> Result<String, DirectoryError> {
+        if !is_digest(challenge) {
+            return Err(DirectoryError::InvalidDeviceSignIn);
+        }
+        let code = format!("tnc_{}", random_hex(32)?);
+        self.conn.write_transaction(|tx| {
+            account_in(tx, account_id)?;
+            tx.execute(
+                "DELETE FROM device_codes WHERE expires_at < ?1",
+                params![now],
+            )?;
+            tx.execute(
+                "INSERT INTO device_codes (code_hash, account_id, challenge, expires_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![hash(&code), account_id, challenge, now + DEVICE_CODE_MS],
+            )?;
+            Ok(code)
+        })
+    }
+
+    /// Trades a one-time code and the app's secret for a device session:
+    /// the token, and the Account it opens. A wrong secret leaves the code
+    /// for the app.
+    pub fn redeem_device_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        now: i64,
+    ) -> Result<(String, AccountInfo), DirectoryError> {
+        let code_hash = hash(code);
+        let account_id = self.conn.write_transaction(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT account_id, challenge, expires_at FROM device_codes
+                     WHERE code_hash = ?1",
+                    params![code_hash],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            match found {
+                Some((account_id, challenge, expires_at))
+                    if now <= expires_at && hash(verifier) == challenge =>
+                {
+                    tx.execute(
+                        "DELETE FROM device_codes WHERE code_hash = ?1",
+                        params![code_hash],
+                    )?;
+                    Ok(account_id)
+                }
+                _ => Err(DirectoryError::SignInExpired),
+            }
+        })?;
+        let token = self.start_session(&account_id, SessionKind::Device, now)?;
+        Ok((token, self.account(&account_id)?))
+    }
+
+    /// A new Agent Key for `account_id`; its secret is returned once.
+    pub fn create_agent_key(
+        &self,
+        account_id: &str,
+        name: &str,
+        now: i64,
+    ) -> Result<(AgentKeyInfo, String), DirectoryError> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > KEY_NAME_MAX
+            || name.chars().any(char::is_control)
+        {
+            return Err(DirectoryError::InvalidKeyName);
+        }
+        let secret = format!("tnk_{}", random_hex(32)?);
+        let id = uuid::Uuid::new_v4().to_string();
+        self.conn.write_transaction(|tx| {
+            account_in(tx, account_id)?;
+            let taken: i64 = tx.query_row(
+                "SELECT count(*) FROM agent_keys
+                 WHERE account_id = ?1 AND name = ?2 AND revoked_at IS NULL",
+                params![account_id, name],
+                |row| row.get(0),
+            )?;
+            if taken > 0 {
+                return Err(DirectoryError::InvalidKeyName);
+            }
+            tx.execute(
+                "INSERT INTO agent_keys (id, account_id, name, key_hash, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, account_id, name, hash(&secret), now],
+            )?;
+            Ok(())
+        })?;
+        Ok((
+            AgentKeyInfo {
+                id,
+                name: name.to_owned(),
+                created_at: now,
+                last_used_at: None,
+            },
+            secret,
+        ))
+    }
+
+    /// The Account's keys that still work, oldest first.
+    pub fn agent_keys(&self, account_id: &str) -> Result<Vec<AgentKeyInfo>, DirectoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, created_at, last_used_at FROM agent_keys
+             WHERE account_id = ?1 AND revoked_at IS NULL ORDER BY created_at, name",
+        )?;
+        Ok(stmt
+            .query_map(params![account_id], |row| {
+                Ok(AgentKeyInfo {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    last_used_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Who `secret` belongs to, if it is a key that still works; its last
+    /// use is noted (at most once an hour).
+    pub fn agent_key(&self, secret: &str, now: i64) -> Result<Option<AgentKeyUse>, DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT id, account_id, name, last_used_at FROM agent_keys
+                     WHERE key_hash = ?1 AND revoked_at IS NULL",
+                    params![hash(secret)],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<i64>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((key_id, account_id, name, last_used_at)) = found else {
+                return Ok(None);
+            };
+            if last_used_at.is_none_or(|used| now - used >= TOUCH_MS) {
+                tx.execute(
+                    "UPDATE agent_keys SET last_used_at = ?2 WHERE id = ?1",
+                    params![key_id, now],
+                )?;
+            }
+            Ok(Some(AgentKeyUse {
+                account_id,
+                key_id,
+                name,
+            }))
+        })
+    }
+
+    /// Revokes one of `account_id`'s keys: it is refused from now on.
+    pub fn revoke_agent_key(
+        &self,
+        account_id: &str,
+        key_id: &str,
+        now: i64,
+    ) -> Result<(), DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            let changed = tx.execute(
+                "UPDATE agent_keys SET revoked_at = ?3
+                 WHERE id = ?1 AND account_id = ?2 AND revoked_at IS NULL",
+                params![key_id, account_id, now],
+            )?;
+            if changed == 0 {
+                return Err(DirectoryError::NoSuchKey);
+            }
+            Ok(())
+        })
+    }
 }
 
 fn migrate(tx: &Transaction) -> Result<(), DirectoryError> {
@@ -514,9 +767,27 @@ fn migrate(tx: &Transaction) -> Result<(), DirectoryError> {
              state_hash TEXT PRIMARY KEY CHECK (length(state_hash) = 64),
              nonce TEXT NOT NULL,
              verifier TEXT NOT NULL,
-             loopback_port INTEGER CHECK (loopback_port IS NULL OR loopback_port BETWEEN 1 AND 65535),
+             loopback_port INTEGER CHECK (loopback_port IS NULL OR loopback_port BETWEEN 1024 AND 65535),
+             app_challenge TEXT CHECK (app_challenge IS NULL OR length(app_challenge) = 64),
              expires_at INTEGER NOT NULL
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE device_codes (
+             code_hash TEXT PRIMARY KEY CHECK (length(code_hash) = 64),
+             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             challenge TEXT NOT NULL CHECK (length(challenge) = 64),
+             expires_at INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE agent_keys (
+             id TEXT PRIMARY KEY,
+             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+             key_hash TEXT NOT NULL UNIQUE CHECK (length(key_hash) = 64),
+             created_at INTEGER NOT NULL,
+             last_used_at INTEGER,
+             revoked_at INTEGER
+         );
+         CREATE UNIQUE INDEX agent_keys_live_name ON agent_keys(account_id, name)
+             WHERE revoked_at IS NULL;",
     )?;
     tx.execute(
         "INSERT INTO directory_meta (id, version, signup_limit) VALUES (1, ?1, ?2)",
@@ -580,6 +851,11 @@ fn random_hex(bytes: usize) -> Result<String, DirectoryError> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|_| DirectoryError::Random)?;
     Ok(hex(&buf))
+}
+
+/// 64 lowercase hex digits: a SHA-256.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn hex(bytes: &[u8]) -> String {

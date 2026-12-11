@@ -7,7 +7,7 @@ mod support;
 use support::*;
 
 use tasknotes_core::directory::{
-    DirectoryError, GoogleIdentity, SESSION_DAYS, SessionKind, SignIn,
+    DeviceSignIn, DirectoryError, GoogleIdentity, SESSION_DAYS, SessionKind, SignIn,
 };
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -190,8 +190,10 @@ fn a_sign_in_in_progress_is_used_once_and_only_for_ten_minutes() {
         Err(DirectoryError::SignInExpired)
     ));
 
-    let slow = directory.begin_sign_in(Some(51_234), NOW).unwrap();
-    assert_eq!(slow.loopback_port, Some(51_234));
+    let slow = directory
+        .begin_sign_in(Some(device(51_234, "app")), NOW)
+        .unwrap();
+    assert_eq!(slow.device, Some(device(51_234, "app")));
     assert!(matches!(
         directory.take_sign_in(&slow.state, NOW + 10 * 60 * 1000 + 1),
         Err(DirectoryError::SignInExpired)
@@ -224,4 +226,150 @@ fn the_display_name_starts_from_google_and_can_be_changed() {
         directory.set_display_name("no-such-account", "Name"),
         Err(DirectoryError::NoSuchAccount)
     ));
+}
+
+fn sha256_hex(text: &str) -> String {
+    tasknotes_core::task_images::sha256_hex(text.as_bytes())
+}
+
+/// A desktop app's sign-in: its loopback port and the SHA-256 of a secret
+/// only it knows.
+fn device(port: u16, verifier: &str) -> DeviceSignIn {
+    DeviceSignIn {
+        port,
+        challenge: sha256_hex(verifier),
+    }
+}
+
+#[test]
+fn a_desktop_sign_in_names_a_loopback_port_and_the_apps_own_challenge() {
+    let db = TestDb::new();
+    let directory = open_directory(&db).unwrap();
+    for bad in [
+        DeviceSignIn {
+            port: 80,
+            challenge: sha256_hex("app"),
+        },
+        DeviceSignIn {
+            port: 51_234,
+            challenge: "not-a-digest".into(),
+        },
+    ] {
+        assert!(
+            matches!(
+                directory.begin_sign_in(Some(bad.clone()), NOW),
+                Err(DirectoryError::InvalidDeviceSignIn)
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_desktop_code_becomes_a_device_session_once_within_a_minute_for_the_app_that_asked() {
+    let db = TestDb::new();
+    let directory = open_directory(&db).unwrap();
+    let account = created(directory.sign_in(&person(1), NOW).unwrap());
+    let challenge = sha256_hex("the app's own secret");
+
+    let code = directory
+        .issue_device_code(&account.id, &challenge, NOW)
+        .unwrap();
+    assert!(code.starts_with("tnc_"), "{code}");
+    // Another program that caught the code cannot use it without the
+    // app's secret, and trying does not spend it.
+    assert!(matches!(
+        directory.redeem_device_code(&code, "a guess", NOW + 1000),
+        Err(DirectoryError::SignInExpired)
+    ));
+    let (token, signed_in) = directory
+        .redeem_device_code(&code, "the app's own secret", NOW + 2000)
+        .unwrap();
+    assert_eq!(signed_in.id, account.id);
+    let session = directory.session(&token, NOW + 3000).unwrap().unwrap();
+    assert_eq!(session.kind, SessionKind::Device);
+    // Used once.
+    assert!(matches!(
+        directory.redeem_device_code(&code, "the app's own secret", NOW + 4000),
+        Err(DirectoryError::SignInExpired)
+    ));
+    // And only for a minute.
+    let late = directory
+        .issue_device_code(&account.id, &challenge, NOW)
+        .unwrap();
+    assert!(matches!(
+        directory.redeem_device_code(&late, "the app's own secret", NOW + 60_001),
+        Err(DirectoryError::SignInExpired)
+    ));
+}
+
+#[test]
+fn an_agent_key_is_shown_once_kept_as_a_hash_listed_with_its_last_use_and_revoked_at_once() {
+    let db = TestDb::new();
+    let directory = open_directory(&db).unwrap();
+    directory.set_signup_limit(None).unwrap();
+    let account = created(directory.sign_in(&person(1), NOW).unwrap());
+    let other = created(directory.sign_in(&person(2), NOW).unwrap());
+
+    let (key, secret) = directory
+        .create_agent_key(&account.id, "  Claude on the phone  ", NOW)
+        .unwrap();
+    assert_eq!(key.name, "Claude on the phone");
+    assert!(
+        secret.starts_with("tnk_") && secret.len() == 4 + 64,
+        "{secret}"
+    );
+    assert_eq!(key.last_used_at, None);
+    let stored: Vec<String> = {
+        let conn = sql(&db).unwrap();
+        let mut stmt = conn.prepare("SELECT key_hash FROM agent_keys").unwrap();
+        stmt.query_map(params![], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert!(stored.iter().all(|hash| !hash.contains(&secret[4..])));
+
+    // A name is unique among an Account's keys, and readable.
+    for bad in ["", "Claude on the phone", &"k".repeat(61)] {
+        assert!(
+            matches!(
+                directory.create_agent_key(&account.id, bad, NOW),
+                Err(DirectoryError::InvalidKeyName)
+            ),
+            "{bad:?}"
+        );
+    }
+    // Another Account may use the same name.
+    directory
+        .create_agent_key(&other.id, "Claude on the phone", NOW)
+        .unwrap();
+
+    let used = directory.agent_key(&secret, NOW + DAY).unwrap().unwrap();
+    assert_eq!(used.account_id, account.id);
+    assert_eq!(used.name, "Claude on the phone");
+    assert!(directory.agent_key("tnk_unknown", NOW).unwrap().is_none());
+    let listed = directory.agent_keys(&account.id).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].last_used_at, Some(NOW + DAY));
+
+    // Only its own Account revokes it, and then it is refused at once.
+    assert!(matches!(
+        directory.revoke_agent_key(&other.id, &key.id, NOW),
+        Err(DirectoryError::NoSuchKey)
+    ));
+    directory
+        .revoke_agent_key(&account.id, &key.id, NOW + DAY)
+        .unwrap();
+    assert!(
+        directory
+            .agent_key(&secret, NOW + DAY + 1)
+            .unwrap()
+            .is_none()
+    );
+    assert!(directory.agent_keys(&account.id).unwrap().is_empty());
+    // Its name is free again.
+    directory
+        .create_agent_key(&account.id, "Claude on the phone", NOW + DAY)
+        .unwrap();
 }

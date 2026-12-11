@@ -71,8 +71,8 @@ fn a_new_database_keeps_its_version_in_schema_meta_and_user_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("new.db");
     TaskStore::open(&db).unwrap();
-    assert_eq!(SCHEMA_VERSION, 33);
-    assert_eq!(versions(&db), (33, Some(33)));
+    assert_eq!(SCHEMA_VERSION, 34);
+    assert_eq!(versions(&db), (34, Some(34)));
 }
 
 fn synthetic_database(db: &Path) {
@@ -262,7 +262,7 @@ fn a_v31_database_keeps_its_images_and_gains_their_size_and_digest() {
     assert_eq!(versions(&db), (31, Some(31)));
     let before = every_row(&db);
     let store = TaskStore::open(&db).unwrap();
-    assert_eq!(versions(&db), (33, Some(33)));
+    assert_eq!(versions(&db), (34, Some(34)));
     let (kept, bytes) = store.read_task_image(&image.id).unwrap();
     assert_eq!(bytes, png);
     assert_eq!(kept, image);
@@ -413,8 +413,11 @@ fn a_v32_database_keeps_every_audit_entry_and_bulk_change_and_takes_the_website(
     // As v32 left them: no `web`, no Account.
     {
         let conn = Connection::open(&db).unwrap();
-        conn.execute_batch("ALTER TABLE audit_entries DROP COLUMN account_id;")
-            .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE audit_entries DROP COLUMN agent_key;
+             ALTER TABLE audit_entries DROP COLUMN account_id;",
+        )
+        .unwrap();
         rebuild_as(&conn, "audit_entries", |sql| {
             sql.replace(
                 "('desktop', 'web', 'cli', 'mcp')",
@@ -445,7 +448,7 @@ fn a_v32_database_keeps_every_audit_entry_and_bulk_change_and_takes_the_website(
         .unwrap()
         .acting_account("acct_synthetic")
         .unwrap();
-    assert_eq!(versions(&db), (33, Some(33)));
+    assert_eq!(versions(&db), (34, Some(34)));
     assert_eq!(
         audit_and_bulk_rows(&db),
         before,
@@ -472,4 +475,52 @@ fn a_v32_database_keeps_every_audit_entry_and_bulk_change_and_takes_the_website(
             .execute("DELETE FROM audit_entries", [])
             .is_err()
     );
+}
+
+/// Schema v34 (batch 6, Ticket 02, ADR 0018): an Audit Entry names the
+/// Agent Key an AI change came through. A v33 file keeps every entry.
+#[test]
+fn a_v33_database_keeps_every_audit_entry_and_takes_the_agent_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("v33.db");
+    {
+        let store = TaskStore::open(&db).unwrap();
+        store
+            .create_task(CreateTask {
+                title: "Synthetic audited".into(),
+                description: String::new(),
+            })
+            .unwrap();
+    }
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE audit_entries DROP COLUMN agent_key;
+             UPDATE schema_meta SET version = 33; PRAGMA user_version = 33;",
+        )
+        .unwrap();
+    }
+    let before = audit_and_bulk_rows(&db);
+    let mcp = TaskStore::open_as(&db, tasknotes_core::audit::Interface::Mcp)
+        .unwrap()
+        .acting_key("Synthetic agent")
+        .unwrap();
+    assert_eq!(versions(&db), (34, Some(34)));
+    assert_eq!(
+        audit_and_bulk_rows(&db),
+        before,
+        "every row and append number"
+    );
+    mcp.create_task(CreateTask {
+        title: "Synthetic by an agent".into(),
+        description: String::new(),
+    })
+    .unwrap();
+    let latest = TaskStore::open(&db)
+        .unwrap()
+        .list_audit_entries(None, 1, None)
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(latest.agent_key.as_deref(), Some("Synthetic agent"));
 }
