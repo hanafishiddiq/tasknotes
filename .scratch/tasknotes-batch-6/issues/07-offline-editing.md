@@ -24,6 +24,17 @@
 - **Kept until dismissed.** Dismiss hides one and can be undone; nothing is deleted automatically.
 - **Long Offline and Restore.** A device back after the feed's 30 days rebuilds its copy and then still sends its Pending Changes, decided by the clock rule. After a Restore, Pending Changes are not applied (the Restore was the person's choice to go back), but each is kept as an Overwritten Version, so it can be brought back. Nothing a person typed is dropped without a way back.
 
+## Grilling, round 2 (owner, 2026-12-11: "ya semua")
+
+- **Being told.** The device that sees an edit of its own overwritten shows one quiet notice ("1 edit was overwritten — see Settings › Overwritten"), and the section carries a count while any is not dismissed.
+- **Bring back** is a new edit made now; the value it replaces becomes an Overwritten Version in turn, so it can be undone.
+- **An edit to an item Removed elsewhere** applies: the item stays Removed with the new value, and the person is told once where to find it. A Task added Offline to a List Removed elsewhere goes into that List, hidden with it, and the person is told; it is not moved to the Inbox.
+- **Order** (of Tasks, Lists, Note Folders, Subtasks) follows the clock rule but keeps no Overwritten Version. Moving to another List or Folder does keep one.
+- **Bulk Changes** are approved or declined only online; Offline the buttons are off, with the reason.
+- **Progress.** Progress Entries and Pomodoro Sessions only add, so all are kept. A Task's current progress and status follow the clock rule.
+- **Images** can be added Offline: the bytes wait on the device with the Pending Change, shown from there, and are uploaded once it is back.
+- **Decided by the agent (owner saw them):** the banner reads "Offline — your changes are sent when you're back" with the count of Pending Changes; the CLI and MCP keep no Device Copy, so their edits carry the Account's clock; Windows follows from the core; the website gets Offline editing with Ticket 04, and only if its copy persists in the browser (OPFS), since an in-memory copy would lose edits when the tab closes.
+
 ## Questions for the spec
 
 - Whether the clock rule applies to the whole item or to each field. For example, a title changed on one device and a note on the other: does one of them lose?
