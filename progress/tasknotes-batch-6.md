@@ -50,11 +50,13 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] CLI dan MCP lokal dipensiunkan (2026-12-11): hanya Agent Key; `--data-dir`, `TASKNOTES_DATA_DIR`, `access grant` dijawab pesan yang menunjuk ke Agent Key; `ai_access` dan crate e2e dihapus; suite CLI (61) dan MCP (47) jalan in-process di kode yang sama dengan Akun
     - [x] Anggaran 5.000 Task di Device Copy (2026-12-11): halaman daftar p95 4,9 ms, cari 6,9 ms, umpan balik perubahan p95 22 ms (satu-satu) dan 50 ms (100 beruntun, sebelumnya 86 ms; tulisan ke copy kini bergiliran)
     - [x] Draft PR #73 + `/code-review` (2026-12-11): 5 bug dari review diperbaiki, masing-masing dengan tes yang gagal tanpa perbaikannya. Perubahan yang ditolak kini hilang dari layar; catatan "perubahan dibuang" bertahan saat reload; pindah data yang terputus bisa dilanjutkan; copy Akun lain tidak lagi dihapus diam-diam; aturan gambar ada di satu tempat. Semua suite hijau lokal
-    - [ ] 🟡 Han: dua pilihan dari review. (1) Edit saat Offline ditolak saat dicoba, dengan alasan, bukan dinonaktifkan dari awal. (2) Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya)
+    - [x] Offline (Han, 2026-12-11): edit tetap jalan saat offline; versi yang diedit paling akhir menang, versi lain disimpan di bagian khusus. Ini jadi Tiket 07 sesudah deploy
+    - [ ] 🟡 Han: Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya), atau disembunyikan
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
     - [ ] 🔒 Han: pindah sungguhan (butuh Akun production, sesudah deploy Tiket 02)
     - [ ] 🔒 Han: satu build install; lalu cek di jendela (scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture) dan Agent Key untuk MCP Claude
   - [ ] Tiket 04–06
+- [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
