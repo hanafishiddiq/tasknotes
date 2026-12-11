@@ -51,7 +51,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Anggaran 5.000 Task di Device Copy (2026-12-11): halaman daftar p95 4,9 ms, cari 6,9 ms, umpan balik perubahan p95 22 ms (satu-satu) dan 50 ms (100 beruntun, sebelumnya 86 ms; tulisan ke copy kini bergiliran)
     - [x] Draft PR #73 + `/code-review` (2026-12-11): 5 bug dari review diperbaiki, masing-masing dengan tes yang gagal tanpa perbaikannya. Perubahan yang ditolak kini hilang dari layar; catatan "perubahan dibuang" bertahan saat reload; pindah data yang terputus bisa dilanjutkan; copy Akun lain tidak lagi dihapus diam-diam; aturan gambar ada di satu tempat. Semua suite hijau lokal
     - [x] Offline (Han, 2026-12-11): edit tetap jalan saat offline; versi yang diedit paling akhir menang, versi lain disimpan di bagian khusus. Ini jadi Tiket 07 sesudah deploy
-    - [ ] 🟡 Han: Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya), atau disembunyikan
+    - [x] Backups (Han, 2026-12-11): Settings menampilkan Snapshot Akun, termasuk restore. Ini jadi Tiket 08
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
     - [x] PR #73 di-merge ke `main` (`1c81466`, "ya" Han 2026-12-11, CI hijau) dan di-redeploy (versi Worker `e05bdb62`); Admin dan Akun Han tetap terbuka sesudahnya
     - [x] Pindah sungguhan (2026-12-11, Han: "coba kamu saja yang melakukannya"): dijalankan agen lewat Settings di app terpasang. `moved.json` mencatat jumlah tiap tabel sebelum = sesudah (17 tabel); salinan Akun di Mac juga sama; Admin: 1,1 MB, 2 Snapshot. Backup lokal di `before-account/`, database lama tidak berubah (SHA sama)
@@ -60,6 +60,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
+- [ ] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11; siap dikerjakan agen)
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
