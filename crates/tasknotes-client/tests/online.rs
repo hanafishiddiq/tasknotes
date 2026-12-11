@@ -1,0 +1,348 @@
+//! Batch 6, Ticket 03 against the Worker in `wrangler dev`: the Mac's
+//! sign-in through a browser and its loopback port, its Device Copy kept in
+//! step over HTTP and the feed socket, live updates from another client,
+//! the Account's online calls, the one-time move, and signing out. The
+//! Worker's `test/desktop.test.mjs` runs it with `TASKNOTES_TEST_URL` and a
+//! fake browser (`TASKNOTES_TEST_BROWSER`) that signs a synthetic person in
+//! through the fake Google; without them every test returns at once.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tasknotes_client::moving::{self, MoveError};
+use tasknotes_client::online::Online;
+use tasknotes_client::remote::{HttpRemote, RemoteError};
+use tasknotes_client::session::{ChangeKind, Event, OFFLINE_GRACE, Session};
+use tasknotes_client::sign_in::{DeviceSession, SignIn};
+use tasknotes_core::device_copy::DeviceCopy;
+use tasknotes_core::task_images::AddTaskImage;
+use tasknotes_core::tasks::TaskStore;
+
+const PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 7, 7,
+];
+
+fn origin() -> Option<String> {
+    std::env::var("TASKNOTES_TEST_URL").ok()
+}
+
+/// Signs `person` in as the Mac app does: the fake browser opens the
+/// sign-in address, goes through the fake Google and lands on the loopback
+/// port. The same `person` is the same Google account.
+fn sign_in(origin: &str, person: &str) -> DeviceSession {
+    let browser = std::env::var("TASKNOTES_TEST_BROWSER").expect("the fake browser");
+    let started = SignIn::start(origin).unwrap();
+    let url = started.url.clone();
+    let person = person.to_owned();
+    let opened = std::thread::spawn(move || {
+        let body = json!({"url": url, "person": person}).to_string();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut answer = agent
+            .post(&browser)
+            .header("Content-Type", "application/json")
+            .send(body.as_bytes())
+            .unwrap();
+        let status = answer.status();
+        let text = answer.body_mut().read_to_string().unwrap_or_default();
+        assert_eq!(status, 200, "the browser: {text}");
+    });
+    let session = started
+        .finish(Duration::from_secs(30), &AtomicBool::new(false))
+        .unwrap();
+    opened.join().unwrap();
+    session
+}
+
+fn person(tag: &str) -> String {
+    format!("{tag}-{}", uuid::Uuid::new_v4().simple())
+}
+
+type Events = Arc<Mutex<Vec<(Instant, Event)>>>;
+
+fn session(origin: &str, signed: &DeviceSession, dir: &std::path::Path) -> (Session, Events) {
+    let copy = DeviceCopy::open(&dir.join("copy.db"), &signed.account.id).unwrap();
+    let remote = HttpRemote::new(origin, &signed.account.id, &signed.token);
+    let events: Events = Arc::default();
+    let sink = Arc::clone(&events);
+    let mut session = Session::new(copy, Box::new(remote), OFFLINE_GRACE, move |event| {
+        sink.lock().unwrap().push((Instant::now(), event));
+    });
+    session.start();
+    assert!(
+        eventually(Duration::from_secs(30), || !session.status().loading),
+        "the copy is built"
+    );
+    (session, events)
+}
+
+fn eventually(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ready()
+}
+
+/// A change made by another client of the Account (the website, another
+/// device): straight to `/commands` with its own session.
+fn elsewhere(origin: &str, signed: &DeviceSession, command: &str, args: Value) -> Value {
+    let body = json!({
+        "command": command,
+        "args": args,
+        "read_revision": 0,
+        "client_change_id": uuid::Uuid::new_v4().to_string(),
+    })
+    .to_string();
+    let mut response = ureq::post(&format!("{origin}/v1/db/{}/commands", signed.account.id))
+        .header("Authorization", &format!("Bearer {}", signed.token))
+        .header("Content-Type", "application/json")
+        .send(body.as_bytes())
+        .unwrap();
+    let outcome: Value = response.body_mut().read_json().unwrap();
+    assert_eq!(outcome["ok"], true, "{outcome}");
+    outcome["result"].clone()
+}
+
+#[test]
+fn the_mac_signs_in_through_the_browser_and_manages_its_account() {
+    let Some(origin) = origin() else { return };
+    let who = person("mac");
+    let signed = sign_in(&origin, &who);
+    assert!(signed.token.starts_with("tns_"));
+    let online = Online::new(&origin, &signed.account.id, &signed.token);
+    assert_eq!(online.me().unwrap().email, signed.account.email);
+
+    let renamed = online.set_display_name("Synthetic River").unwrap();
+    assert_eq!(renamed.display_name, "Synthetic River");
+
+    // Agent Keys: shown once, listed without their secret, revoked.
+    let made = online.create_key("Synthetic laptop agent").unwrap();
+    assert!(made.secret.starts_with("tnk_"));
+    let listed = online.keys().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Synthetic laptop agent");
+    assert_eq!(listed[0].last_used_at, None);
+    online.revoke_key(&made.key.id).unwrap();
+    assert!(online.keys().unwrap().is_empty());
+
+    // The Mac's time zone reaches the Directory.
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = session(&origin, &signed, dir.path());
+    let settings = session.store().account_settings().unwrap();
+    session
+        .change(
+            ChangeKind::Edit,
+            "set_time_zone",
+            json!({"timeZone": "Asia/Jakarta", "expectedRevision": settings.revision}),
+        )
+        .unwrap();
+    assert!(eventually(Duration::from_secs(10), || {
+        online.me().unwrap().time_zone.as_deref() == Some("Asia/Jakarta")
+    }));
+
+    // Snapshots: a Manual one, listed and readable.
+    let taken = online.take_snapshot().unwrap();
+    assert!(online.snapshots().unwrap().iter().any(|s| s.id == taken.id));
+    let kept = online.snapshot(&taken.id).unwrap();
+    assert!(kept.tables.iter().any(|t| t.name == "tasks"));
+
+    // Signing out ends the session online; the copy hears it too.
+    session.close();
+    online.sign_out().unwrap();
+    assert!(matches!(online.me(), Err(RemoteError::SignedOut)));
+}
+
+#[test]
+fn the_copy_follows_the_account_and_another_clients_change_shows_within_a_second() {
+    let Some(origin) = origin() else { return };
+    let who = person("live");
+    let mac = sign_in(&origin, &who);
+    let website = sign_in(&origin, &who);
+    assert_eq!(mac.account.id, website.account.id);
+    let dir = tempfile::tempdir().unwrap();
+    let (session, events) = session(&origin, &mac, dir.path());
+
+    // The Mac's own change is on screen at once and reaches the Account.
+    let task = session
+        .change(
+            ChangeKind::Edit,
+            "create_task",
+            json!({"title": "Synthetic from the Mac", "description": ""}),
+        )
+        .unwrap();
+    let id = task["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        session.store().get_task(&id).unwrap().unwrap().title,
+        "Synthetic from the Mac"
+    );
+    assert!(eventually(Duration::from_secs(10), || session
+        .status()
+        .pending
+        == 0));
+    let remote = HttpRemote::new(&origin, &mac.account.id, &mac.token);
+    let page = tasknotes_client::remote::Remote::rows(&remote, "tasks", None, 50).unwrap();
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.row.as_ref().is_some_and(|r| r["id"] == id.as_str()))
+    );
+
+    // An image keeps its bytes, online too.
+    let image_id = uuid::Uuid::new_v4().to_string();
+    session
+        .add_image(
+            &image_id,
+            AddTaskImage {
+                task_id: id.clone(),
+                media_type: "image/png".into(),
+                bytes: PNG.to_vec(),
+            },
+        )
+        .unwrap();
+    assert!(eventually(Duration::from_secs(10), || session
+        .status()
+        .pending
+        == 0));
+    assert_eq!(
+        tasknotes_client::remote::Remote::image(&remote, &image_id).unwrap(),
+        PNG
+    );
+
+    // Live: 50 changes from the website, each timed until the Mac has it.
+    let mut took = Vec::new();
+    for n in 0..50 {
+        let title = format!("Synthetic live {n}");
+        let sent = Instant::now();
+        let made = elsewhere(
+            &origin,
+            &website,
+            "create_task",
+            json!({"title": title, "description": ""}),
+        );
+        let made_id = made["id"].as_str().unwrap().to_owned();
+        assert!(
+            eventually(Duration::from_secs(5), || {
+                session.store().get_task(&made_id).unwrap().is_some()
+            }),
+            "change {n} arrived"
+        );
+        took.push(sent.elapsed());
+    }
+    took.sort();
+    let p95 = took[(took.len() * 95).div_ceil(100) - 1];
+    let p50 = took[took.len() / 2];
+    println!(
+        "LIVE-UPDATE p50={}ms p95={}ms max={}ms over {} trials",
+        p50.as_millis(),
+        p95.as_millis(),
+        took.last().unwrap().as_millis(),
+        took.len()
+    );
+    assert!(p95 < Duration::from_secs(1), "p95 {p95:?}");
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Applied(_))),
+        "the window is told"
+    );
+    session.close();
+}
+
+#[test]
+fn a_copy_built_again_from_the_account_matches_it() {
+    let Some(origin) = origin() else { return };
+    let mac = sign_in(&origin, &person("rebuild"));
+    let first = tempfile::tempdir().unwrap();
+    let (session, _) = session(&origin, &mac, first.path());
+    let list = session
+        .change(
+            ChangeKind::Edit,
+            "create_list",
+            json!({"name": "Synthetic Home"}),
+        )
+        .unwrap();
+    for n in 0..30 {
+        session
+            .change(
+                ChangeKind::Edit,
+                "create_task",
+                json!({"title": format!("Synthetic {n}"), "description": "", "listIds": [list["id"]]}),
+            )
+            .unwrap();
+    }
+    assert!(eventually(Duration::from_secs(20), || session
+        .status()
+        .pending
+        == 0));
+    let mine = session.store().take_snapshot().unwrap();
+    session.close();
+
+    // A second Mac (or this one after signing in again) builds its copy.
+    let second = tempfile::tempdir().unwrap();
+    let (again, _) = self::session(&origin, &mac, second.path());
+    assert!(eventually(Duration::from_secs(10), || {
+        again.store().take_snapshot().unwrap().tables == mine.tables
+    }));
+    again.close();
+}
+
+#[test]
+fn the_data_from_before_accounts_moves_once_into_an_empty_account() {
+    let Some(origin) = origin() else { return };
+    let mac = tempfile::tempdir().unwrap();
+    let old = mac.path().join("tasknotes.db");
+    {
+        let store = TaskStore::open(&old).unwrap();
+        let task = store
+            .run_command(tasknotes_core::commands::Envelope {
+                command: "create_task".into(),
+                args: json!({"title": "Synthetic old task", "description": ""}),
+                read_revision: 0,
+                client_change_id: "old-1".into(),
+            })
+            .unwrap()
+            .result
+            .unwrap();
+        store
+            .add_task_image(AddTaskImage {
+                task_id: task["id"].as_str().unwrap().into(),
+                media_type: "image/png".into(),
+                bytes: PNG.to_vec(),
+            })
+            .unwrap();
+    }
+    let signed = sign_in(&origin, &person("move"));
+    let online = Online::new(&origin, &signed.account.id, &signed.token);
+    let prepared = moving::prepare(&old, 1_765_500_000_000).unwrap();
+    let report = moving::send(&prepared, &online, &signed.account.id, 1_765_500_001_000).unwrap();
+    assert!(report.matches(), "{report:?}");
+    assert_eq!(report.after["tasks"], 1);
+    assert_eq!(report.after[moving::IMAGES], 1);
+    let image = &prepared.snapshot.images[0];
+    let remote = HttpRemote::new(&origin, &signed.account.id, &signed.token);
+    assert_eq!(
+        tasknotes_client::remote::Remote::image(&remote, &image.id).unwrap(),
+        PNG
+    );
+    println!(
+        "MOVE-COUNTS {}",
+        serde_json::to_string(&report.after).unwrap()
+    );
+
+    // The Account holds something now: a second move is refused.
+    let again = moving::prepare(&old, 1_765_500_002_000).unwrap();
+    assert!(matches!(
+        moving::send(&again, &online, &signed.account.id, 1_765_500_003_000),
+        Err(MoveError::AccountNotEmpty)
+    ));
+}

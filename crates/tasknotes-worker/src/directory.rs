@@ -76,6 +76,10 @@ pub enum Call {
         id: String,
         name: String,
     },
+    SetTimeZone {
+        id: String,
+        zone: String,
+    },
     // Admin (the Operator only; the Worker checks who asks).
     Overview,
     SetSignupLimit {
@@ -211,6 +215,7 @@ impl Directory {
             }
             Call::Account { id } => to_value(&rules.account(&id)?),
             Call::SetDisplayName { id, name } => to_value(&rules.set_display_name(&id, &name)?),
+            Call::SetTimeZone { id, zone } => to_value(&rules.set_time_zone(&id, &zone)?),
             Call::Overview => json!({
                 "accounts": rules.accounts()?,
                 "waitlist": rules.waitlist()?,

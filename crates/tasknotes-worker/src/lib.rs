@@ -784,7 +784,12 @@ impl Account {
         Ok(Err(TaskError::TaskImageElsewhere))
     }
 
-    async fn command(&self, mut req: Request, store: &TaskStore) -> Result<Response> {
+    async fn command(
+        &self,
+        mut req: Request,
+        account: &str,
+        store: &TaskStore,
+    ) -> Result<Response> {
         let text = req.text().await?;
         if text.len() > ENVELOPE_MAX {
             return refuse(413, "invalid_input", "The command is too large");
@@ -802,14 +807,38 @@ impl Account {
                 );
             }
         };
+        let sets_time_zone = envelope.command == "set_time_zone";
         match store.run_command(envelope) {
             Ok(outcome) => {
                 if outcome.seq.is_some() {
                     self.send_new_entries();
                 }
+                if sets_time_zone && outcome.ok {
+                    self.tell_directory_time_zone(account, store).await;
+                }
                 Response::from_json(&outcome)
             }
             Err(error) => refused(&error),
+        }
+    }
+
+    /// The Directory keeps the zone a device of the Account follows. The
+    /// Account's own setting is what counts; a Directory that missed it
+    /// learns it at the next change of zone.
+    async fn tell_directory_time_zone(&self, account: &str, store: &TaskStore) {
+        let Ok(settings) = store.account_settings() else {
+            return;
+        };
+        let call = directory::Call::SetTimeZone {
+            id: account.to_owned(),
+            zone: settings.time_zone,
+        };
+        match directory::ask(&self.env, &call).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(refusal)) => {
+                console_error!("the Directory refused the time zone: {}", refusal.message)
+            }
+            Err(error) => console_error!("the Directory did not take the time zone: {error}"),
         }
     }
 
@@ -1325,7 +1354,7 @@ impl DurableObject for Account {
                 })
                 .map_or_else(|error| refused(&error), |()| Response::empty())
             }
-            (Method::Post, Route::Commands) => self.command(req, &store).await,
+            (Method::Post, Route::Commands) => self.command(req, &account, &store).await,
             (Method::Post, Route::Mcp) => self.mcp(req, &account, &store).await,
             (Method::Post, Route::Cli) if interface == Interface::Cli => {
                 self.cli(req, &account, &store).await
