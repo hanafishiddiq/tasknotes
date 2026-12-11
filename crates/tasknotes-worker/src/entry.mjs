@@ -12,7 +12,7 @@
 // panic inside a transaction never commits. The next request runs on a
 // fresh instance.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import RustWorker, { Account as RustAccount } from "../build/index.js";
+import RustWorker, { Account as RustAccount, Directory as RustDirectory } from "../build/index.js";
 
 const waiting = new Set();
 
@@ -73,5 +73,16 @@ export class Account extends DurableObject {
 
   webSocketError(socket, error) {
     return this.rust.webSocketError(socket, error);
+  }
+}
+
+export class Directory extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.rust = new RustDirectory(ctx, env);
+  }
+
+  fetch(request) {
+    return guarded(() => this.rust.fetch(request));
   }
 }

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. The owner creates the Google OAuth client and approves the first deploy (see Owner steps).
 
-**Implementation:** not started
+**Implementation:** in progress on `feat/batch6-02-accounts`. Step A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions) is done; see Comments.
 
 ## Acceptance criteria
 
@@ -49,3 +49,33 @@
 - Approve the first deploy to `tasknotes.adamaja.store` (DNS record on the existing zone).
 
 ## Comments
+
+### 2026-12-11 · Plan and step A: Google sign-in, the Directory, web sessions
+
+The ticket is done in steps, each committed and reported to the owner:
+- **A:** sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions.
+- **B:** the desktop sign-in through a loopback code.
+- **C:** Agent Keys, which replace the dev token, and the Agent Key name in the audit.
+- **D:** the remote MCP.
+- **E:** Admin, Account Deletion, the privacy page, quotas and rate limits.
+- **F:** the CLI and MCP as thin clients.
+
+Step A:
+- **The Directory** is `tasknotes_core::directory`, a module of the core like `snapshot`, so its rules are tested natively and inside a Durable Object alike (`tests/directory.rs`, 7 tests).
+  - The Worker's `Directory` Durable Object (one object, `directory`) only passes calls to it.
+  - It keeps Accounts (Google subject id, email, display name, time zone, created, last active, quota 1 GB), the Sign-up Limit (1 on a new Directory), the Waitlist (each address once), sign-ins in progress (10 minutes, used once) and sessions.
+- **Sessions** are `tns_` and 64 random hex digits. Only their SHA-256 is kept.
+  - A session used within 30 days keeps going for 30 more. Its expiry and the Account's last activity are written at most once an hour.
+  - Sign-out ends that session only.
+- **Sign-in** is `GET /signin` and then `GET /auth/callback`.
+  - **Request:** `openid email profile`, PKCE S256, a nonce, and a state bound to the browser by a 10-minute HTTP-only cookie.
+  - **Exchange:** the code is exchanged at Google's token endpoint with the client secret and the verifier. That endpoint must be HTTPS, or the loopback address in tests.
+  - **ID token:** it is read only from that exchange, with the issuer, audience (and `azp` for a list), expiry and nonce checked, and a verified email required. It comes straight from Google over TLS, so it is not checked against Google's keys, as OpenID Connect Core 3.1.3.7 allows.
+- **The website session** is the cookie `tn_session`: HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age 30 days.
+  - It is the interface `web`, whatever the client sends.
+  - It opens its own Account's database only; another id answers 404.
+  - With it, a change (and the feed socket) must carry the website's own `Origin`, otherwise 403 `cross_site`.
+- **Past the Sign-up Limit:** the page says "Tasknotes is limited to N people for now" ("1 person" at 1), and no session is made.
+- **Not yet:** the dev token stays for the CLI and MCP tests until step C. A Worker without `TASKNOTES_DEV_TOKEN` takes none.
+- **Evidence:** `test/signin.test.mjs` (6 tests) against a fake Google on the loopback address that checks the client, the redirect address and PKCE as Google does. Two deliberate breaks each turned the tests red: dropping the nonce check, and letting the client's interface header through.
+

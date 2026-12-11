@@ -42,6 +42,9 @@ use tasknotes_core::tasks::{TaskError, TaskStore};
 use wasm_bindgen::JsValue;
 use worker::*;
 
+mod directory;
+mod sign_in;
+
 /// How many feed entries one read takes while catching a socket up.
 const FEED_READ: u32 = 500;
 /// The largest command envelope taken, in bytes.
@@ -54,21 +57,65 @@ const FILES: &str = "FILES";
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
+    match (req.method(), path.as_str()) {
+        (Method::Get, "/signin") => return sign_in::start(&env).await,
+        (Method::Get, "/auth/callback") => return sign_in::callback(&req, &env).await,
+        (Method::Post, "/signout") => return sign_in::sign_out(&req, &env).await,
+        (_, "/v1/me") => return sign_in::me(req, &env).await,
+        _ => {}
+    }
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let ["v1", "db", id, rest @ ..] = parts.as_slice() else {
         return refuse(404, "not_found", "No such address");
     };
-    if Route::of(rest).is_none() {
+    let Some(route) = Route::of(rest) else {
         return refuse(404, "not_found", "No such address");
-    }
+    };
     if !valid_account_id(id) {
         return refuse(404, "not_found", "No such database");
     }
-    if let Some(refusal) = signed_in(&req, &env) {
-        return refusal;
-    }
     let stub = env.durable_object("ACCOUNT")?.get_by_name(id)?;
-    stub.fetch_with_request(req).await
+    let signed = match sign_in::signed_in(&req, &env).await? {
+        Some(Ok(signed)) => signed,
+        Some(Err(refusal)) => return Ok(refusal),
+        // Until Agent Keys (Ticket 02, step C): the local dev token.
+        None => {
+            if let Some(refusal) = dev_token(&req, &env) {
+                return refusal;
+            }
+            return stub.fetch_with_request(req).await;
+        }
+    };
+    // A session opens its own Account's database only.
+    if signed.account_id != *id {
+        return refuse(404, "not_found", "No such database");
+    }
+    // A feed socket with the website's cookie must come from the website.
+    if signed.by_cookie && route == Route::Feed && !sign_in::same_origin(&req, &env) {
+        return refuse(
+            403,
+            "cross_site",
+            "This request did not come from Tasknotes itself",
+        );
+    }
+    stub.fetch_with_request(as_interface(&req, signed.interface)?)
+        .await
+}
+
+/// `req` with the interface the Worker decided, whatever the client said.
+fn as_interface(req: &Request, interface: Interface) -> Result<Request> {
+    let headers = Headers::new();
+    for (name, value) in req.headers().entries() {
+        if !name.eq_ignore_ascii_case("X-Tasknotes-Interface") {
+            headers.append(&name, &value)?;
+        }
+    }
+    headers.set("X-Tasknotes-Interface", interface.as_str())?;
+    let mut init = RequestInit::new();
+    init.with_method(req.method())
+        .with_headers(headers)
+        .with_body(req.inner().body().map(JsValue::from));
+    Request::new_with_init(req.url()?.as_ref(), &init)
 }
 
 /// 1–64 letters, digits, `-` or `_`.
@@ -79,14 +126,12 @@ fn valid_account_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The sign-in stub: `None` when the request carries the dev token.
-fn signed_in(req: &Request, env: &Env) -> Option<Result<Response>> {
+/// The local dev token, until Agent Keys replace it (step C): `None` when
+/// the request carries it. A Worker without `TASKNOTES_DEV_TOKEN` takes no
+/// dev token at all.
+fn dev_token(req: &Request, env: &Env) -> Option<Result<Response>> {
     let Ok(secret) = env.secret("TASKNOTES_DEV_TOKEN") else {
-        return Some(refuse(
-            503,
-            "not_configured",
-            "Sign-in is not configured on this Worker",
-        ));
+        return Some(refuse(401, "not_signed_in", "Sign in to continue"));
     };
     let expected = secret.to_string();
     if expected.len() < 32 {
@@ -111,7 +156,7 @@ fn signed_in(req: &Request, env: &Env) -> Option<Result<Response>> {
 }
 
 /// Compares in time that depends only on the lengths.
-fn same_secret(given: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn same_secret(given: &[u8], expected: &[u8]) -> bool {
     given.len() == expected.len()
         && given
             .iter()
@@ -157,7 +202,7 @@ impl<'a> Route<'a> {
     }
 }
 
-fn refuse(status: u16, code: &str, message: &str) -> Result<Response> {
+pub(crate) fn refuse(status: u16, code: &str, message: &str) -> Result<Response> {
     Ok(
         Response::from_json(&json!({"ok": false, "error": {"code": code, "message": message}}))?
             .with_status(status),
