@@ -424,3 +424,12 @@ These numbers leave out the network and the real Durable Object host. A device f
 - The two Worker scripts and the two harness scripts now start `wrangler dev` in its own process group, stop the whole group and release its pipes (`stopDev`). After a local run, no `wrangler` or `workerd` process is left.
 - The `worker` job has `timeout-minutes: 30`.
 
+### 2026-12-11 · Owner's decisions on the review
+
+The owner accepted the three recommendations ("ya, ikut rekomendasi saja"):
+1. The website (`web`) has the Mac app's rights: private Notes, deciding Bulk Changes, Restore.
+2. A Daily Snapshot is taken only on a day with changes, so the 7 daily ones may span more than 7 calendar days.
+3. A Snapshot is stored as JSON, the same format the pre-Account move (Ticket 03) uses.
+
+Merging #70 and then #71 into `main` still waits for the owner's own "ya", after `/code-review` and a green CI.
+
