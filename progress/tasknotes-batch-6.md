@@ -54,9 +54,10 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [ ] 🟡 Han: Backups di Settings = Snapshot Akun, termasuk restore (ADR 0020 menundanya), atau disembunyikan
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
     - [x] PR #73 di-merge ke `main` (`1c81466`, "ya" Han 2026-12-11, CI hijau) dan di-redeploy (versi Worker `e05bdb62`); Admin dan Akun Han tetap terbuka sesudahnya
-    - [ ] 🔒 Han: pindah sungguhan (Akun production sudah ada dan masih kosong)
+    - [x] Pindah sungguhan (2026-12-11, Han: "coba kamu saja yang melakukannya"): dijalankan agen lewat Settings di app terpasang. `moved.json` mencatat jumlah tiap tabel sebelum = sesudah (17 tabel); salinan Akun di Mac juga sama; Admin: 1,1 MB, 2 Snapshot. Backup lokal di `before-account/`, database lama tidak berubah (SHA sama)
     - [x] Build install (2026-12-11, "ya" Han): app, `tasknotes` dan `tasknotes-mcp` dari `main` `1c81466` terpasang; app di-re-sign (`store.adamaja.tasknotes`, verify lolos) dan menampilkan layar masuk. Backup di `~/Library/Application Support/store.adamaja.tasknotes.pre-batch6-20261211/` (`data/` SHA sama, integrity ok; `old-programs/`). Database lokal tidak tersentuh. Cache build (18 GB) dihapus
-    - [ ] Han masuk di app, lalu Agent Key untuk MCP Claude (CLI dan MCP baru menolak tanpa key)
+    - [x] Han masuk di app (2026-12-11)
+    - [ ] Agent Key untuk MCP Claude (CLI dan MCP baru menolak tanpa key)
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
