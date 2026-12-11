@@ -55,7 +55,9 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] 🔒 Dry run di salinan database asli ke `wrangler dev` lokal (Han "ya", 2026-12-11): lulus. 17 tabel sama baris per baris, gambar sama SHA-256, copy Mac sama, percobaan kedua ditolak, file asli tidak berubah; salinan dihapus sesudahnya
     - [x] PR #73 di-merge ke `main` (`1c81466`, "ya" Han 2026-12-11, CI hijau) dan di-redeploy (versi Worker `e05bdb62`); Admin dan Akun Han tetap terbuka sesudahnya
     - [ ] 🔒 Han: pindah sungguhan (Akun production sudah ada dan masih kosong)
-    - [ ] 🔒 Han: satu build install; lalu cek di jendela (scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture) dan Agent Key untuk MCP Claude
+    - [x] Build install (2026-12-11, "ya" Han): app, `tasknotes` dan `tasknotes-mcp` dari `main` `1c81466` terpasang; app di-re-sign (`store.adamaja.tasknotes`, verify lolos) dan menampilkan layar masuk. Backup di `~/Library/Application Support/store.adamaja.tasknotes.pre-batch6-20261211/` (`data/` SHA sama, integrity ok; `old-programs/`). Database lokal tidak tersentuh. Cache build (18 GB) dihapus
+    - [ ] Han masuk di app, lalu Agent Key untuk MCP Claude (CLI dan MCP baru menolak tanpa key)
+    - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
