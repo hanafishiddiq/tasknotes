@@ -43,6 +43,17 @@ impl Interface {
         }
     }
 
+    /// The person's own interfaces as an SQL list, `('desktop', 'web')`:
+    /// whose Audit Entries record a person's decisions.
+    pub(crate) fn persons_own_sql() -> String {
+        let own: Vec<String> = [Self::Desktop, Self::Web, Self::Cli, Self::Mcp]
+            .into_iter()
+            .filter(|i| i.is_persons_own())
+            .map(|i| format!("'{}'", i.as_str()))
+            .collect();
+        format!("({})", own.join(", "))
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Desktop => "desktop",
@@ -335,7 +346,6 @@ pub(crate) fn migrate_v33(migration: &Transaction) -> Result<(), TaskError> {
                CHECK(account_id IS NULL OR length(account_id) BETWEEN 1 AND 64);",
         )?;
     }
-    migration.execute("UPDATE schema_meta SET version = 33", ())?;
     crate::db::set_schema_version(migration, 33)?;
     Ok(())
 }
@@ -503,7 +513,7 @@ impl TaskStore {
     /// `seen`, so its cost does not grow with the log. It also names the Tasks
     /// those entries created, which the window marks as new.
     pub fn outside_changes(&self, seen: Option<i64>) -> Result<OutsideChanges, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let conn = self.connect()?;
         let latest = conn.query_row(
             "SELECT coalesce(max(sequence), 0) FROM audit_entries",

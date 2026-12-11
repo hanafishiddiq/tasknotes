@@ -220,7 +220,7 @@ fn snapshot_key(account: &str, snapshot: &str) -> String {
     format!("{}{snapshot}.json", snapshots_prefix(account))
 }
 
-/// A Worker error as a 500 with no detail: R2 or the runtime failed.
+/// A Worker error as a 503 with no detail: R2 or the runtime failed.
 fn unavailable(what: &str) -> Result<Response> {
     refuse(503, "storage_unavailable", what)
 }
@@ -257,6 +257,13 @@ impl Account {
     ) -> std::result::Result<TaskStore, TaskError> {
         let storage: JsValue = self.state.storage().as_raw().into();
         TaskStore::on_durable_object(storage, interface)?.acting_account(account)
+    }
+
+    /// What reads the feed for the open sockets: those belong to the
+    /// person's own windows, whoever sent the change they are told about.
+    fn feed_reader(&self) -> std::result::Result<TaskStore, TaskError> {
+        let storage: JsValue = self.state.storage().as_raw().into();
+        TaskStore::on_durable_object(storage, Interface::Web)
     }
 
     fn files(&self) -> Result<Bucket> {
@@ -400,6 +407,7 @@ impl Account {
     /// Restores Snapshot `id` after keeping a Pre-restore one, while every
     /// change waits; then every copy rebuilds.
     async fn restore(&self, account: &str, id: &str, store: &TaskStore) -> Result<Response> {
+        // Refused before the restore holds every change or reads R2.
         if !store.interface().may_restore() {
             return refused(&TaskError::RestoreNotAllowed);
         }
@@ -422,6 +430,9 @@ impl Account {
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body.bytes().await?) else {
             return refused(&TaskError::SnapshotNotUsable);
         };
+        if let Err(error) = store.check_restorable(&snapshot) {
+            return refused(&error);
+        }
         let desktop = match self.store(Interface::Desktop, account) {
             Ok(desktop) => desktop,
             Err(error) => return refused(&error),
@@ -435,7 +446,7 @@ impl Account {
         };
         match store.restore_snapshot(&snapshot, &entry.id) {
             Ok(seq) => {
-                self.send_new_entries(store);
+                self.send_new_entries();
                 Response::from_json(&json!({"ok": true, "seq": seq, "pre_restore": pre_restore}))
             }
             Err(error) => refused(&error),
@@ -454,7 +465,7 @@ impl Account {
         };
         match store.load_snapshot_into_empty(&snapshot) {
             Ok(()) => {
-                self.send_new_entries(store);
+                self.send_new_entries();
                 let images: Vec<&str> = snapshot.images.iter().map(|i| i.id.as_str()).collect();
                 Response::from_json(&json!({"ok": true, "images": images}))
             }
@@ -497,7 +508,7 @@ impl Account {
         match outcome {
             Ok(Ok(outcome)) => {
                 if outcome.seq.is_some() {
-                    self.send_new_entries(store);
+                    self.send_new_entries();
                 }
                 Response::from_json(&outcome)
             }
@@ -639,7 +650,7 @@ impl Account {
         match store.run_command(envelope) {
             Ok(outcome) => {
                 if outcome.seq.is_some() {
-                    self.send_new_entries(store);
+                    self.send_new_entries();
                 }
                 Response::from_json(&outcome)
             }
@@ -709,9 +720,14 @@ impl Account {
     }
 
     /// After a command: every open socket gets what it has not had yet.
-    fn send_new_entries(&self, store: &TaskStore) {
+    fn send_new_entries(&self) {
+        let reader = self.feed_reader();
         for socket in self.state.get_websockets() {
-            if catch_up(store, &socket).is_err() {
+            let sent = match &reader {
+                Ok(reader) => catch_up(reader, &socket),
+                Err(error) => Err(Error::RustError(error.to_string())),
+            };
+            if sent.is_err() {
                 let _ = socket.close(Some(1011), Some("The feed could not be read"));
             }
         }

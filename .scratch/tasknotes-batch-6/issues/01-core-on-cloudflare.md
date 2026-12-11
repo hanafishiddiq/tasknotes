@@ -433,3 +433,23 @@ The owner accepted the three recommendations ("ya, ikut rekomendasi saja"):
 
 Merging #70 and then #71 into `main` still waits for the owner's own "ya", after `/code-review` and a green CI.
 
+### 2026-12-11 · `/code-review` (Standards and Spec), and what changed
+
+Fixed, each with a test that failed first:
+- **AI could read every row.** In the core, `rows_page` and `feed_after` did not check who was asking; only the Worker refused AI. Both are now limited to the person's own windows in the core, so the CLI and MCP get `desktop_only` even without the Worker.
+- **AI could add images.** Adding an image (the native one and `add_stored_task_image`) is now refused to the CLI and MCP, following ADR 0012: they keep references only.
+- **A restore could undo a decision made on the website.** A restore read Bulk Change decisions only from the desktop's Audit Entries, so a request decided on the website could come back as waiting. It now reads them from both of the person's own interfaces.
+- **A file restore set the feed back.** Restoring a Backup file brought back the Backup's own feed. The sequence went backwards and no reader was told to rebuild. The live feed and answered changes are now kept, and a `restore` entry tells every reader to rebuild, as after a Snapshot restore.
+- **The feed stopped after a change from AI.** Moving the rows and feed check into the core showed that the Worker read the feed for the open sockets as whoever sent the change. After an MCP change, those sockets would have closed. The sockets belong to the person's own windows, so the Worker now reads the feed as them (`feed_reader`). The Worker's feed test caught this.
+- **A refused restore still kept a Pre-restore Snapshot.** The Worker now checks that the Snapshot can be restored (`check_restorable`) before keeping one, so a refused restore leaves none behind.
+- **Small fixes.** Four migrations wrote `schema_meta` twice. `require_desktop` is now `require_persons_own`, since `web` passes it too. One comment said 500 where the code answers 503.
+
+Recorded, not changed now:
+- **Older Snapshots after a schema change.** These are recorded in ADR 0020 under "Not yet": the next schema change must bring Snapshots forward.
+- **Pomodoro "today".** It still groups sessions by the device's offset at the start of each session, with the Account's zone only as a fallback. On the Mac the two are the same. The phone ticket decides this, where they can differ.
+- **Routes the review called out of scope:** `POST /import`, `PUT images/<id>` and `GET snapshots/<id>`. They stay, because the acceptance item "loads byte for byte into an empty Account" needs them. Only the person's own devices reach them.
+- **Code-shape suggestions, left for later.** These would not change behavior:
+  - the Worker's repeated R2 helpers;
+  - matching error codes as strings;
+  - a module of its own for the fed tables.
+

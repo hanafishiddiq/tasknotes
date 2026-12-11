@@ -227,7 +227,6 @@ pub(crate) fn migrate_v32(migration: &Transaction) -> Result<(), TaskError> {
          CREATE INDEX task_images_task ON task_images(task_id, created_at);",
     )?;
     crate::commands::add_capture_triggers(migration, "task_images")?;
-    migration.execute("UPDATE schema_meta SET version = 32", ())?;
     crate::db::set_schema_version(migration, 32)?;
     Ok(())
 }
@@ -288,6 +287,8 @@ impl TaskStore {
     /// Keeps an image for a Task's notes; the caller writes its reference
     /// (`image_reference`) into the notes. The Task itself is not written.
     pub fn add_task_image(&self, input: AddTaskImage) -> Result<TaskImage, TaskError> {
+        // ADR 0012: images are the person's; AI only keeps references.
+        self.require_persons_own()?;
         check_image(&input.media_type, &input.bytes)?;
         let now = current_millis()?;
         self.write(|tx| {

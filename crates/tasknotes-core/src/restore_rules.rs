@@ -102,8 +102,11 @@ pub(crate) fn keep_what_must_survive(tx: &Transaction, live: &str) -> Result<(),
         ),
         params![],
     )?;
+    // Decided by the person, in the Mac app or on the website.
+    let own = crate::audit::Interface::persons_own_sql();
     tx.execute(
-        "UPDATE main.bulk_requests
+        &format!(
+            "UPDATE main.bulk_requests
          SET (status, decided_at) = (
            SELECT CASE WHEN a.action = ?1 THEN 'declined'
                        WHEN a.outcome = 'applied' THEN 'applied'
@@ -111,12 +114,13 @@ pub(crate) fn keep_what_must_survive(tx: &Transaction, live: &str) -> Result<(),
                   a.created_at
            FROM main.audit_entries AS a
            WHERE a.entity_id = bulk_requests.id AND a.action IN (?1, ?2)
-             AND a.interface = 'desktop'
+             AND a.interface IN {own}
            ORDER BY a.sequence DESC LIMIT 1)
          WHERE status = 'pending'
            AND EXISTS (SELECT 1 FROM main.audit_entries AS a
                        WHERE a.entity_id = bulk_requests.id AND a.action IN (?1, ?2)
-                         AND a.interface = 'desktop')",
+                         AND a.interface IN {own})"
+        ),
         params![
             AuditAction::BulkDecline.as_str(),
             AuditAction::BulkApprove.as_str()

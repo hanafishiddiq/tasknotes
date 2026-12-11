@@ -370,7 +370,7 @@ impl TaskStore {
 
     /// How many requests wait for the person (the desktop's sidebar count).
     pub fn count_pending_bulk_requests(&self) -> Result<i64, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         Ok(self.connect()?.query_row(
             "SELECT count(*) FROM bulk_requests WHERE status = 'pending' AND expires_at >= ?1",
             params![current_millis()?],
@@ -386,7 +386,7 @@ impl TaskStore {
 
     /// `pending_bulk_requests` at the given Unix millisecond.
     pub fn pending_bulk_requests_at(&self, now: i64) -> Result<Vec<PendingBulkRequest>, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let ids: Vec<String> = {
             let conn = self.connect()?;
             let mut statement = conn.prepare(
@@ -412,7 +412,7 @@ impl TaskStore {
 
     /// `approve_bulk_request` at the given Unix millisecond.
     pub fn approve_bulk_request_at(&self, id: &str, now: i64) -> Result<BulkRequest, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         // Set when the request cannot be applied: the failed transaction
         // rolls back every item applied so far, and the decision is
         // recorded in one of its own.
@@ -458,7 +458,7 @@ impl TaskStore {
 
     /// Discard a pending request. Desktop only.
     pub fn decline_bulk_request(&self, id: &str) -> Result<BulkRequest, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let now = current_millis()?;
         self.write(|tx| {
             let (request, _) = read_request(tx, id, now)?;
@@ -475,7 +475,9 @@ impl TaskStore {
         })
     }
 
-    pub(crate) fn require_desktop(&self) -> Result<(), TaskError> {
+    /// Refuses unless this is the person's own window, the Mac app or the
+    /// website: what reads every row or decides for the person.
+    pub(crate) fn require_persons_own(&self) -> Result<(), TaskError> {
         if self.interface().is_persons_own() {
             Ok(())
         } else {

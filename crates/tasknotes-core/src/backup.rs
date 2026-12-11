@@ -609,6 +609,18 @@ impl Staging {
         // request decided since the snapshot does not come back as waiting.
         crate::restore_rules::keep_what_must_survive(&tx, "live.")?;
         crate::audit::record_restore(&tx, store, backup_id)?;
+        // The feed and the answered changes are the live copy's, as after a
+        // Snapshot restore: the sequence never goes back, a repeated change
+        // is never applied twice, and every reader is told to rebuild.
+        tx.execute_batch(
+            "DELETE FROM main.change_feed;
+             INSERT INTO main.change_feed SELECT * FROM live.change_feed;
+             DELETE FROM main.command_results;
+             INSERT INTO main.command_results SELECT * FROM live.command_results;
+             DELETE FROM main.feed_state;
+             INSERT INTO main.feed_state SELECT * FROM live.feed_state;",
+        )?;
+        crate::commands::mark_restored_in(&tx, store, crate::tasks::current_millis()?)?;
         tx.execute(
             "UPDATE main.database_epoch SET epoch = ?1 WHERE id = 1",
             params![epoch],

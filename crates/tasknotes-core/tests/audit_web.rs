@@ -155,3 +155,49 @@ fn a_restore_by_the_website_names_its_account() {
             .all(|e| e.account_id.as_deref() == Some(ACCOUNT))
     );
 }
+
+/// Review finding, 2026-12-11: a restore read Bulk Change decisions only
+/// from the desktop's Audit Entries, so one decided on the website could
+/// come back as waiting when its live row was gone.
+#[test]
+fn a_bulk_change_decided_on_the_website_stays_decided_through_restores() {
+    let db = TestDb::new();
+    let desktop = open(&db).unwrap();
+    let web = open_as(&db, Interface::Web).unwrap();
+    let before_request = desktop.take_snapshot().unwrap();
+    let doomed = task(&web, "Synthetic doomed");
+    let requested = open_as(&db, Interface::Mcp)
+        .unwrap()
+        .request_bulk(BulkAction::RemoveTasks, vec![doomed.id.clone()])
+        .unwrap()
+        .request;
+    let while_pending = desktop.take_snapshot().unwrap();
+    web.approve_bulk_request(&requested.id).unwrap();
+    // The first restore takes the request's live row away; the second
+    // brings it back as the Snapshot had it, waiting.
+    web.restore_snapshot(&before_request, "manual-1").unwrap();
+    let web = open_as(&db, Interface::Web).unwrap();
+    web.restore_snapshot(&while_pending, "manual-2").unwrap();
+    let after = open(&db).unwrap().bulk_request(&requested.id).unwrap();
+    assert_eq!(after.status, BulkRequestStatus::Applied);
+}
+
+#[test]
+fn only_the_persons_own_windows_read_every_row_and_the_feed() {
+    let db = TestDb::new();
+    let desktop = open(&db).unwrap();
+    task(&desktop, "Synthetic row");
+    for interface in [Interface::Desktop, Interface::Web] {
+        let own = open_as(&db, interface).unwrap();
+        assert!(own.rows_page("tasks", None, 10).is_ok());
+        assert!(own.feed_after(0, 10).is_ok());
+    }
+    for interface in [Interface::Cli, Interface::Mcp] {
+        let ai = open_as(&db, interface).unwrap();
+        assert!(matches!(
+            ai.rows_page("notes", None, 10),
+            Err(TaskError::DesktopOnly)
+        ));
+        assert!(matches!(ai.feed_after(0, 10), Err(TaskError::DesktopOnly)));
+    }
+}

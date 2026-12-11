@@ -50,3 +50,4 @@ ADR 0012 kept image bytes in SQLite so that one database file carried everything
   - Quota checks on upload: Ticket 02, with Accounts.
   - Erasing the R2 prefix on Account Deletion: ADR 0017's ticket.
   - The window's Settings for Snapshots.
+  - Restoring a Snapshot taken under an older schema. Today only the current schema is accepted, which holds while the schema stays at v33. The next schema change must bring Snapshots forward too, by loading an older one through the same migrations a file Backup gets. Otherwise every kept Snapshot stops being restorable (review, 2026-12-11).

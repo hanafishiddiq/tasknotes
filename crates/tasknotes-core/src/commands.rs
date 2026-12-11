@@ -205,7 +205,6 @@ pub(crate) fn migrate_v30(migration: &Transaction) -> Result<(), TaskError> {
             migration.execute_batch(&capture_triggers(table, key))?;
         }
     }
-    migration.execute("UPDATE schema_meta SET version = 30", ())?;
     crate::db::set_schema_version(migration, 30)?;
     Ok(())
 }
@@ -413,6 +412,8 @@ impl TaskStore {
         client_change_id: String,
     ) -> Result<Outcome, TaskError> {
         let call: Call = Box::new(move |s: &TaskStore| {
+            // ADR 0012: images are the person's; AI only keeps references.
+            s.require_persons_own()?;
             let now = current_millis()?;
             answer(s.write(|tx| crate::task_images::record_stored(s, tx, &image, now)))
         });
@@ -514,6 +515,8 @@ impl TaskStore {
 
     /// The feed after `after`, at most `limit` entries (1–500).
     pub fn feed_after(&self, after: i64, limit: u32) -> Result<FeedRead, TaskError> {
+        // Every row, private Notes included: the person's own windows only.
+        self.require_persons_own()?;
         if limit == 0 || limit > FEED_PAGE_MAX {
             return Err(TaskError::InvalidPageSize);
         }
@@ -569,6 +572,7 @@ impl TaskStore {
         after: Option<&Value>,
         limit: u32,
     ) -> Result<RowsPage, TaskError> {
+        self.require_persons_own()?;
         let Some((table, key)) = FED_TABLES.iter().find(|(name, _)| *name == table) else {
             return Err(TaskError::InvalidCommand(format!(
                 "Unknown table {table:?}"

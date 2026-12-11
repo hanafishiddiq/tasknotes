@@ -411,3 +411,29 @@ fn bytes_for_an_image_a_snapshot_names_must_be_exactly_its_own() {
     assert_eq!((stored.size, stored.sha256), (image.size, image.sha256));
     assert!(StoredImage::of(&image.id, &image.task_id, "image/svg+xml", b"<svg/>").is_err());
 }
+
+/// Review finding, 2026-12-11: the Worker keeps a Pre-restore Snapshot only
+/// once the core says the Snapshot can be restored, so a refused restore
+/// leaves none behind.
+#[test]
+fn whether_a_snapshot_can_be_restored_is_known_before_anything_is_kept() {
+    let db = TestDb::new();
+    let desktop = open(&db).unwrap();
+    task(&desktop, "Synthetic kept", None);
+    let snapshot = desktop.take_snapshot().unwrap();
+    desktop.check_restorable(&snapshot).unwrap();
+
+    let older = Snapshot {
+        schema_version: snapshot.schema_version - 1,
+        ..snapshot.clone()
+    };
+    assert!(matches!(
+        desktop.check_restorable(&older),
+        Err(TaskError::SnapshotNotUsable)
+    ));
+    let ai = open_as(&db, Interface::Mcp).unwrap();
+    assert!(matches!(
+        ai.check_restorable(&snapshot),
+        Err(TaskError::RestoreNotAllowed)
+    ));
+}

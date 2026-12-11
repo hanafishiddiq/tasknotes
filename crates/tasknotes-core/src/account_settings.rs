@@ -49,7 +49,6 @@ pub(crate) fn migrate_v31(migration: &Transaction) -> Result<(), TaskError> {
         params![zone, current_millis()?],
     )?;
     crate::commands::add_capture_triggers(migration, "account_settings")?;
-    migration.execute("UPDATE schema_meta SET version = 31", ())?;
     crate::db::set_schema_version(migration, 31)?;
     Ok(())
 }
@@ -83,7 +82,7 @@ impl TaskStore {
     /// Sets the Account's time zone: the person's own device does, from
     /// its own zone. Neither the CLI nor an AI agent may.
     pub fn set_time_zone(&self, input: SetTimeZone) -> Result<AccountSettings, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let zone = TimeZone::named(&input.time_zone).ok_or(TaskError::InvalidTimeZone)?;
         let now = current_millis()?;
         self.write(|tx| {

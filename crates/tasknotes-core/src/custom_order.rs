@@ -293,7 +293,7 @@ impl TaskStore {
     /// looks at their Tasks, so it is not audited. Custom needs one List or
     /// Inbox.
     pub fn set_view_sort(&self, view: &TaskView, sort: SortMode) -> Result<(), TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let list_id = match view {
             TaskView::All if sort == SortMode::Custom => {
                 return Err(TaskError::CustomOrderNeedsOneList);

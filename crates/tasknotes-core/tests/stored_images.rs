@@ -7,7 +7,7 @@
 mod support;
 use support::*;
 
-use tasknotes_core::audit::AuditAction;
+use tasknotes_core::audit::{AuditAction, Interface};
 use tasknotes_core::commands::{FeedRead, Outcome};
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::task_images::{AddTaskImage, StoredImage, TASK_IMAGE_BYTES, sha256_hex};
@@ -153,16 +153,6 @@ fn the_adr_0012_rules_hold_for_a_stored_image() {
 }
 
 #[test]
-fn an_ai_agent_may_record_an_image_as_it_may_add_one_to_a_file() {
-    let db = TestDb::new();
-    let store = open(&db).unwrap();
-    let task = task(&store);
-    // MCP may add images to the notes it writes, as it may on a file.
-    let mcp = open_as(&db, Interface::Mcp).unwrap();
-    assert!(record(&mcp, stored(&task), "img-mcp").ok);
-}
-
-#[test]
 fn an_image_kept_in_the_file_also_records_its_size_and_digest() {
     let db = TestDb::new();
     let store = open(&db).unwrap();
@@ -207,4 +197,26 @@ fn the_json_export_embeds_every_image_wherever_its_bytes_are() {
         assert_eq!(image["data_base64"], "iVBORw0KGgoAAAAN");
         assert!([in_file.id.as_str(), IMAGE_ID].contains(&image["id"].as_str().unwrap()));
     }
+}
+
+/// Review finding, 2026-12-11: ADR 0012 gives the CLI and MCP references
+/// only, so neither may add an image, here or through the Worker.
+#[test]
+fn only_the_persons_own_windows_add_images() {
+    let db = TestDb::new();
+    let target = task(&open(&db).unwrap());
+    for interface in [Interface::Cli, Interface::Mcp] {
+        let ai = open_as(&db, interface).unwrap();
+        let refused = record(&ai, stored(&target), &format!("ai-{}", interface.as_str()));
+        assert!(!refused.ok);
+        assert_eq!(refused.error.unwrap().code, "desktop_only");
+        let direct = ai.add_task_image(AddTaskImage {
+            task_id: target.id.clone(),
+            media_type: "image/png".into(),
+            bytes: PNG.to_vec(),
+        });
+        assert!(matches!(direct, Err(TaskError::DesktopOnly)));
+    }
+    let web = open_as(&db, Interface::Web).unwrap();
+    assert!(record(&web, stored(&target), "web-1").ok);
 }

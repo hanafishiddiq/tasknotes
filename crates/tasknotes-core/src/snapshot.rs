@@ -158,7 +158,7 @@ impl TaskStore {
     /// A Snapshot of everything, private Notes included: only the person's
     /// own device (and the Worker on its behalf) takes one.
     pub fn take_snapshot(&self) -> Result<Snapshot, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let taken_at = current_millis()?;
         let conn = self.connect()?;
         // One read transaction: the whole Snapshot is one state.
@@ -200,7 +200,7 @@ impl TaskStore {
     /// as it was, nothing replayed, no revision changed (ADR 0020, moving the
     /// pre-Account data). Every copy rebuilds afterwards.
     pub fn load_snapshot_into_empty(&self, snapshot: &Snapshot) -> Result<(), TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let now = current_millis()?;
         self.write(|tx| {
             check_usable(tx, snapshot)?;
@@ -218,6 +218,18 @@ impl TaskStore {
             crate::commands::mark_restored_in(tx, self, now)?;
             Ok(())
         })
+    }
+
+    /// Whether `snapshot` could be restored over this Account, checked
+    /// before the Pre-restore Snapshot is kept, so a refused restore leaves
+    /// none behind.
+    pub fn check_restorable(&self, snapshot: &Snapshot) -> Result<(), TaskError> {
+        if !self.interface().may_restore() {
+            return Err(TaskError::RestoreNotAllowed);
+        }
+        let conn = self.connect()?;
+        let tx = conn.transaction()?;
+        check_usable(&tx, snapshot)
     }
 
     /// Restores `snapshot` (named `snapshot_id` in the Audit Entry) over this

@@ -127,7 +127,7 @@ fn a_refused_command_keeps_its_rejected_audit_entry_and_the_feed_stays_gap_free(
     assert!(!refused.ok);
     assert_eq!(refused.error.as_ref().unwrap().code, "revision_conflict");
     // The refusal is recorded as it is without commands, and fed.
-    let feed = entries(&w.mcp, 0);
+    let feed = entries(&w.desktop, 0);
     assert_eq!(feed.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
     let audit = rows_of(&feed[1], "audit_entries");
     assert_eq!(audit.len(), 1);
@@ -140,7 +140,7 @@ fn a_refused_command_keeps_its_rejected_audit_entry_and_the_feed_stays_gap_free(
 
     let next = new_task(&w.mcp, "After", "c-3");
     assert!(next["id"].is_string());
-    let seqs: Vec<i64> = entries(&w.mcp, 0).iter().map(|e| e.seq).collect();
+    let seqs: Vec<i64> = entries(&w.desktop, 0).iter().map(|e| e.seq).collect();
     assert_eq!(seqs, [1, 2, 3]);
 }
 
@@ -506,4 +506,31 @@ fn every_fed_table_can_be_paged_and_others_cannot() {
         w.desktop.rows_page("tasks", None, 0),
         Err(TaskError::InvalidPageSize)
     ));
+}
+
+/// Review finding, 2026-12-11: restoring a Backup file brought back the
+/// Backup's own feed, so the feed's sequence went backwards and no reader
+/// was told to rebuild.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_restore_keeps_the_feed_moving_forward_and_every_reader_rebuilds() {
+    let w = world();
+    new_task(&w.desktop, "Synthetic before", "f-1");
+    let backup = w.desktop.create_backup().unwrap().backup;
+    new_task(&w.desktop, "Synthetic after", "f-2");
+    new_task(&w.desktop, "Synthetic after too", "f-3");
+    let before = w.desktop.feed_last_seq().unwrap();
+
+    w.desktop.restore_backup(&backup.id).unwrap();
+
+    let after = w.desktop.feed_last_seq().unwrap();
+    assert!(after > before, "the sequence went from {before} to {after}");
+    assert!(matches!(
+        w.desktop.feed_after(before, 100).unwrap(),
+        FeedRead::Resync { .. }
+    ));
+    // As after a Snapshot restore, a repeat of an answered change gets its
+    // first answer and is not applied a second time.
+    let first = new_task(&w.desktop, "Synthetic ignored", "f-3");
+    assert_eq!(first["title"], "Synthetic after too");
 }

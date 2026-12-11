@@ -389,7 +389,7 @@ impl TaskStore {
         &self,
         input: EndedSession,
     ) -> Result<RecordedSession, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         input.check()?;
         self.write(|tx| {
             let current: Option<Task> = match &input.task_id {
