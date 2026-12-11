@@ -57,7 +57,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Pindah sungguhan (2026-12-11, Han: "coba kamu saja yang melakukannya"): dijalankan agen lewat Settings di app terpasang. `moved.json` mencatat jumlah tiap tabel sebelum = sesudah (17 tabel); salinan Akun di Mac juga sama; Admin: 1,1 MB, 2 Snapshot. Backup lokal di `before-account/`, database lama tidak berubah (SHA sama)
     - [x] Build install (2026-12-11, "ya" Han): app, `tasknotes` dan `tasknotes-mcp` dari `main` `1c81466` terpasang; app di-re-sign (`store.adamaja.tasknotes`, verify lolos) dan menampilkan layar masuk. Backup di `~/Library/Application Support/store.adamaja.tasknotes.pre-batch6-20261211/` (`data/` SHA sama, integrity ok; `old-programs/`). Database lokal tidak tersentuh. Cache build (18 GB) dihapus
     - [x] Han masuk di app (2026-12-11)
-    - [ ] Agent Key untuk MCP Claude (CLI dan MCP baru menolak tanpa key)
+    - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
 - [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
