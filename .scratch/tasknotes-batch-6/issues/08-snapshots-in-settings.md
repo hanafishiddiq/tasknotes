@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. The owner chose it on 2026-12-11. Each production deploy needs the owner's "ya"; a restore of the owner's real Account needs the owner's own "ya" on the day.
 
-**Implementation:** built on `feat/batch6-08-snapshots-in-settings` (2026-12-11); see ADR 0020, "Implementation (batch 6, Ticket 08)". Not deployed.
+**Implementation:** built on `feat/batch6-08-snapshots-in-settings` (2026-12-11); see ADR 0020, "Implementation (batch 6, Ticket 08)". Merged as PR #74 (`57d12d9`) and deployed (Worker version `526ffe03`) on 2026-12-11 with the owner's "ya". The Mac app shows the new section after its next install build.
 
 ## The owner's decision (2026-12-11)
 
