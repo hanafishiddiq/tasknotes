@@ -279,11 +279,13 @@ fn a_reader_older_than_thirty_days_is_told_to_resync() {
     assert!(entries(&w.desktop, 3).is_empty());
     new_task(&w.desktop, "T3", "c-3");
     assert_eq!(entries(&w.desktop, 3)[0].seq, 4);
-    // Answers older than the feed are forgotten too: the id runs again.
+    // Answers older than the feed are forgotten too: the id runs again. (A
+    // change's new rows take their ids from its id, so a client never sends
+    // one twice for two changes; this one creates nothing.)
     let again = run(
         &w.desktop,
-        "create_task",
-        json!({"title": "T0", "description": ""}),
+        "set_view_sort",
+        json!({"view": {"kind": "inbox"}, "sort": "newest"}),
         "c-0",
     );
     assert!(!again.replayed);

@@ -83,8 +83,6 @@ macro_rules! note_visible {
 }
 
 pub mod account_settings;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod ai_access;
 pub mod also_in;
 pub mod audit;
 pub mod backup;
@@ -95,8 +93,11 @@ pub mod commands;
 pub mod conformance;
 mod custom_order;
 pub mod db;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod device_copy;
 pub mod directory;
 pub mod export;
+mod ids;
 pub mod limits;
 pub mod links;
 mod manual_order;

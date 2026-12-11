@@ -1,0 +1,389 @@
+//! The Mac app inside an Account (batch 6, Ticket 03; ADR 0016, 0017, 0020).
+//!
+//! Every read goes to this Mac's Device Copy, with no network on the path of
+//! a click; every change is made on the copy at once and sent as a Pending
+//! Change ([`tasknotes_client::session`]). Signed out there is no copy and
+//! no data: the window shows the sign-in. The data from before Accounts
+//! (`tasknotes.db`) is never opened for writing; it is only read, once, to
+//! move it into an empty Account.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use tasknotes_client::keychain::Secrets;
+use tasknotes_client::moving::{self, Moved, Prepared, Report};
+use tasknotes_client::online::{NewAgentKey, Online};
+use tasknotes_client::remote::HttpRemote;
+use tasknotes_client::session::{ChangeKind, Event, OFFLINE_GRACE, Session, Status};
+use tasknotes_client::sign_in::SignIn;
+use tasknotes_client::signed::{Place, Saved};
+use tasknotes_core::device_copy::DeviceCopy;
+use tasknotes_core::directory::{AccountInfo, AgentKeyInfo};
+use tasknotes_core::tasks::{TaskError, TaskStore};
+use tauri::{AppHandle, Emitter, State};
+
+/// Where Tasknotes online is (spec Q8).
+const ORIGIN: &str = "https://tasknotes.adamaja.store";
+/// Sent to every window when something about the Account changes.
+pub const ACCOUNT_EVENT: &str = "tasknotes://account";
+/// How long a sign-in waits for the browser.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
+/// What a read or a change says while signed out.
+const SIGNED_OUT: &str = "Sign in to Tasknotes to see your Tasks and Notes";
+
+/// This Mac's Account, if it is signed in to one.
+pub struct Desk {
+    app: AppHandle,
+    place: Place,
+    origin: String,
+    secrets: Box<dyn Secrets>,
+    signed: RwLock<Option<Arc<Signed>>>,
+    /// The sign-in under way can be cancelled.
+    signing_in: Mutex<Option<Arc<AtomicBool>>>,
+    /// The move read and waiting for the person's go-ahead.
+    prepared: Mutex<Option<Prepared>>,
+}
+
+/// One signed-in Account.
+pub struct Signed {
+    pub saved: Saved,
+    pub session: Session,
+    pub online: Online,
+}
+
+/// What the window knows of the Account.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountState {
+    pub signed_in: bool,
+    pub account: Option<AccountInfo>,
+    pub origin: String,
+    pub status: Option<Status>,
+    /// There is data from before Accounts that has not been moved.
+    pub can_move: bool,
+    pub moved: Option<Moved>,
+}
+
+/// The counts the window shows before the person moves the data.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePreview {
+    pub before: moving::Counts,
+    pub backup: std::path::PathBuf,
+}
+
+impl Desk {
+    /// Opens the Account this Mac is signed in to, if any.
+    pub fn open(app: &AppHandle, data_dir: &std::path::Path) -> Self {
+        let desk = Self {
+            app: app.clone(),
+            place: Place::new(data_dir),
+            origin: origin(),
+            secrets: secrets(),
+            signed: RwLock::new(None),
+            signing_in: Mutex::new(None),
+            prepared: Mutex::new(None),
+        };
+        if let Some((saved, token)) = desk.place.signed_in(desk.secrets.as_ref()) {
+            match desk.start(saved, &token) {
+                Ok(signed) => *desk.signed.write().expect("account") = Some(signed),
+                Err(error) => eprintln!("Tasknotes could not open this Mac's copy: {error}"),
+            }
+        }
+        desk
+    }
+
+    fn start(&self, saved: Saved, token: &str) -> Result<Arc<Signed>, String> {
+        let account = saved.account.id.clone();
+        let copy = DeviceCopy::open(&self.place.copy_path(&account), &account)
+            .map_err(|e| e.to_string())?;
+        let remote = HttpRemote::new(&saved.origin, &account, token);
+        let app = self.app.clone();
+        let mut session = Session::new(copy, Box::new(remote), OFFLINE_GRACE, move |event| {
+            tell_windows(&app, &event);
+        });
+        session.start();
+        Ok(Arc::new(Signed {
+            online: Online::new(&saved.origin, &account, token),
+            saved,
+            session,
+        }))
+    }
+
+    /// The signed-in Account, or why there is none.
+    pub fn signed(&self) -> Result<Arc<Signed>, String> {
+        self.signed
+            .read()
+            .expect("account")
+            .clone()
+            .ok_or_else(|| SIGNED_OUT.to_owned())
+    }
+
+    /// Reads from the Device Copy.
+    pub fn read<T>(
+        &self,
+        read: impl FnOnce(&TaskStore) -> Result<T, TaskError>,
+    ) -> Result<T, String> {
+        let signed = self.signed()?;
+        read(signed.session.store()).map_err(|error| error.to_string())
+    }
+
+    /// Makes a change on the copy at once and sends it; its answer is the
+    /// one the window got before Accounts.
+    pub fn change(&self, kind: ChangeKind, command: &str, args: Value) -> Result<Value, String> {
+        self.signed()?
+            .session
+            .change(kind, command, args)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn state(&self) -> AccountState {
+        let signed = self.signed().ok();
+        let old = self.place.before_accounts();
+        let moved = moving::moved(&old);
+        AccountState {
+            signed_in: signed.is_some(),
+            account: signed.as_ref().map(|s| s.saved.account.clone()),
+            origin: self.origin.clone(),
+            status: signed.as_ref().map(|s| s.session.status()),
+            can_move: old.is_file() && moved.is_none(),
+            moved,
+        }
+    }
+
+    fn sign_in(&self) -> Result<AccountState, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(earlier) = self
+            .signing_in
+            .lock()
+            .expect("sign-in")
+            .replace(Arc::clone(&cancel))
+        {
+            earlier.store(true, Ordering::SeqCst);
+        }
+        let started = SignIn::start(&self.origin).map_err(|e| e.to_string())?;
+        open_in_browser(&started.url)?;
+        let session = started
+            .finish(SIGN_IN_WAIT, &cancel)
+            .map_err(|e| e.to_string())?;
+        let saved = Saved {
+            origin: self.origin.clone(),
+            account: session.account,
+        };
+        // Another Account's copy, if any, stays as it is: only signing out,
+        // after the window said what goes, removes a copy.
+        self.place
+            .sign_in(&saved, &session.token, self.secrets.as_ref())?;
+        let signed = self.start(saved, &session.token)?;
+        if let Some(previous) = self.signed.write().expect("account").replace(signed) {
+            close_later(previous);
+        }
+        Ok(self.state())
+    }
+
+    /// Ends the session online when it can, then forgets it here with the
+    /// copy. The window has said what goes (unsent changes) first.
+    fn sign_out(&self) -> Result<AccountState, String> {
+        let signed = self.signed.write().expect("account").take();
+        if let Some(signed) = signed {
+            if let Err(error) = signed.online.sign_out() {
+                eprintln!("Tasknotes could not end the session online: {error}");
+            }
+            close_now(signed);
+        }
+        self.place.sign_out(self.secrets.as_ref())?;
+        Ok(self.state())
+    }
+
+    /// Called when the Account said the session ended (signed out
+    /// elsewhere, Account Deletion): the copy stays for a sign-in again.
+    fn session_ended(&self) {
+        if let Some(signed) = self.signed.write().expect("account").take() {
+            close_later(signed);
+        }
+        let _ = self.secrets.remove();
+    }
+}
+
+/// Closes a session off the thread that may be one of its own.
+fn close_later(signed: Arc<Signed>) {
+    std::thread::spawn(move || close_now(signed));
+}
+
+fn close_now(signed: Arc<Signed>) {
+    if let Ok(signed) = Arc::try_unwrap(signed) {
+        signed.session.close();
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// `TASKNOTES_URL` in a debug build (tests against `wrangler dev`); the
+/// real address otherwise.
+fn origin() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("TASKNOTES_URL") {
+        return url.trim_end_matches('/').to_owned();
+    }
+    ORIGIN.to_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn secrets() -> Box<dyn Secrets> {
+    Box::new(tasknotes_client::keychain::Keychain::device_session())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn secrets() -> Box<dyn Secrets> {
+    // Windows' Credential Manager is Ticket 06's.
+    Box::new(tasknotes_client::keychain::InMemory::default())
+}
+
+fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("open").arg(url).status();
+    #[cfg(target_os = "windows")]
+    let opened = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let opened = std::process::Command::new("xdg-open").arg(url).status();
+    match opened {
+        Ok(status) if status.success() => Ok(()),
+        _ => Err("Tasknotes could not open your browser to sign in".into()),
+    }
+}
+
+/// What the window hears of the session.
+fn tell_windows(app: &AppHandle, event: &Event) {
+    let payload = match event {
+        Event::Status(status) => json!({"kind": "status", "status": status}),
+        Event::Applied(applied) => json!({"kind": "applied", "outside": applied.outside}),
+        Event::Refused {
+            command, refusal, ..
+        } => {
+            json!({"kind": "refused", "command": command, "code": refusal.code, "message": refusal.message})
+        }
+        Event::Dropped(changes) => json!({
+            "kind": "dropped",
+            "commands": changes.iter().map(|c| c.command.clone()).collect::<Vec<_>>(),
+        }),
+        Event::Rebuilt => json!({"kind": "rebuilt"}),
+        Event::SignedOut => {
+            if let Some(desk) = tauri::Manager::try_state::<Desk>(app) {
+                desk.session_ended();
+            }
+            json!({"kind": "signedOut"})
+        }
+    };
+    let _ = app.emit(ACCOUNT_EVENT, payload);
+}
+
+// --- Commands ---------------------------------------------------------------
+
+#[tauri::command]
+pub fn account_state(desk: State<'_, Desk>) -> AccountState {
+    desk.state()
+}
+
+/// Opens the system browser and waits for it to come back to this Mac.
+#[tauri::command(async)]
+pub fn sign_in(desk: State<'_, Desk>) -> Result<AccountState, String> {
+    desk.sign_in()
+}
+
+#[tauri::command]
+pub fn cancel_sign_in(desk: State<'_, Desk>) {
+    if let Some(cancel) = desk.signing_in.lock().expect("sign-in").take() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command(async)]
+pub fn sign_out(desk: State<'_, Desk>) -> Result<AccountState, String> {
+    desk.sign_out()
+}
+
+#[tauri::command(async)]
+pub fn set_display_name(desk: State<'_, Desk>, name: String) -> Result<AccountInfo, String> {
+    let signed = desk.signed()?;
+    let account = signed
+        .online
+        .set_display_name(&name)
+        .map_err(|e| e.to_string())?;
+    desk.place.update(&Saved {
+        origin: signed.saved.origin.clone(),
+        account: account.clone(),
+    })?;
+    Ok(account)
+}
+
+#[tauri::command(async)]
+pub fn list_agent_keys(desk: State<'_, Desk>) -> Result<Vec<AgentKeyInfo>, String> {
+    desk.signed()?.online.keys().map_err(|e| e.to_string())
+}
+
+/// The secret is in this answer only: the window shows it once.
+#[tauri::command(async)]
+pub fn create_agent_key(desk: State<'_, Desk>, name: String) -> Result<NewAgentKey, String> {
+    desk.signed()?
+        .online
+        .create_key(&name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn revoke_agent_key(desk: State<'_, Desk>, id: String) -> Result<(), String> {
+    desk.signed()?
+        .online
+        .revoke_key(&id)
+        .map_err(|e| e.to_string())
+}
+
+/// Reads the data from before Accounts and keeps its Backup; the window
+/// shows the counts and asks before anything is sent.
+#[tauri::command(async)]
+pub fn prepare_move(desk: State<'_, Desk>) -> Result<MovePreview, String> {
+    desk.signed()?;
+    let prepared =
+        moving::prepare(&desk.place.before_accounts(), now_ms()).map_err(|e| e.to_string())?;
+    let preview = MovePreview {
+        before: prepared.before.clone(),
+        backup: prepared.backup.clone(),
+    };
+    *desk.prepared.lock().expect("move") = Some(prepared);
+    Ok(preview)
+}
+
+/// Sends the prepared data into the Account and counts it there.
+#[tauri::command(async)]
+pub fn send_move(desk: State<'_, Desk>) -> Result<Report, String> {
+    let signed = desk.signed()?;
+    let prepared = desk
+        .prepared
+        .lock()
+        .expect("move")
+        .take()
+        .ok_or("Read the data on this Mac first")?;
+    match moving::send(
+        &prepared,
+        &signed.online,
+        &signed.saved.account.id,
+        now_ms(),
+    ) {
+        Ok(report) => Ok(report),
+        Err(moving::MoveError::Mismatch(report)) => Err(format!(
+            "The Account's rows do not match what was sent: {}",
+            serde_json::to_string(&report).unwrap_or_default()
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}

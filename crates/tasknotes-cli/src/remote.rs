@@ -36,8 +36,8 @@ const ANSWER_MAX: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Shown by `access grant` and `access revoke` with an Agent Key.
 pub const AGENT_KEYS: &str = "Tasknotes is reached through your Account with an Agent Key, \
-    so there is nothing to grant here. Make or revoke Agent Keys on the Tasknotes website, \
-    under Agent Keys; give one to this computer as TASKNOTES_AGENT_KEY or in the keychain \
+    so there is nothing to grant here. Make or revoke Agent Keys in the Tasknotes app \
+    (Settings, Agent Keys) or on the Tasknotes website; give one to this computer as TASKNOTES_AGENT_KEY or in the keychain \
     (service tasknotes, account agent-key).";
 
 /// Where the key was found.
@@ -404,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_key_the_local_data_is_used() {
+    fn without_a_key_there_is_no_account() {
         assert!(
             Account::find(&env(None, Some("https://a.example")))
                 .unwrap()

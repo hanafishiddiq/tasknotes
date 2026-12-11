@@ -5,6 +5,8 @@ import { COUNT_PLACEMENTS, COUNT_PLACEMENT_LABELS, type CountPlacement } from ".
 import { SHORTCUTS } from "../lib/shortcuts";
 import MenuBarSettings from "./MenuBarSettings";
 import DataSettings from "./DataSettings";
+import AccountSettings from "./AccountSettings";
+import { transport } from "../lib/transport";
 
 const APPEARANCE_ICONS: Record<ThemePreference, typeof Sun> = { dark: Moon, light: Sun, system: Monitor };
 
@@ -26,6 +28,8 @@ export default function SettingsView({ hidden, preference, onPreference, countPl
       <div className="main-scroll">
         <section className="content-wrap settings" aria-label="Settings">
           <div className="page-title"><h1>Settings</h1></div>
+
+          <AccountSettings active={!hidden} />
 
           <h2 className="settings-heading" id="settings-appearance">Appearance</h2>
           <div className="settings-choices" role="radiogroup" aria-labelledby="settings-appearance">
@@ -57,7 +61,7 @@ export default function SettingsView({ hidden, preference, onPreference, countPl
 
           {children}
 
-          <MenuBarSettings active={!hidden} />
+          {transport.capabilities.menuBar && <MenuBarSettings active={!hidden} />}
 
           <DataSettings active={!hidden} onRestored={() => window.location.reload()} />
 

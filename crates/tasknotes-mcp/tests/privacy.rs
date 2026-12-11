@@ -131,8 +131,8 @@ fn masked(envelope: &Value, id: &str) -> String {
 
 #[test]
 fn every_tool_naming_an_excluded_note_answers_as_for_an_unused_id() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let mut w = world();
     let task = w.task.id.clone();
@@ -201,8 +201,8 @@ fn every_tool_naming_an_excluded_note_answers_as_for_an_unused_id() {
 
 #[test]
 fn listings_searches_counts_and_links_leave_excluded_notes_out() {
-    if common::local_only() {
-        return; // Seeded through the desktop's store on the local file.
+    if common::remote_run() {
+        return; // Seeded through the store directly.
     }
     let mut w = world();
     let task = w.task.id.clone();

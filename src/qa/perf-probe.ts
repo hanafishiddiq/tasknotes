@@ -8,7 +8,9 @@
  * the compositor, so these frame times are an upper bound, not the feel of a
  * finger on a trackpad.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../lib/transport";
+
+const invoke = <T>(command: string, args?: Record<string, unknown>) => transport.call<T>(command, args);
 import { NO_FILTERS, taskApi } from "../lib/task-api";
 import { noteApi } from "../lib/note-api";
 

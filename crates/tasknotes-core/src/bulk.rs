@@ -28,7 +28,6 @@ use std::collections::HashSet;
 
 use crate::db::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::audit::{AuditAction, Interface};
 use crate::notes::Note;
@@ -326,7 +325,7 @@ impl TaskStore {
             Ok((plan, items))
         })?;
         let request = BulkRequest {
-            id: Uuid::new_v4().to_string(),
+            id: crate::ids::new_id(),
             count: (plan.action.subject() != Subject::Container).then_some(plan.targets.len()),
             action: plan.action.clone(),
             requested_by: self.interface(),

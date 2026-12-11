@@ -130,7 +130,7 @@ pub struct FeedCoverage {
 
 /// Every table a copy needs, parents before the rows that point to them,
 /// with its primary key.
-const FED_TABLES: &[(&str, &[&str])] = &[
+pub(crate) const FED_TABLES: &[(&str, &[&str])] = &[
     ("account_settings", &["id"]),
     ("lists", &["id"]),
     ("note_folders", &["id"]),
@@ -242,7 +242,7 @@ fn capture_triggers(table: &str, key: &[&str]) -> String {
     .concat()
 }
 
-type Call = Box<dyn FnOnce(&TaskStore) -> Result<Value, TaskError>>;
+pub(crate) type Call = Box<dyn FnOnce(&TaskStore) -> Result<Value, TaskError>>;
 
 fn args<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, TaskError> {
     serde_json::from_value(args)
@@ -260,7 +260,7 @@ macro_rules! commands {
         /// commands; Snapshots replace them online (ADR 0020).
         pub const COMMANDS: &[&str] = &[$($name),*];
 
-        fn parse(name: &str, value: Value) -> Result<Call, TaskError> {
+        pub(crate) fn parse(name: &str, value: Value) -> Result<Call, TaskError> {
             match name {
                 $($name => {
                     let $a: $ty = args(name, value)?;
@@ -455,7 +455,7 @@ impl TaskStore {
                     return Ok(kept);
                 }
                 tx.execute("UPDATE feed_state SET capturing = 1 WHERE id = 1", ())?;
-                let answer = call(self);
+                let answer = crate::ids::seeded(&id, || call(self));
                 tx.execute("UPDATE feed_state SET capturing = 0 WHERE id = 1", ())?;
                 if let Err(error) = &answer
                     && matches!(error.code(), "storage_unavailable" | "database_restored")
@@ -536,7 +536,10 @@ impl TaskStore {
 
     /// One command's writes on one connection, so they nest in its
     /// transaction. A Durable Object has only the one storage already.
-    fn in_one_command<T>(&self, f: impl FnOnce() -> Result<T, TaskError>) -> Result<T, TaskError> {
+    pub(crate) fn in_one_command<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
         #[cfg(not(target_arch = "wasm32"))]
         if self.db().pinned().is_none() {
             let conn = crate::tasks::open_connection(self.db().path())?;
@@ -728,9 +731,13 @@ impl TaskStore {
 }
 
 /// A table the host keeps in the same database, not the core's: Cloudflare
-/// reserves `_cf_` names, and Miniflare adds `__miniflare_do_name`.
+/// reserves `_cf_` names, Miniflare adds `__miniflare_do_name`, and a
+/// Device Copy keeps its Pending Changes in `copy_` tables.
 fn is_host_table(name: &str) -> bool {
-    name.starts_with("_cf_") || name.starts_with("__miniflare")
+    name.starts_with("_cf_")
+        || name.starts_with("__miniflare")
+        // A Device Copy's own (`device_copy`), never in an Account.
+        || name.starts_with("copy_")
 }
 
 fn prune(tx: &Transaction, now: i64) -> Result<(), TaskError> {

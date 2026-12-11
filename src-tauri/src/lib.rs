@@ -1,27 +1,23 @@
-use tasknotes_core::audit::OutsideChanges;
-use tasknotes_core::bulk::{BulkRequest, PendingBulkRequest};
-use tasknotes_core::links::{LinkPage, LinkedNote, LinkedTask, NoteLink};
-use tasknotes_core::note_folders::{
-    CreateNoteFolder, MoveNoteFolder, NoteFolder, NoteFolderPage, PlaceNoteFolder, RenameNoteFolder,
-};
-use tasknotes_core::notes::{
-    CreateNote, MoveNote, Note, NotePage, NoteQuery, NoteScope, SetNotePinned, UpdateNote,
-};
+use account::Desk;
+use serde_json::{Value, json};
+use tasknotes_client::session::ChangeKind;
+use tasknotes_core::bulk::PendingBulkRequest;
+use tasknotes_core::device_copy::OutsideChanges;
+use tasknotes_core::links::{LinkPage, LinkedNote, LinkedTask};
+use tasknotes_core::note_folders::NoteFolderPage;
+use tasknotes_core::notes::{Note, NotePage, NoteQuery, NoteScope};
 use tasknotes_core::pomodoro::{HistoryRange, PomodoroHistoryPage, PomodoroTotals};
-use tasknotes_core::privacy::SetNoteExcludeFromAi;
-use tasknotes_core::removed::{RemovedPage, SetRemoved};
-use tasknotes_core::style::SetStyle;
-use tasknotes_core::subtasks::{AddSubtask, MoveSubtask, Subtask, UpdateSubtask};
-use tasknotes_core::task_images::{AddTaskImage, TaskImage};
-use tasknotes_core::tasks::ShowTaskIn;
+use tasknotes_core::removed::RemovedPage;
+use tasknotes_core::subtasks::Subtask;
+use tasknotes_core::task_images::AddTaskImage;
+use tasknotes_core::task_images::DraftImage;
 use tasknotes_core::tasks::{
-    ChangeTask, CreateList, CreateSubList, CreateTask, DifficultyFilter, List, ListPage, MoveList,
-    MoveTask, PlaceList, Priority, ProgressSequencePage, RecordProgress, RenameList, ReorderList,
-    ReorderTask, SetListRemoved, SortMode, Task, TaskPage, TaskQuery, TaskStore, TaskView,
-    UnfinishedCounts, UpdateTask, UpdateTaskDetails, ViewSort, WorkStatus,
+    CreateTask, DifficultyFilter, ListPage, Priority, ProgressSequencePage, SortMode, TaskPage,
+    TaskQuery, TaskView, UnfinishedCounts, ViewSort, WorkStatus,
 };
 use tauri::{Manager, State};
 
+mod account;
 mod data;
 mod draft_images;
 #[cfg(desktop)]
@@ -49,7 +45,7 @@ mod window_place;
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn list_tasks(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     limit: u32,
     cursor: Option<String>,
     sort: Option<SortMode>,
@@ -72,16 +68,14 @@ fn list_tasks(
         hide_completed: hide_completed.unwrap_or(false),
         ..filtered_query(view, text, status, priority, difficulty, wont_do, tag)
     };
-    store
-        .query_tasks(&query, limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.query_tasks(&query, limit, cursor.as_deref()))
 }
 
 /// How many Tasks match a view and its filters: what "Show Completed (N)" says.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn count_tasks(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     view: Option<TaskView>,
     text: Option<String>,
     status: Option<WorkStatus>,
@@ -91,7 +85,7 @@ fn count_tasks(
     tag: Option<String>,
 ) -> Result<i64, String> {
     let query = filtered_query(view, text, status, priority, difficulty, wont_do, tag);
-    store.count_tasks(&query).map_err(|error| error.to_string())
+    desk.read(|store| store.count_tasks(&query))
 }
 
 /// The view and filters a Task list and its count share, so the two cannot drift apart.
@@ -118,23 +112,44 @@ fn filtered_query(
 
 #[tauri::command]
 fn create_task(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     drafts: State<'_, draft_images::DraftImages>,
     input: CreateTask,
     list_id: Option<String>,
     draft_images: Option<Vec<String>>,
-) -> Result<Task, String> {
+) -> Result<Value, String> {
+    // Adding a Task only adds: Quick Capture's, taken Offline too.
+    let args = json!({"title": input.title, "description": input.description, "listId": list_id});
     let keys = draft_images.unwrap_or_default();
     if keys.is_empty() {
-        return store
-            .create_task_in_list(input, list_id.as_deref())
-            .map_err(|error| error.to_string());
+        return desk.change(ChangeKind::QuickCapture, "create_task", args);
     }
-    // Images pasted into a new Task's notes (batch 5): written with the Task.
+    // Images pasted into a new Task's notes (batch 5): checked first, then
+    // the Task and each image the notes still show, under its own key.
+    let signed = desk.signed()?;
+    if signed.session.status().offline {
+        return Err(tasknotes_client::session::OFFLINE_REASON.into());
+    }
+    // Every image is checked before the Task is added, so a refused one
+    // leaves nothing behind; after that each is a change of its own.
     let images = drafts.take(&keys).map_err(|error| error.to_string())?;
-    let task = store
-        .create_task_with_images(input, list_id.as_deref(), images)
-        .map_err(|error| error.to_string())?;
+    let images =
+        DraftImage::shown_in(&input.description, images).map_err(|error| error.to_string())?;
+    let task = desk.change(ChangeKind::QuickCapture, "create_task", args)?;
+    let task_id = task["id"].as_str().unwrap_or_default().to_owned();
+    for image in images {
+        signed
+            .session
+            .add_image(
+                &image.key,
+                AddTaskImage {
+                    task_id: task_id.clone(),
+                    media_type: image.media_type,
+                    bytes: image.bytes,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+    }
     drafts.forget(&keys);
     Ok(task)
 }
@@ -161,156 +176,130 @@ fn stage_task_image(
 }
 
 #[tauri::command]
-fn update_task(store: State<'_, TaskStore>, input: UpdateTask) -> Result<Task, String> {
-    store.update_task(input).map_err(|error| error.to_string())
+fn update_task(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "update_task", input)
 }
 
 #[tauri::command]
-fn change_task(store: State<'_, TaskStore>, input: ChangeTask) -> Result<Task, String> {
-    store.change_task(input).map_err(|error| error.to_string())
+fn change_task(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "change_task", input)
 }
 
 #[tauri::command]
-fn record_progress(store: State<'_, TaskStore>, input: RecordProgress) -> Result<Task, String> {
-    store
-        .record_progress(input)
-        .map_err(|error| error.to_string())
+fn record_progress(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "record_progress", input)
 }
 
 #[tauri::command]
 fn list_progress_entries(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     task_id: String,
     limit: u32,
     before: Option<i64>,
 ) -> Result<ProgressSequencePage, String> {
-    store
-        .list_progress_entries_before(&task_id, limit, before)
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.list_progress_entries_before(&task_id, limit, before))
 }
 
 #[tauri::command]
 fn list_lists(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     limit: u32,
     cursor: Option<String>,
     include_removed: Option<bool>,
 ) -> Result<ListPage, String> {
-    store
-        .list_lists(limit, cursor.as_deref(), include_removed.unwrap_or(false))
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.list_lists(limit, cursor.as_deref(), include_removed.unwrap_or(false)))
 }
 
 #[tauri::command]
-fn create_list(store: State<'_, TaskStore>, input: CreateList) -> Result<List, String> {
-    store.create_list(input).map_err(|error| error.to_string())
+fn create_list(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "create_list", input)
 }
 
 /// An empty List inside another, at the bottom there (ADR 0009): the row's
 /// "New List inside", as `list create --parent` and MCP `list_create`.
 #[tauri::command]
-fn create_sub_list(store: State<'_, TaskStore>, input: CreateSubList) -> Result<List, String> {
-    store
-        .create_sub_list(input)
-        .map_err(|error| error.to_string())
+fn create_sub_list(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "create_sub_list", input)
 }
 
 #[tauri::command]
-fn rename_list(store: State<'_, TaskStore>, input: RenameList) -> Result<List, String> {
-    store.rename_list(input).map_err(|error| error.to_string())
+fn rename_list(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "rename_list", input)
 }
 
 #[tauri::command]
-fn reorder_list(store: State<'_, TaskStore>, input: ReorderList) -> Result<List, String> {
-    store.reorder_list(input).map_err(|error| error.to_string())
+fn reorder_list(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "reorder_list", input)
 }
 
 /// Puts a List, with the Lists inside it, under a parent and after a sibling
 /// there, in one step: a sidebar drop (ADR 0009).
 #[tauri::command]
-fn place_list(store: State<'_, TaskStore>, input: PlaceList) -> Result<List, String> {
-    store.place_list(input).map_err(|error| error.to_string())
+fn place_list(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "place_list", input)
 }
 
 /// Moves a List into another (at the bottom there) or to the top level.
 #[tauri::command]
-fn move_list(store: State<'_, TaskStore>, input: MoveList) -> Result<List, String> {
-    store.move_list(input).map_err(|error| error.to_string())
+fn move_list(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "move_list", input)
 }
 
 #[tauri::command]
-fn set_list_style(store: State<'_, TaskStore>, input: SetStyle) -> Result<List, String> {
-    store
-        .set_list_style(input)
-        .map_err(|error| error.to_string())
+fn set_list_style(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_list_style", input)
 }
 
 #[tauri::command]
-fn set_note_folder_style(
-    store: State<'_, TaskStore>,
-    input: SetStyle,
-) -> Result<NoteFolder, String> {
-    store
-        .set_note_folder_style(input)
-        .map_err(|error| error.to_string())
+fn set_note_folder_style(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_note_folder_style", input)
 }
 
 #[tauri::command]
-fn set_list_removed(store: State<'_, TaskStore>, input: SetListRemoved) -> Result<List, String> {
-    store
-        .set_list_removed(input)
-        .map_err(|error| error.to_string())
+fn set_list_removed(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_list_removed", input)
 }
 
 #[tauri::command]
-fn reorder_task(store: State<'_, TaskStore>, input: ReorderTask) -> Result<Task, String> {
-    store.reorder_task(input).map_err(|error| error.to_string())
+fn reorder_task(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "reorder_task", input)
 }
 
 #[tauri::command]
-fn view_sorts(store: State<'_, TaskStore>) -> Result<Vec<ViewSort>, String> {
-    store.view_sorts().map_err(|error| error.to_string())
+fn view_sorts(desk: State<'_, Desk>) -> Result<Vec<ViewSort>, String> {
+    desk.read(|store| store.view_sorts())
 }
 
 #[tauri::command]
-fn set_view_sort(store: State<'_, TaskStore>, input: ViewSort) -> Result<(), String> {
-    store
-        .set_view_sort(&input.view, input.sort)
-        .map_err(|error| error.to_string())
+fn set_view_sort(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_view_sort", input)
 }
 
 #[tauri::command]
-fn move_task(store: State<'_, TaskStore>, input: MoveTask) -> Result<Task, String> {
-    store.move_task(input).map_err(|error| error.to_string())
+fn move_task(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "move_task", input)
 }
 
 /// Shows a Task in one more List (batch 4): the same Task in each.
 #[tauri::command]
-fn show_task_in(store: State<'_, TaskStore>, input: ShowTaskIn) -> Result<Task, String> {
-    store.show_task_in(input).map_err(|error| error.to_string())
+fn show_task_in(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "show_task_in", input)
 }
 
 /// Takes a Task out of one List and leaves it in the others.
 #[tauri::command]
-fn hide_task_from(store: State<'_, TaskStore>, input: ShowTaskIn) -> Result<Task, String> {
-    store
-        .hide_task_from(input)
-        .map_err(|error| error.to_string())
+fn hide_task_from(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "hide_task_from", input)
 }
 
 #[tauri::command]
-fn update_task_details(
-    store: State<'_, TaskStore>,
-    input: UpdateTaskDetails,
-) -> Result<Task, String> {
-    store
-        .update_task_details(input)
-        .map_err(|error| error.to_string())
+fn update_task_details(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "update_task_details", input)
 }
 
 #[tauri::command]
 fn list_notes(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     limit: u32,
     cursor: Option<String>,
     folder: Option<NoteScope>,
@@ -320,157 +309,124 @@ fn list_notes(
         text: text.unwrap_or_default(),
         folder: folder.unwrap_or_default(),
     };
-    store
-        .query_notes(&query, limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.query_notes(&query, limit, cursor.as_deref()))
 }
 
 #[tauri::command]
-fn get_note(store: State<'_, TaskStore>, id: String) -> Result<Option<Note>, String> {
-    store.get_note(&id).map_err(|error| error.to_string())
+fn get_note(desk: State<'_, Desk>, id: String) -> Result<Option<Note>, String> {
+    desk.read(|store| store.get_note(&id))
 }
 
 #[tauri::command]
-fn create_note(store: State<'_, TaskStore>, input: CreateNote) -> Result<Note, String> {
-    store.create_note(input).map_err(|error| error.to_string())
+fn create_note(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "create_note", input)
 }
 
 #[tauri::command]
-fn move_note(store: State<'_, TaskStore>, input: MoveNote) -> Result<Note, String> {
-    store.move_note(input).map_err(|error| error.to_string())
+fn move_note(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "move_note", input)
 }
 
 /// Exclude from AI: only this window, the person themself, can change it.
 #[tauri::command]
-fn set_note_exclude_from_ai(
-    store: State<'_, TaskStore>,
-    input: SetNoteExcludeFromAi,
-) -> Result<Note, String> {
-    store
-        .set_note_exclude_from_ai(input)
-        .map_err(|error| error.to_string())
+fn set_note_exclude_from_ai(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_note_exclude_from_ai", input)
 }
 
 #[tauri::command]
-fn set_note_pinned(store: State<'_, TaskStore>, input: SetNotePinned) -> Result<Note, String> {
-    store
-        .set_note_pinned(input)
-        .map_err(|error| error.to_string())
+fn set_note_pinned(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_note_pinned", input)
 }
 
 #[tauri::command]
 fn list_note_folders(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     parent_id: Option<String>,
     limit: u32,
     cursor: Option<String>,
 ) -> Result<NoteFolderPage, String> {
-    store
-        .list_note_folders(parent_id.as_deref(), limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.list_note_folders(parent_id.as_deref(), limit, cursor.as_deref()))
 }
 
 #[tauri::command]
-fn create_note_folder(
-    store: State<'_, TaskStore>,
-    input: CreateNoteFolder,
-) -> Result<NoteFolder, String> {
-    store
-        .create_note_folder(input)
-        .map_err(|error| error.to_string())
+fn create_note_folder(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "create_note_folder", input)
 }
 
 #[tauri::command]
-fn rename_note_folder(
-    store: State<'_, TaskStore>,
-    input: RenameNoteFolder,
-) -> Result<NoteFolder, String> {
-    store
-        .rename_note_folder(input)
-        .map_err(|error| error.to_string())
+fn rename_note_folder(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "rename_note_folder", input)
 }
 
 #[tauri::command]
-fn move_note_folder(
-    store: State<'_, TaskStore>,
-    input: MoveNoteFolder,
-) -> Result<NoteFolder, String> {
-    store
-        .move_note_folder(input)
-        .map_err(|error| error.to_string())
+fn move_note_folder(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "move_note_folder", input)
 }
 
 #[tauri::command]
-fn place_note_folder(
-    store: State<'_, TaskStore>,
-    input: PlaceNoteFolder,
-) -> Result<NoteFolder, String> {
-    store
-        .place_note_folder(input)
-        .map_err(|error| error.to_string())
+fn place_note_folder(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "place_note_folder", input)
 }
 
 #[tauri::command]
-fn update_note(store: State<'_, TaskStore>, input: UpdateNote) -> Result<Note, String> {
-    store.update_note(input).map_err(|error| error.to_string())
+fn update_note(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "update_note", input)
 }
 
 #[tauri::command]
-fn link_note(
-    store: State<'_, TaskStore>,
-    task_id: String,
-    note_id: String,
-) -> Result<NoteLink, String> {
-    store
-        .link_note(&task_id, &note_id)
-        .map_err(|error| error.to_string())
+fn link_note(desk: State<'_, Desk>, task_id: String, note_id: String) -> Result<Value, String> {
+    desk.change(
+        ChangeKind::Edit,
+        "link_note",
+        json!({"taskId": task_id, "noteId": note_id}),
+    )
 }
 
 /// A Task's checklist (batch 4), in its order.
 #[tauri::command]
-fn list_subtasks(store: State<'_, TaskStore>, task_id: String) -> Result<Vec<Subtask>, String> {
-    store
-        .list_subtasks(&task_id)
-        .map_err(|error| error.to_string())
+fn list_subtasks(desk: State<'_, Desk>, task_id: String) -> Result<Vec<Subtask>, String> {
+    desk.read(|store| store.list_subtasks(&task_id))
 }
 
 #[tauri::command]
-fn add_subtask(store: State<'_, TaskStore>, input: AddSubtask) -> Result<Subtask, String> {
-    store.add_subtask(input).map_err(|error| error.to_string())
+fn add_subtask(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "add_subtask", input)
 }
 
 #[tauri::command]
-fn update_subtask(store: State<'_, TaskStore>, input: UpdateSubtask) -> Result<Subtask, String> {
-    store
-        .update_subtask(input)
-        .map_err(|error| error.to_string())
+fn update_subtask(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "update_subtask", input)
 }
 
 #[tauri::command]
-fn move_subtask(store: State<'_, TaskStore>, input: MoveSubtask) -> Result<Subtask, String> {
-    store.move_subtask(input).map_err(|error| error.to_string())
+fn move_subtask(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "move_subtask", input)
 }
 
 #[tauri::command]
 fn remove_subtask(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     id: String,
     expected_revision: i64,
-) -> Result<Subtask, String> {
-    store
-        .remove_subtask(&id, expected_revision)
-        .map_err(|error| error.to_string())
+) -> Result<Value, String> {
+    desk.change(
+        ChangeKind::Edit,
+        "remove_subtask",
+        json!({"id": id, "expectedRevision": expected_revision}),
+    )
 }
 
 #[tauri::command]
 fn restore_subtask(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     id: String,
     expected_revision: i64,
-) -> Result<Subtask, String> {
-    store
-        .restore_subtask(&id, expected_revision)
-        .map_err(|error| error.to_string())
+) -> Result<Value, String> {
+    desk.change(
+        ChangeKind::Edit,
+        "restore_subtask",
+        json!({"id": id, "expectedRevision": expected_revision}),
+    )
 }
 
 /// Keeps an image pasted or dropped into a Task's notes (batch 4). The bytes
@@ -478,9 +434,9 @@ fn restore_subtask(
 /// image's type come in the `task-id` and `media-type` headers.
 #[tauri::command]
 fn add_task_image(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     request: tauri::ipc::Request<'_>,
-) -> Result<TaskImage, String> {
+) -> Result<Value, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("The image must be sent as raw bytes".into());
     };
@@ -492,118 +448,95 @@ fn add_task_image(
             .map(str::to_owned)
             .ok_or_else(|| format!("Missing {name}"))
     };
-    store
-        .add_task_image(AddTaskImage {
-            task_id: header("task-id")?,
-            media_type: header("media-type")?,
-            bytes: bytes.clone(),
-        })
+    let input = AddTaskImage {
+        task_id: header("task-id")?,
+        media_type: header("media-type")?,
+        bytes: bytes.clone(),
+    };
+    // The image's id is chosen here, so the Account keeps the same one.
+    desk.signed()?
+        .session
+        .add_image(&uuid::Uuid::new_v4().to_string(), input)
         .map_err(|error| error.to_string())
 }
 
 /// An image's bytes, raw, for the window to draw.
 #[tauri::command]
-fn read_task_image(
-    store: State<'_, TaskStore>,
-    id: String,
-) -> Result<tauri::ipc::Response, String> {
-    let (_, bytes) = store
-        .read_task_image(&id)
+fn read_task_image(desk: State<'_, Desk>, id: String) -> Result<tauri::ipc::Response, String> {
+    let (_, bytes) = desk
+        .signed()?
+        .session
+        .read_image(&id)
         .map_err(|error| error.to_string())?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
-fn unlink_note(store: State<'_, TaskStore>, link_id: String) -> Result<NoteLink, String> {
-    store
-        .unlink_note(&link_id)
-        .map_err(|error| error.to_string())
+fn unlink_note(desk: State<'_, Desk>, link_id: String) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "unlink_note", json!({"linkId": link_id}))
 }
 
 #[tauri::command]
-fn restore_link(store: State<'_, TaskStore>, link_id: String) -> Result<NoteLink, String> {
-    store
-        .restore_link(&link_id)
-        .map_err(|error| error.to_string())
+fn restore_link(desk: State<'_, Desk>, link_id: String) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "restore_link", json!({"linkId": link_id}))
 }
 
 #[tauri::command]
 fn list_task_notes(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     task_id: String,
     limit: u32,
     cursor: Option<String>,
 ) -> Result<LinkPage<LinkedNote>, String> {
-    store
-        .list_task_notes(&task_id, limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.list_task_notes(&task_id, limit, cursor.as_deref()))
 }
 
 #[tauri::command]
 fn list_note_tasks(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     note_id: String,
     limit: u32,
     cursor: Option<String>,
 ) -> Result<LinkPage<LinkedTask>, String> {
-    store
-        .list_note_tasks(&note_id, limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.list_note_tasks(&note_id, limit, cursor.as_deref()))
 }
 
 #[tauri::command]
-fn set_task_removed(store: State<'_, TaskStore>, input: SetRemoved) -> Result<Task, String> {
-    store
-        .set_task_removed(input)
-        .map_err(|error| error.to_string())
+fn set_task_removed(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_task_removed", input)
 }
 
 #[tauri::command]
-fn set_note_removed(store: State<'_, TaskStore>, input: SetRemoved) -> Result<Note, String> {
-    store
-        .set_note_removed(input)
-        .map_err(|error| error.to_string())
+fn set_note_removed(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_note_removed", input)
 }
 
 #[tauri::command]
-fn set_note_folder_removed(
-    store: State<'_, TaskStore>,
-    input: SetRemoved,
-) -> Result<NoteFolder, String> {
-    store
-        .set_note_folder_removed(input)
-        .map_err(|error| error.to_string())
+fn set_note_folder_removed(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "set_note_folder_removed", input)
 }
 
 #[tauri::command]
 fn list_removed(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     text: String,
     limit: u32,
     cursor: Option<String>,
 ) -> Result<RemovedPage, String> {
-    store
-        .list_removed(&text, limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.list_removed(&text, limit, cursor.as_deref()))
 }
 
 /// Bulk Changes an AI interface asked for, waiting for the person (owner
 /// decision A). Only this window approves or declines; the rules are the
 /// core's.
 #[tauri::command]
-fn list_pending_bulk_requests(
-    store: State<'_, TaskStore>,
-) -> Result<Vec<PendingBulkRequest>, String> {
-    store
-        .pending_bulk_requests()
-        .map_err(|error| error.to_string())
+fn list_pending_bulk_requests(desk: State<'_, Desk>) -> Result<Vec<PendingBulkRequest>, String> {
+    desk.read(|store| store.pending_bulk_requests())
 }
 
 #[tauri::command]
-fn count_pending_bulk_requests(store: State<'_, TaskStore>) -> Result<i64, String> {
-    store
-        .count_pending_bulk_requests()
-        .map_err(|error| error.to_string())
+fn count_pending_bulk_requests(desk: State<'_, Desk>) -> Result<i64, String> {
+    desk.read(|store| store.count_pending_bulk_requests())
 }
 
 /// The whole Pomodoro daily history, newest day first, each session on the
@@ -611,7 +544,7 @@ fn count_pending_bulk_requests(store: State<'_, TaskStore>) -> Result<i64, Strin
 /// zone).
 #[tauri::command]
 fn pomodoro_history(
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     limit: u32,
     cursor: Option<String>,
 ) -> Result<PomodoroHistoryPage, String> {
@@ -619,47 +552,39 @@ fn pomodoro_history(
         from: None,
         to: None,
     };
-    store
-        .pomodoro_history(&range, limit, cursor.as_deref())
-        .map_err(|error| error.to_string())
+    desk.read(|store| store.pomodoro_history(&range, limit, cursor.as_deref()))
 }
 
 /// Every stored session, counted as the history's days are: the Pomodoro
 /// page's all-time totals (batch 3, Q42).
 #[tauri::command]
-fn pomodoro_totals(store: State<'_, TaskStore>) -> Result<PomodoroTotals, String> {
-    store.pomodoro_totals().map_err(|error| error.to_string())
+fn pomodoro_totals(desk: State<'_, Desk>) -> Result<PomodoroTotals, String> {
+    desk.read(|store| store.pomodoro_totals())
 }
 
 /// The unfinished Tasks of All tasks, the Inbox and each List: the numbers
 /// beside the sidebar's folders (batch 3, Ticket 05).
 #[tauri::command]
-fn unfinished_counts(store: State<'_, TaskStore>) -> Result<UnfinishedCounts, String> {
-    store.unfinished_counts().map_err(|error| error.to_string())
+fn unfinished_counts(desk: State<'_, Desk>) -> Result<UnfinishedCounts, String> {
+    desk.read(|store| store.unfinished_counts())
 }
 
 #[tauri::command]
-fn outside_changes(
-    store: State<'_, TaskStore>,
-    seen: Option<i64>,
-) -> Result<OutsideChanges, String> {
-    store
+fn outside_changes(desk: State<'_, Desk>, seen: Option<i64>) -> Result<OutsideChanges, String> {
+    desk.signed()?
+        .session
         .outside_changes(seen)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-fn approve_bulk_request(store: State<'_, TaskStore>, id: String) -> Result<BulkRequest, String> {
-    store
-        .approve_bulk_request(&id)
-        .map_err(|error| error.to_string())
+fn approve_bulk_request(desk: State<'_, Desk>, id: String) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "approve_bulk_request", json!({"id": id}))
 }
 
 #[tauri::command]
-fn decline_bulk_request(store: State<'_, TaskStore>, id: String) -> Result<BulkRequest, String> {
-    store
-        .decline_bulk_request(&id)
-        .map_err(|error| error.to_string())
+fn decline_bulk_request(desk: State<'_, Desk>, id: String) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "decline_bulk_request", json!({"id": id}))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -704,9 +629,11 @@ pub fn run() {
                 .unwrap_or(app_data_dir);
             #[cfg(feature = "qa-probe")]
             let app_data_dir = qa_probe::prepare(app.handle(), app_data_dir)?;
-            let store = TaskStore::open(&app_data_dir.join("tasknotes.db"))?;
-            data::start_daily_backups(store.clone());
-            app.manage(store);
+            // Signed in, everything is the Account's (ADR 0016): no local
+            // Backups any more, and the data from before Accounts is only
+            // read, to move it.
+            app.manage(Desk::open(app.handle(), &app_data_dir));
+            data::follow_time_zone(app.handle().clone());
             #[cfg(desktop)]
             window_place::start(app.handle(), &app_data_dir);
             #[cfg(desktop)]
@@ -781,6 +708,16 @@ pub fn run() {
             data::restore_backup,
             data::adopt_restored_data,
             data::export_data,
+            account::account_state,
+            account::sign_in,
+            account::cancel_sign_in,
+            account::sign_out,
+            account::set_display_name,
+            account::list_agent_keys,
+            account::create_agent_key,
+            account::revoke_agent_key,
+            account::prepare_move,
+            account::send_move,
             quit::quit_ready,
             #[cfg(feature = "qa-probe")]
             qa_probe::qa_report,

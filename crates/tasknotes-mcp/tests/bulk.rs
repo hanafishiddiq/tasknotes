@@ -38,8 +38,8 @@ fn request_id(envelope: &Value) -> String {
 
 #[test]
 fn a_preview_is_a_pending_request_that_no_tool_can_approve() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -88,8 +88,8 @@ fn a_preview_is_a_pending_request_that_no_tool_can_approve() {
 
 #[test]
 fn the_person_approves_in_the_desktop_and_the_ai_reads_the_outcome() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -116,8 +116,8 @@ fn the_person_approves_in_the_desktop_and_the_ai_reads_the_outcome() {
 
 #[test]
 fn a_declined_or_stale_request_changes_nothing_and_says_so() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -162,8 +162,8 @@ fn a_declined_or_stale_request_changes_nothing_and_says_so() {
 
 #[test]
 fn moves_bind_the_target_list_and_use_the_shared_target_rule() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -196,8 +196,8 @@ fn moves_bind_the_target_list_and_use_the_shared_target_rule() {
 
 #[test]
 fn arguments_that_do_not_fit_the_action_are_invalid_input() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -217,8 +217,8 @@ fn arguments_that_do_not_fit_the_action_are_invalid_input() {
 
 #[test]
 fn excluded_notes_cannot_be_named_and_a_private_folder_reveals_nothing() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();
@@ -288,8 +288,8 @@ fn excluded_notes_cannot_be_named_and_a_private_folder_reveals_nothing() {
 /// Ticket 10: a status request can mark Tasks Won't Do; still approval-gated.
 #[test]
 fn a_bulk_status_request_can_mark_tasks_wont_do() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let data = Data::trusted();
     let mut s = data.server();

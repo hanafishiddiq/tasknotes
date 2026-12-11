@@ -219,6 +219,20 @@ test("the Mac app signs in through the website and trades a one-time code for a 
   const id = traded.json.account.id;
   const rows = await json(`/v1/db/${id}/rows?table=notes&limit=5`, { headers: device });
   assert.equal(rows.status, 200, JSON.stringify(rows.json));
+  // The Mac says which time zone it follows, and the Directory keeps it.
+  assert.equal((await json("/v1/me", { headers: device })).json.account.time_zone, null);
+  const zone = await json(`/v1/db/${id}/commands`, {
+    method: "POST",
+    headers: device,
+    body: {
+      command: "set_time_zone",
+      args: { timeZone: "Asia/Jakarta", expectedRevision: 1 },
+      read_revision: 0,
+      client_change_id: randomUUID(),
+    },
+  });
+  assert.equal(zone.json.ok, true, JSON.stringify(zone.json));
+  assert.equal((await json("/v1/me", { headers: device })).json.account.time_zone, "Asia/Jakarta");
   // A desktop session is never the website's cookie, nor a website
   // session a Bearer token.
   const asCookie = await fetch(`${base}/v1/me`, { headers: { Cookie: `tn_session=${traded.json.token}` } });

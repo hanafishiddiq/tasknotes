@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 use crate::db::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::audit::AuditAction;
 use crate::tasks::{Task, TaskError, TaskStore, current_millis};
@@ -225,7 +224,7 @@ impl TaskStore {
                      FROM task_subtasks WHERE task_id = ?2
                      RETURNING {COLUMNS}"
                 ),
-                params![Uuid::new_v4().to_string(), input.task_id, text, now],
+                params![crate::ids::new_id(), input.task_id, text, now],
                 read_subtask,
             )?;
             self.audit_applied(tx, AuditAction::SubtaskCreate, &item.id, item.revision)?;

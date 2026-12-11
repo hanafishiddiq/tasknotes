@@ -71,6 +71,8 @@ pub enum DirectoryError {
     InvalidDisplayName,
     #[error("No such Account")]
     NoSuchAccount,
+    #[error("Not a time zone this Tasknotes knows")]
+    InvalidTimeZone,
     #[error("A desktop sign-in names a loopback port from 1024 and a SHA-256 challenge")]
     InvalidDeviceSignIn,
     #[error("An Agent Key's name is 1 to 60 characters, used by no other key of this Account")]
@@ -101,6 +103,7 @@ impl DirectoryError {
             | Self::InvalidDeviceSignIn
             | Self::InvalidKeyName
             | Self::InvalidQuota
+            | Self::InvalidTimeZone
             | Self::ConfirmationMismatch
             | Self::DeletionNotStarted => "invalid_input",
             Self::AccountDeleting => "account_deleting",
@@ -394,6 +397,24 @@ impl Directory {
             let changed = tx.execute(
                 "UPDATE accounts SET display_name = ?2 WHERE id = ?1",
                 params![id, name],
+            )?;
+            if changed == 0 {
+                return Err(DirectoryError::NoSuchAccount);
+            }
+            account_in(tx, id)
+        })
+    }
+
+    /// Keeps the time zone a device of the Account follows (`set_time_zone`
+    /// in the Account), so the Account's calendar day is known outside it.
+    pub fn set_time_zone(&self, id: &str, zone: &str) -> Result<AccountInfo, DirectoryError> {
+        if crate::calendar::TimeZone::named(zone).is_none() {
+            return Err(DirectoryError::InvalidTimeZone);
+        }
+        self.conn.write_transaction(|tx| {
+            let changed = tx.execute(
+                "UPDATE accounts SET time_zone = ?2 WHERE id = ?1",
+                params![id, zone],
             )?;
             if changed == 0 {
                 return Err(DirectoryError::NoSuchAccount);

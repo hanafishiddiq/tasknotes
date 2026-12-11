@@ -1,10 +1,11 @@
-//! `tasknotes`: a local, structured JSON command line over the shared core
+//! `tasknotes`: a structured JSON command line over the shared core
 //! (ADR-0001). It holds no business rules: validation, revisions, Removed and
 //! Audit Entries all live in `tasknotes-core`. It never listens on a port.
 //!
-//! Inside a Durable Object (wasm) only what the MCP tools share is built:
-//! `contract` and `bulk`. Running the command line, its access file, Backups
-//! and exports are for a local data directory.
+//! It reaches the person's Account with an Agent Key (batch 6, ADR 0018),
+//! where `run_in_account` runs the same words on the Account's store; the
+//! local data directory it once opened is retired (Ticket 03). Inside a
+//! Durable Object (wasm) only that and what the MCP tools share is built.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,12 +21,8 @@ pub mod remote;
 mod subtasks;
 
 use std::ffi::OsString;
-use std::path::Path;
 
-use serde_json::{Value, json};
-#[cfg(not(target_arch = "wasm32"))]
-use tasknotes_core::ai_access;
-use tasknotes_core::audit::Interface;
+use serde_json::Value;
 use tasknotes_core::pomodoro::HistoryRange;
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::style::{self, SetStyle};
@@ -49,29 +46,23 @@ pub struct Outcome {
     pub body: Value,
 }
 
-/// Shown at the terminal by `access grant`; the person types `allow`.
+/// Shown for `--data-dir` and `TASKNOTES_DATA_DIR`: the data directory
+/// the CLI once opened is retired (batch 6, Ticket 03).
 #[cfg(not(target_arch = "wasm32"))]
-fn grant_prompt(interface: Interface) -> String {
-    let through = match interface {
-        Interface::Mcp => "MCP clients you set up to start tasknotes-mcp",
-        _ => "the tasknotes command",
-    };
-    format!(
-        "Allow local AI clients to read and change your Tasks and Notes \
-         (except Notes marked Exclude from AI) through {through}? \
-         Type allow to confirm: "
-    )
-}
+pub const LOCAL_MODE_RETIRED: &str = "Tasknotes keeps your Tasks and Notes in your Account now, \
+    so --data-dir and TASKNOTES_DATA_DIR are retired. Make an Agent Key in the Tasknotes app \
+    (Settings, Agent Keys) or on the Tasknotes website, and give it to this computer as \
+    TASKNOTES_AGENT_KEY or in the keychain (service tasknotes, account agent-key).";
 
-/// Run one command. `confirm` shows the person at the terminal a prompt and
-/// returns what they typed; it is only called on an interactive terminal,
-/// by `access grant` and `backup restore`.
+/// Shown when no Agent Key is given.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run(
-    args: &[OsString],
-    env: &Environment,
-    confirm: impl FnOnce(&str) -> std::io::Result<String>,
-) -> Outcome {
+pub const NO_AGENT_KEY: &str = "No Agent Key: make one in the Tasknotes app (Settings, Agent \
+    Keys) or on the Tasknotes website, and give it to this computer as TASKNOTES_AGENT_KEY or \
+    in the keychain (service tasknotes, account agent-key).";
+
+/// Run one command on the person's Account, reached with an Agent Key.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run(args: &[OsString], env: &Environment) -> Outcome {
     let args = match args
         .iter()
         .map(|arg| {
@@ -84,25 +75,21 @@ pub fn run(
         Ok(args) => args,
         Err(error) => return error_outcome(&error),
     };
-    // A local data directory named outright is used as before (until the
-    // data moves into the Account, Ticket 03); otherwise an Agent Key sends
-    // the command to the Account.
     let local = args.first().is_some_and(|a| a == "--data-dir")
         || env.data_dir.as_ref().is_some_and(|d| !d.is_empty());
-    if !local {
-        match remote::Account::find(env) {
-            Ok(Some(account)) => return remote::run(&account, &args),
-            Ok(None) => {}
-            Err(error) => return error_outcome(&error),
-        }
+    if local {
+        return error_outcome(&CliError::new("uses_agent_key", LOCAL_MODE_RETIRED));
     }
-    let mut warnings = Vec::new();
-    let mut outcome = match dispatch(&args, env, confirm, &mut warnings) {
-        Ok(body) => Outcome { exit_code: 0, body },
+    match remote::Account::find(env) {
+        Ok(Some(account)) => remote::run(&account, &args),
+        Ok(None) => match args.as_slice() {
+            [noun, verb, ..] if noun == "access" && matches!(verb.as_str(), "grant" | "revoke") => {
+                error_outcome(&CliError::new("uses_agent_key", remote::AGENT_KEYS))
+            }
+            _ => error_outcome(&CliError::new("not_signed_in", NO_AGENT_KEY)),
+        },
         Err(error) => error_outcome(&error),
-    };
-    contract::add_warnings(&mut outcome.body, warnings);
-    outcome
+    }
 }
 
 fn error_outcome(error: &CliError) -> Outcome {
@@ -159,66 +146,6 @@ pub fn writes(args: &[String]) -> bool {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn dispatch(
-    args: &[String],
-    env: &Environment,
-    confirm: impl FnOnce(&str) -> std::io::Result<String>,
-    warnings: &mut Vec<Value>,
-) -> Result<Value, CliError> {
-    let (data_flag, rest) = match args {
-        [flag, dir, rest @ ..] if flag == "--data-dir" => (Some(dir.as_str()), rest),
-        _ => (None, args),
-    };
-    let (noun, verb, words) = match rest {
-        [noun, verb, words @ ..] => (noun.as_str(), verb.as_str(), words),
-        _ => return Err(CliError::invalid(USAGE)),
-    };
-    let data_dir = access::data_dir(data_flag, env)?;
-
-    if noun == "access" {
-        // `--mcp` grants or revokes local MCP clients instead of the CLI.
-        let p = parse(
-            words,
-            &Spec {
-                values: &[],
-                repeated: &[],
-                switches: &["mcp"],
-                positionals: 0,
-            },
-        )?;
-        let interface = if p.has("mcp") {
-            Interface::Mcp
-        } else {
-            Interface::Cli
-        };
-        return match verb {
-            "status" if !p.has("mcp") => Ok(access_status(&data_dir)),
-            "grant" => access::grant(&data_dir, interface, env, |asked| {
-                confirm(&grant_prompt(asked))
-            })
-            .map(|()| access_status(&data_dir)),
-            "revoke" => access::revoke(&data_dir, interface).map(|()| access_status(&data_dir)),
-            _ => Err(CliError::invalid(USAGE)),
-        };
-    }
-    if !(DATA_NOUNS.contains(&noun) || matches!(noun, "backup" | "export")) {
-        return Err(CliError::invalid(USAGE));
-    }
-    // The core refuses before the database is opened, created or migrated.
-    let store = ai_access::open_authorized(&data_dir, Interface::Cli)?;
-    // Backups run while any Tasknotes process is active (spec): the first
-    // command of the day takes one. A failed backup must not block the
-    // command (the next process tries again); it is reported as a warning
-    // in the envelope, since the contract keeps stderr empty.
-    data::daily_backup(&store, warnings);
-    match noun {
-        "backup" => data::backup_command(&store, verb, words, env, confirm, warnings),
-        "export" => data::export_command(&store, verb, words),
-        _ => data_command(&store, noun, verb, words),
-    }
-}
-
 fn data_command(
     store: &TaskStore,
     noun: &str,
@@ -241,7 +168,7 @@ fn data_command(
     }
 }
 
-pub(crate) const USAGE: &str = "Usage: tasknotes [--data-dir DIR] \
+pub(crate) const USAGE: &str = "Usage: tasknotes \
     <task|subtask|list|note|folder|link|removed|audit|bulk|style|pomodoro|backup|export|access> <command> [id] [--options]; \
     subtask list TASK_ID | subtask add TASK_ID --text T | subtask update ID --revision N [--text T] [--done true|false] | subtask move ID --revision N --index I | subtask remove ID --revision N | subtask restore ID --revision N (a Task's checklist; its progress stays the person's); \
     task change ID --revision N [--status S] [--priority P] [--difficulty D|none] [--progress N] [--wont-do true|false] (a Completed Task reopens to its completed_from with --status); \
@@ -254,18 +181,9 @@ pub(crate) const USAGE: &str = "Usage: tasknotes [--data-dir DIR] \
     folder reorder ID --revision N (--after ID | --first) [--parent ID | --top]; \
     bulk preview --action A --id ID... [--status S [--wont-do]] | bulk status REQUEST_ID (approved only in the app); \
     pomodoro history [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit DAYS] [--cursor C] (local days, newest first; sessions oldest first); \
-    access grant|revoke [--mcp]";
+    access status (Agent Keys are made in the Tasknotes app or on the website)";
 
 pub(crate) const NO_FLAGS: Spec = flags(&[], 0);
-
-#[cfg(not(target_arch = "wasm32"))]
-fn access_status(data_dir: &Path) -> Value {
-    contract::success_item(json!({
-        "cli": ai_access::is_authorized(data_dir, Interface::Cli),
-        "mcp": ai_access::is_authorized(data_dir, Interface::Mcp),
-        "data_dir": data_dir.display().to_string(),
-    }))
-}
 
 fn task_command(store: &TaskStore, verb: &str, words: &[String]) -> Result<Value, CliError> {
     let task = match verb {

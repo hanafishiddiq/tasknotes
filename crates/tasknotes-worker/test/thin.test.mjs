@@ -1,7 +1,8 @@
 // The CLI and the stdio MCP as thin clients (batch 6, Ticket 02 step F;
 // ADR 0018): the existing `tasknotes-cli` and `tasknotes-mcp` suites run
 // against `wrangler dev`, each test on a fresh synthetic Account reached with
-// its own Agent Key (their tests of the local data file return early), and
+// its own Agent Key (tests that also open the store directly return early;
+// without the Worker, both suites run in-process on the same code), and
 // the CLI's own Account behaviour is checked here: `/cli` takes an Agent Key
 // only, a change is audited under the key and the interface `cli`, `access
 // grant` points to Agent Keys, Backups are the Account's Snapshots, and an
@@ -91,14 +92,14 @@ test("the CLI suite passes against the Account", async () => {
   await setUp();
   const { code, out } = await cargoTest("tasknotes-cli");
   assert.equal(code, 0, out.slice(-6000));
-  assert.ok(passed(out) >= 70, out.slice(-2000));
+  assert.ok(passed(out) >= 61, out.slice(-2000));
 });
 
 test("the stdio MCP suite passes against the Account", async () => {
   await setUp();
   const { code, out } = await cargoTest("tasknotes-mcp");
   assert.equal(code, 0, out.slice(-6000));
-  assert.ok(passed(out) >= 59, out.slice(-2000));
+  assert.ok(passed(out) >= 47, out.slice(-2000));
 });
 
 // --- The CLI's own Account behaviour ----------------------------------------

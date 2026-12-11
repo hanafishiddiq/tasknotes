@@ -386,7 +386,7 @@ impl TaskStore {
                     self.next_stamp_sql()
                 ),
                 params![
-                    Uuid::new_v4().to_string(),
+                    crate::ids::new_id(),
                     input.markdown,
                     title_of(&input.markdown),
                     now,

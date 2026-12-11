@@ -64,3 +64,13 @@ Ticket 01, 2026-12-10: the server half, in `tasknotes-core` (`src/commands.rs`, 
   - An image added online is the command `add_stored_task_image`, sent by the Worker once the bytes are in R2. Its feed row carries the size and SHA-256, never the bytes.
   - A Snapshot restore and a load into an empty Account call `mark_feed_restored` inside their own transaction, and keep `last_seq`. Every copy then gets `resync`, as the Worker test of a restore shows.
 
+- **The Mac app (Ticket 03, 2026-12-11).**
+  - The copy is `accounts/<id>/copy.db` in the app data folder (`tasknotes_core::device_copy`). A Pending Change has deterministic ids (UUID v5 of its `client_change_id`), so the Account makes the same rows the copy predicted.
+  - `tasknotes_client::session::Session` sends Pending Changes in order and follows the feed socket. After 30 s without the Account it reports Offline; after a refusal it rolls the change back and tells the window, which shows it as a conflict. Resync and Restore rebuild the copy from `rows` and report the changes that were dropped.
+  - While Offline, only adding a Task and recording a finished Pomodoro Session are taken; every other edit is refused with the reason, under an "Offline, read only" banner. Quick Capture's shortcut lands in the Task view's New task field (batch 2), so the copy cannot tell the two adds apart and takes both.
+  - A refused change makes the window read again, so it stops showing it. A rebuild's dropped changes are named in a notice that survives the window's reload.
+  - The window reaches the shell through one transport (`src/lib/transport.ts`). Its capabilities (Pomodoro, sound, menu bar, Quick Capture, window placement) are all yes on the desktop.
+  - The CLI and `tasknotes-mcp` reach only the Account. The local data directory, `ai_access` and `access grant` are retired (ADR 0018).
+
+- **The owner's decision on editing while Offline (2026-12-11).** Editing will be taken while Offline too. When the same item changed elsewhere, the version edited last by the clock wins, and the other is kept in a section of its own (likely in Settings). This answers "Offline writes later" above; it is built in batch 6 Ticket 07, after the first deploy. Until then the Mac app stays read only past the grace.
+

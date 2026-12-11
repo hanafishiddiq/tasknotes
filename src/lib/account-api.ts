@@ -1,0 +1,174 @@
+import { useSyncExternalStore } from "react";
+import { invoke } from "./invoke";
+import { transport } from "./transport";
+
+/** The Account as the Directory describes it (the core's `directory::AccountInfo`). */
+export interface AccountInfo {
+  id: string;
+  email: string;
+  display_name: string;
+  time_zone: string | null;
+  created_at: number;
+  last_active_at: number;
+  quota_bytes: number;
+  deleting_at: number | null;
+}
+
+/** The connection, as the session sees it. */
+export interface AccountStatus {
+  /** Past the grace: the "Offline, read only" banner. */
+  offline: boolean;
+  /** This Mac's copy is being built from the Account. */
+  loading: boolean;
+  /** Changes made here and not yet confirmed. */
+  pending: number;
+}
+
+export type Counts = Record<string, number>;
+
+export interface MoveReport {
+  before: Counts;
+  after: Counts;
+  backup: string;
+}
+
+export interface AccountState {
+  signedIn: boolean;
+  account: AccountInfo | null;
+  origin: string;
+  status: AccountStatus | null;
+  /** Data from before Accounts is on this Mac and has not been moved. */
+  canMove: boolean;
+  moved: { accountId: string; movedAt: number; report: MoveReport } | null;
+}
+
+export interface AgentKey {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+/** Sent by the shell whenever something about the Account changes. */
+export const ACCOUNT_EVENT = "tasknotes://account";
+
+export type AccountEvent =
+  | { kind: "status"; status: AccountStatus }
+  | { kind: "applied"; outside: boolean }
+  | { kind: "refused"; command: string; code: string; message: string }
+  | { kind: "dropped"; commands: string[] }
+  | { kind: "rebuilt" }
+  | { kind: "signedOut" };
+
+export const accountApi = {
+  state: () => invoke<AccountState>("account_state"),
+  /** Opens the browser and resolves once it came back to this Mac. */
+  signIn: () => invoke<AccountState>("sign_in"),
+  cancelSignIn: () => invoke<void>("cancel_sign_in"),
+  signOut: () => invoke<AccountState>("sign_out"),
+  setDisplayName: (name: string) => invoke<AccountInfo>("set_display_name", { name }),
+  keys: () => invoke<AgentKey[]>("list_agent_keys"),
+  /** The secret is in this answer only. */
+  createKey: (name: string) => invoke<{ key: AgentKey; secret: string }>("create_agent_key", { name }),
+  revokeKey: (id: string) => invoke<void>("revoke_agent_key", { id }),
+  prepareMove: () => invoke<{ before: Counts; backup: string }>("prepare_move"),
+  sendMove: () => invoke<MoveReport>("send_move"),
+};
+
+export function listenForAccount(handler: (event: AccountEvent) => void) {
+  return transport.listen<AccountEvent>(ACCOUNT_EVENT, ({ payload }) => handler(payload));
+}
+
+/** A change the Account refused, or changes a rebuild let go: shown like a conflict. */
+export interface AccountNotice {
+  id: number;
+  text: string;
+}
+
+interface Snapshot {
+  state: AccountState | null;
+  notices: AccountNotice[];
+}
+
+/**
+ * What the window knows of its Account, kept by the account gate
+ * (`AccountGate`) and read by any view. Empty without the gate (the window
+ * tests), so nothing about Accounts shows there.
+ */
+const KEPT_NOTICES = "tasknotes.account-notices";
+
+/** Notices kept over a reload (a rebuilt copy reloads the window). */
+function keptNotices(): AccountNotice[] {
+  try {
+    const kept = window.sessionStorage.getItem(KEPT_NOTICES);
+    window.sessionStorage.removeItem(KEPT_NOTICES);
+    return kept ? (JSON.parse(kept) as AccountNotice[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export const accountStore = (() => {
+  let snapshot: Snapshot = { state: null, notices: keptNotices() };
+  let nextNotice = snapshot.notices.reduce((most, n) => Math.max(most, n.id), 0) + 1;
+  const listeners = new Set<() => void>();
+  const set = (next: Snapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    get: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setState: (state: AccountState | null) => set({ ...snapshot, state }),
+    setStatus(status: AccountStatus) {
+      if (snapshot.state) set({ ...snapshot, state: { ...snapshot.state, status } });
+    },
+    notice(text: string) {
+      set({ ...snapshot, notices: [...snapshot.notices.slice(-2), { id: nextNotice++, text }] });
+    },
+    dismiss: (id: number) => set({ ...snapshot, notices: snapshot.notices.filter((n) => n.id !== id) }),
+    /** Keeps the notices for the window that a reload brings. */
+    keepForReload() {
+      try {
+        window.sessionStorage.setItem(KEPT_NOTICES, JSON.stringify(snapshot.notices));
+      } catch {
+        // Without storage the notices go with the reload.
+      }
+    },
+  };
+})();
+
+export function useAccount(): Snapshot {
+  return useSyncExternalStore(accountStore.subscribe, accountStore.get);
+}
+
+/** The core's command names as the person knows them, for a refusal. */
+const ACTIONS: Record<string, string> = {
+  create_task: "Adding a Task",
+  update_task: "A change to a Task",
+  change_task: "A change to a Task",
+  record_progress: "Progress on a Task",
+  update_task_details: "A change to a Task",
+  move_task: "Moving a Task",
+  reorder_task: "Reordering a Task",
+  set_task_removed: "Moving a Task to Removed",
+  create_note: "Adding a Note",
+  update_note: "A change to a Note",
+  add_task_image: "An image",
+  add_stored_task_image: "An image",
+  record_pomodoro_session: "A Pomodoro Session",
+};
+
+export function refusalText(command: string, message: string): string {
+  const action = ACTIONS[command] ?? "A change";
+  return `${action} could not be kept: ${message} This window shows your Account as it is now.`;
+}
+
+export function droppedText(commands: string[]): string {
+  const n = commands.length;
+  const which = commands.map((command) => ACTIONS[command] ?? "A change").join("; ");
+  return `${n === 1 ? "A change" : `${n} changes`} made on this Mac could not be kept, because this Mac read your Account again from the start (a restore, or a long time away): ${which}.`;
+}

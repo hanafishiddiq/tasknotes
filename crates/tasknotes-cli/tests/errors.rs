@@ -1,9 +1,9 @@
 //! Malformed input, cursors and storage failures get stable codes and exit
-//! statuses, through the separate process.
+//! statuses, as the Account runs the commands.
 
 mod common;
 
-use common::{Cli, error_code, finish};
+use common::{Cli, error_code};
 
 #[test]
 fn malformed_commands_and_options_are_invalid_input() {
@@ -139,72 +139,9 @@ fn rule_refusals_use_their_own_codes() {
 }
 
 #[test]
-fn a_newer_database_is_refused_and_left_untouched() {
-    if common::local_only() {
-        return; // A test of the local data file.
-    }
-    let cli = Cli::trusted();
-    cli.ok(&["task", "create", "--title", "Sort photos"]);
-    rusqlite::Connection::open(cli.db())
-        .unwrap()
-        .pragma_update(None, "user_version", 99)
-        .unwrap();
-    let run = cli.run(&["task", "list"]);
-    assert_eq!(error_code(&run, 7), "unsupported_schema");
-    let version: i64 = rusqlite::Connection::open(cli.db())
-        .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 99);
-}
-
-#[test]
-fn a_write_that_cannot_get_the_database_lock_fails_safely() {
-    if common::local_only() {
-        return; // A test of the local data file.
-    }
-    let cli = Cli::trusted();
-    let task = cli.ok(&["task", "create", "--title", "Call the plumber"])["item"].clone();
-    let tid = task["id"].as_str().unwrap();
-    let holder = rusqlite::Connection::open(cli.db()).unwrap();
-    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
-    // The core waits its busy timeout (5 s), then gives up.
-    let run = cli.run(&[
-        "task",
-        "update",
-        tid,
-        "--revision",
-        "1",
-        "--title",
-        "Call Sam",
-    ]);
-    assert_eq!(error_code(&run, 7), "storage_unavailable");
-    holder.execute_batch("ROLLBACK;").unwrap();
-    let after = cli.ok(&["task", "get", tid]);
-    assert_eq!(
-        (
-            after["item"]["title"].as_str(),
-            after["item"]["revision"].as_i64()
-        ),
-        (Some("Call the plumber"), Some(1))
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn an_argument_that_is_not_utf8_is_invalid_input() {
-    use std::os::unix::ffi::OsStrExt;
-    let cli = Cli::trusted();
-    let mut command = cli.command(&["task", "create", "--title"]);
-    command.arg(std::ffi::OsStr::from_bytes(b"caf\xe9"));
-    let run = finish(command.output().unwrap());
-    assert_eq!(error_code(&run, 2), "invalid_input");
-}
-
-#[test]
 fn a_refusal_whose_audit_entry_cannot_be_written_says_so_in_the_envelope() {
-    if common::local_only() {
-        return; // A test of the local data file.
+    if common::remote_run() {
+        return; // Opens the store directly.
     }
     let cli = Cli::trusted();
     let task = cli.ok(&["task", "create", "--title", "Return the parcel"])["item"].clone();

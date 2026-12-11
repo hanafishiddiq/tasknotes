@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { transport, type UnlistenFn } from "./transport";
+
+const invoke = <T>(command: string, args?: Record<string, unknown>) => transport.call<T>(command, args);
 
 /** Sent by the desktop shell when the global Quick Capture shortcut (or the menu-bar item) asks for a new Task. */
 export const QUICK_CAPTURE_REQUESTED = "tasknotes://quick-capture";
@@ -51,7 +52,7 @@ export async function listenForQuickCapture(onCapture: () => void): Promise<Unli
   const collect = () => shellApi.takeQuickCapture()
     .then((pending) => { if (pending) onCapture(); })
     .catch(() => {});
-  const unlisten = await listen(QUICK_CAPTURE_REQUESTED, () => collect());
+  const unlisten = await transport.listen(QUICK_CAPTURE_REQUESTED, () => collect());
   await collect();
   return unlisten;
 }

@@ -228,6 +228,31 @@ fn the_display_name_starts_from_google_and_can_be_changed() {
     ));
 }
 
+#[test]
+fn the_directory_learns_each_accounts_time_zone() {
+    let db = TestDb::new();
+    let directory = open_directory(&db).unwrap();
+    let account = created(directory.sign_in(&person(1), NOW).unwrap());
+    // Unknown until a device says.
+    assert_eq!(account.time_zone, None);
+    let known = directory
+        .set_time_zone(&account.id, "Asia/Jakarta")
+        .unwrap();
+    assert_eq!(known.time_zone.as_deref(), Some("Asia/Jakarta"));
+    assert_eq!(
+        directory.account(&account.id).unwrap().time_zone.as_deref(),
+        Some("Asia/Jakarta")
+    );
+    assert!(matches!(
+        directory.set_time_zone(&account.id, "Mars/Olympus"),
+        Err(DirectoryError::InvalidTimeZone)
+    ));
+    assert!(matches!(
+        directory.set_time_zone("no-such-account", "UTC"),
+        Err(DirectoryError::NoSuchAccount)
+    ));
+}
+
 fn sha256_hex(text: &str) -> String {
     tasknotes_core::task_images::sha256_hex(text.as_bytes())
 }

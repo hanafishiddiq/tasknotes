@@ -1,4 +1,4 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { transport, type UnlistenFn } from "./transport";
 import { invoke } from "./invoke";
 
 /** Sent by the desktop shell whenever what the Pomodoro timer shows changes, every second while it counts. */
@@ -161,7 +161,7 @@ export const pomodoroApi = {
 };
 
 export function listenForPomodoro(onChange: (changed: PomodoroChanged) => void): Promise<UnlistenFn> {
-  return listen<PomodoroChanged>(POMODORO_CHANGED, (event) => onChange(event.payload));
+  return transport.listen<PomodoroChanged>(POMODORO_CHANGED, (event) => onChange(event.payload));
 }
 
 /** Formats whole seconds as mm:ss, minutes past 59 kept as minutes ("90:00"), as the menu bar shows them. */

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/api.test.mjs test/signin.test.mjs test/mcp.test.mjs test/admin.test.mjs test/limits.test.mjs test/thin.test.mjs",
+    "test": "node --test --test-concurrency=1 test/api.test.mjs test/signin.test.mjs test/mcp.test.mjs test/admin.test.mjs test/limits.test.mjs test/thin.test.mjs test/desktop.test.mjs",
     "bench": "node test/bench.mjs"
   },
   "devDependencies": {

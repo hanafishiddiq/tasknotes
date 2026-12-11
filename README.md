@@ -95,7 +95,7 @@ Sign-in (Ticket 02, ADR 0017) is Google's:
   - `backup` points to the Account's own Snapshots.
   - `access grant` and `access revoke` point to Agent Keys.
 - `tasknotes-mcp` passes each JSON-RPC message to `POST /mcp`. Neither program keeps a copy of the data.
-- Until the owner's data moves into the Account (Ticket 03), a data directory named with `--data-dir` or `TASKNOTES_DATA_DIR` still means the local database, and with no Agent Key both programs work locally as before (owner's decision, 2026-12-11).
+- An Agent Key is the only way in (Ticket 03). The local data directory both programs once opened is retired: `--data-dir` and `TASKNOTES_DATA_DIR` are refused with a message pointing to Agent Keys, and so is any command run without a key. Make keys in the Mac app under Settings, Agent Keys, or on the website.
 
 An Agent Key (`Authorization: Bearer tnk_…`) acts as the interface `mcp`, or `cli` when the request says `X-Tasknotes-Interface: cli`, never as the person's own window. It reaches its own Account only, and a revoked key is refused at once. Keys travel in that header only, never in an address.
 

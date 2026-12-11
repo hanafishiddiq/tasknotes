@@ -375,7 +375,7 @@ fn delete_all(tx: &Transaction, table: &str) -> Result<(), TaskError> {
 
 /// The triggers that keep Audit Entries and Pomodoro sessions append-only,
 /// with the SQL that creates them again.
-fn append_only_triggers(tx: &Transaction) -> Result<Vec<(String, String)>, TaskError> {
+pub(crate) fn append_only_triggers(tx: &Transaction) -> Result<Vec<(String, String)>, TaskError> {
     let mut statement = tx.prepare(
         "SELECT name, sql FROM sqlite_master
          WHERE type = 'trigger' AND name LIKE '%append_only%' ORDER BY name",

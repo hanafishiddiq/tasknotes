@@ -1,0 +1,70 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
+import {
+  accountApi, accountStore, droppedText, listenForAccount, refusalText, useAccount,
+} from "../lib/account-api";
+import SignInView from "./SignInView";
+
+/**
+ * The window inside an Account (batch 6, Ticket 03): signed out it shows
+ * the sign-in, while this Mac's copy is first built it says so, and then it
+ * is the app. It keeps the account store the views read, from the shell's
+ * answer and its events.
+ */
+export default function AccountGate({ children }: { children: ReactNode }) {
+  const { state } = useAccount();
+  const [asked, setAsked] = useState(false);
+  const appShown = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    const refresh = () => accountApi.state()
+      .then((next) => { if (live) accountStore.setState(next ?? null); })
+      .catch(() => {})
+      .finally(() => { if (live) setAsked(true); });
+    void refresh();
+    const stop = listenForAccount((event) => {
+      switch (event.kind) {
+        case "status":
+          accountStore.setStatus(event.status);
+          break;
+        case "refused":
+          accountStore.notice(refusalText(event.command, event.message));
+          break;
+        case "dropped":
+          accountStore.notice(droppedText(event.commands));
+          break;
+        // The copy was built anew (a restore): every view reads everything
+        // again. The first build happens behind the loading screen.
+        case "rebuilt":
+          if (appShown.current) {
+            accountStore.keepForReload();
+            window.location.reload();
+          }
+          break;
+        case "signedOut":
+          void refresh();
+          break;
+      }
+    });
+    return () => {
+      live = false;
+      void stop.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  if (!asked) return null;
+  if (state && !state.signedIn) return <SignInView canMove={state.canMove} />;
+  if (state?.status?.loading && !appShown.current) {
+    return (
+      <main className="sign-in">
+        <div className="sign-in-card" role="status">
+          <LoaderCircle className="spin" size={18} aria-hidden="true" />
+          <p>Getting your Tasks and Notes from your Account…</p>
+        </div>
+      </main>
+    );
+  }
+  appShown.current = true;
+  return children;
+}

@@ -26,9 +26,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tasknotes_client::session::ChangeKind;
 use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::pomodoro::{EndedSession, Moment, PomodoroDurations};
-use tasknotes_core::tasks::TaskStore;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -233,9 +233,11 @@ fn perform<R: Runtime>(app: &AppHandle<R>, step: Step) -> Stored {
 
 /// Stores one ended session in the core.
 fn record<R: Runtime>(app: &AppHandle<R>, session: EndedSession) -> Result<Option<String>, String> {
-    app.state::<TaskStore>()
-        .record_pomodoro_session(session)
-        .map(|recorded| recorded.task.map(|task| task.id))
+    // A finished session is written Offline too (ADR 0016).
+    let args = serde_json::to_value(&session).map_err(|error| error.to_string())?;
+    app.state::<crate::account::Desk>()
+        .change(ChangeKind::PomodoroSession, "record_pomodoro_session", args)
+        .map(|recorded| recorded["task"]["id"].as_str().map(str::to_owned))
         .map_err(|error| format!("The Pomodoro Session could not be saved: {error}"))
 }
 

@@ -319,7 +319,7 @@ impl TaskStore {
             }
             require_unique_name(tx, input.parent_id.as_deref(), &fold, None)?;
             let now = current_millis()?;
-            let id = Uuid::new_v4().to_string();
+            let id = crate::ids::new_id();
             let position = manual_order::bottom(tx, Siblings::folders(input.parent_id.as_deref()))?;
             tx.execute(
                 "INSERT INTO note_folders(id, parent_id, name, name_fold, revision, created_at, updated_at, position)

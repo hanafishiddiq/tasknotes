@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [tasknotes-core, tasknotes-cli, tasknotes-mcp, tasknotes-bench, tasknotes-e2e]
+        crate: [tasknotes-core, tasknotes-client, tasknotes-cli, tasknotes-mcp, tasknotes-bench]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -1,10 +1,10 @@
-//! `tasknotes-mcp` with an Agent Key (batch 6, ADR 0018): each JSON-RPC
-//! message read on stdin is sent to the Account's `/mcp`, which answers it
-//! with the same tools, schemas and envelopes, and each answer is written on
-//! stdout. The process keeps no data and no session of its own.
+//! `tasknotes-mcp` over stdio (batch 6, ADR 0018): each JSON-RPC message
+//! read on stdin is sent to the Account's `/mcp`, which answers it with the
+//! same tools, schemas and envelopes, and each answer is written on stdout.
+//! The process keeps no data and no session of its own: since Ticket 03 an
+//! Agent Key is the only way in.
 
 use std::io::{BufRead, Write};
-use std::process::ExitCode;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -13,40 +13,70 @@ use tasknotes_cli::remote::{Account, Reply};
 
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 
-pub fn serve(account: &Account) -> ExitCode {
-    let mut stdout = std::io::stdout();
-    // The version `initialize` settled on, sent with every later request.
-    let mut version: Option<String> = None;
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let message: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-        let headers = headers(&message, version.as_deref());
+/// Sends one message to `/mcp` with these headers; the Account's reply.
+pub type Post<'a> = dyn FnMut(&[u8], &[(&str, &str)]) -> Result<Reply, String> + 'a;
+
+/// One client's conversation: it remembers the protocol version that
+/// `initialize` settled on, sent with every later request.
+#[derive(Debug, Default)]
+pub struct Bridge {
+    version: Option<String>,
+}
+
+impl Bridge {
+    /// The JSON-RPC messages answering one line from the client.
+    pub fn answer(&mut self, line: &str, post: &mut Post<'_>) -> Vec<Value> {
+        let message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        let headers = headers(&message, self.version.as_deref());
         let borrowed: Vec<(&str, &str)> = headers
             .iter()
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
-        let answers = match account.post("/mcp", line.as_bytes(), &borrowed) {
+        let answers = match post(line.as_bytes(), &borrowed) {
             Ok(reply) => answers(&reply, &message),
-            Err(error) => refusal(&message, &error.message).into_iter().collect(),
+            Err(said) => refusal(&message, &said).into_iter().collect(),
         };
-        for answer in answers {
+        for answer in &answers {
             if message["method"] == "initialize"
                 && let Some(settled) = answer["result"]["protocolVersion"].as_str()
             {
-                version = Some(settled.to_owned());
+                self.version = Some(settled.to_owned());
             }
-            if writeln!(stdout, "{answer}")
-                .and_then(|()| stdout.flush())
+        }
+        answers
+    }
+}
+
+/// Serve the client on `input` and `output` until `input` ends.
+pub fn serve(input: impl BufRead, mut output: impl Write, post: &mut Post<'_>) {
+    let mut bridge = Bridge::default();
+    for line in input.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        for answer in bridge.answer(&line, post) {
+            if writeln!(output, "{answer}")
+                .and_then(|()| output.flush())
                 .is_err()
             {
-                return ExitCode::SUCCESS;
+                return;
             }
         }
     }
-    ExitCode::SUCCESS
+}
+
+/// Serve stdin and stdout on the person's Account.
+pub fn serve_account(account: &Account) {
+    serve(
+        std::io::stdin().lock(),
+        std::io::stdout(),
+        &mut |body, headers| {
+            account
+                .post("/mcp", body, headers)
+                .map_err(|error| error.message)
+        },
+    );
 }
 
 /// The headers Streamable HTTP asks for: the protocol version, and from
