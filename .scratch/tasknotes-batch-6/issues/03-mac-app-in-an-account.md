@@ -41,6 +41,7 @@
   - Safe to retry: a second attempt into a non-empty Account is refused.
 - [ ] **Pomodoro, sound, menu bar, Quick Capture** work as before, and finished Pomodoro Sessions are written to the Account.
 - [ ] **Local Backups** stop after sign-in. The last pre-move Backups stay on the Mac and are never pruned.
+- [ ] **The Directory learns each Account's time zone.** When the Mac app sends its time zone to the Account, the Directory's `accounts.time_zone` column is filled as well. Until now the column exists but stays empty; the Account's own store holds the zone that is used (found in Ticket 02's review, 2026-12-11).
 - [ ] **The local mode of the CLI and `tasknotes-mcp` ends** (moved here from Ticket 02 by the owner, 2026-12-11). After the move, both only reach the Account with an Agent Key. `--data-dir`, `TASKNOTES_DATA_DIR`, the `ai_access` file and `tasknotes access grant` are retired with a message pointing to Agent Keys. The local tests marked `local_only` are removed or moved to the core's own suites.
 
 ## Owner steps

@@ -39,6 +39,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] D: MCP online di `/mcp` (2026-12-11). Tool sama persis dengan MCP lokal, hanya Agent Key, perubahan agent masuk feed, tes privasi di-port. Claude Code dan claude.ai (API key sebagai Bearer) bisa memakainya
     - [x] E: Admin, hapus Akun, halaman privasi, kuota, rate limit (2026-12-11). Admin hanya untuk email Operator (secret saat deploy), tanpa konten; hapus Akun perlu ketik email; kuota 1 GB; 429 untuk sign-in, request, tulis dan AI
     - [x] F: CLI dan MCP stdio jadi thin client (2026-12-11). Dengan Agent Key (`TASKNOTES_AGENT_KEY` atau keychain) dan `TASKNOTES_URL`, perintah dan output CLI sama persis karena Akun menjalankan kode CLI yang sama. Tanpa key atau dengan `--data-dir`, tetap lokal sampai Tiket 03 (keputusan Han). Suite CLI dan MCP jalan di `wrangler dev`: 28 dari 70 tes CLI dan 22 dari 58 tes MCP, sisanya khusus file lokal
+    - [x] `/code-review` (2026-12-11): 10 temuan, semua rekomendasi diperbaiki atas persetujuan Han. Cookie website kini ikut diperpanjang tiap dipakai; sesi app desktop tidak bisa membuka Admin; `/mcp` selalu tercatat `mcp`; aturan kuota, nama feed, dan tolak-setelah-Restore pindah ke core; Admin memakai istilah Account Deletion dan gaya DESIGN.md. Zona waktu di Directory dipindah ke Tiket 03
     - [ ] Han membuat OAuth client Google dan menyetujui deploy pertama (langkah disiapkan agen)
   - [ ] Tiket 03–06
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain

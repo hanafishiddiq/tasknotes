@@ -4,10 +4,10 @@
 // is given as a secret at deploy. Synthetic people and data only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { world } from "./world.mjs";
 
-const { base, people, signIn, withSession, json, myId } = world(8798, {
+const { base, people, signIn, withSession, json, myId, googleAnswers, callback, cookiesOf, sha256hex } = world(8798, {
   OPERATOR_EMAIL: "Operator@Example.test",
   OPERATOR_CONTACT: "privacy-desk@example.test",
 });
@@ -96,7 +96,25 @@ test("only the Operator's own website session opens Admin; anyone else finds not
   // The Operator's own Agent Key is not the Operator.
   const key = await json("/v1/keys", { method: "POST", headers: operator, body: { name: "Operator's agent" } });
   assert.equal((await admin("/overview", { headers: { Authorization: `Bearer ${key.json.secret}` } })).status, 404);
+  // Nor is the Operator's Mac app, however its session is sent.
+  const desktop = await desktopSession(people.operator);
+  assert.equal((await admin("/overview", { headers: { Authorization: `Bearer ${desktop}` } })).status, 404);
+  for (const path of ["/admin", "/admin/api/overview"]) {
+    const response = await fetch(`${base}${path}`, { headers: { Cookie: `tn_session=${desktop}` } });
+    assert.notEqual(response.status, 200, path);
+  }
 });
+
+/** A desktop session for `person`, through the loopback code. */
+async function desktopSession(person) {
+  const verifier = randomBytes(32).toString("hex");
+  const start = await fetch(`${base}/signin?port=51234&challenge=${sha256hex(verifier)}`, { redirect: "manual" });
+  const back = await callback(await googleAnswers(new URL(start.headers.get("location")), person), cookiesOf(start).tn_signin);
+  const code = new URL(back.headers.get("location")).searchParams.get("code");
+  const traded = await json("/v1/device/session", { method: "POST", body: { code, verifier } });
+  assert.equal(traded.status, 200, JSON.stringify(traded.json));
+  return traded.json.token;
+}
 
 test("Admin shows each Account's email, dates and storage, the Waitlist and the limit, and no content", async () => {
   // The second person makes content Admin must never show.

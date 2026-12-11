@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tasknotes_core::directory::AGENT_KEY_PREFIX;
 use tasknotes_core::export::write_received_export;
 use tasknotes_core::tasks::TaskError;
 
@@ -56,7 +57,7 @@ impl KeySource {
 }
 
 /// An Account reached with an Agent Key.
-pub struct Connection {
+pub struct Account {
     origin: String,
     key: String,
     source: KeySource,
@@ -64,9 +65,9 @@ pub struct Connection {
 }
 
 /// The key is left out on purpose.
-impl std::fmt::Debug for Connection {
+impl std::fmt::Debug for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connection")
+        f.debug_struct("Account")
             .field("origin", &self.origin)
             .field("source", &self.source)
             .finish_non_exhaustive()
@@ -81,7 +82,7 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
-impl Connection {
+impl Account {
     /// The Account this process should use: `None` when there is no Agent
     /// Key, so the local data directory is used as before.
     pub fn find(env: &Environment) -> Result<Option<Self>, CliError> {
@@ -106,7 +107,7 @@ impl Connection {
             },
         };
         let key = key.trim().to_owned();
-        if !key.starts_with("tnk_") || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        if !key.starts_with(AGENT_KEY_PREFIX) || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(CliError::new(
                 "not_signed_in",
                 format!(
@@ -263,7 +264,7 @@ fn keychain_key() -> Option<String> {
 }
 
 /// Run one command on the Account: the same words, the same envelope.
-pub fn run(account: &Connection, args: &[String]) -> Outcome {
+pub fn run(account: &Account, args: &[String]) -> Outcome {
     let result = match args {
         [noun, verb, words @ ..] if noun == "access" => access(account, verb, words),
         [noun, ..] if noun == "backup" => Err(CliError::new(
@@ -281,7 +282,7 @@ pub fn run(account: &Connection, args: &[String]) -> Outcome {
     }
 }
 
-fn access(account: &Connection, verb: &str, words: &[String]) -> Result<Value, CliError> {
+fn access(account: &Account, verb: &str, words: &[String]) -> Result<Value, CliError> {
     let p = parse(
         words,
         &Spec {
@@ -306,7 +307,7 @@ fn access(account: &Connection, verb: &str, words: &[String]) -> Result<Value, C
 /// `export json|markdown --out PATH`: the Account sends its JSON export
 /// (never a Note excluded from AI) and it is written here, as a local
 /// export is.
-fn export(account: &Connection, verb: &str, words: &[String]) -> Result<Value, CliError> {
+fn export(account: &Account, verb: &str, words: &[String]) -> Result<Value, CliError> {
     let format = crate::data::export_format(verb)?;
     let p = parse(words, &flags(&["out"], 0))?;
     let destination = std::path::PathBuf::from(p.required("out")?);
@@ -342,7 +343,7 @@ fn failure_of(outcome: &Outcome) -> CliError {
 }
 
 /// Send one request to the Account's `/cli` and return its outcome.
-fn call(account: &Connection, request: &Value) -> Outcome {
+fn call(account: &Account, request: &Value) -> Outcome {
     let reply = match account.post("/cli", request.to_string().as_bytes(), &[]) {
         Ok(reply) => reply,
         Err(error) => return error_outcome(&error),
@@ -405,27 +406,27 @@ mod tests {
     #[test]
     fn without_a_key_the_local_data_is_used() {
         assert!(
-            Connection::find(&env(None, Some("https://a.example")))
+            Account::find(&env(None, Some("https://a.example")))
                 .unwrap()
                 .is_none()
         );
-        assert!(Connection::find(&env(Some(""), None)).unwrap().is_none());
+        assert!(Account::find(&env(Some(""), None)).unwrap().is_none());
     }
 
     #[test]
     fn a_key_needs_an_address_and_the_right_shape() {
         let key = "tnk_synthetic0000000000000000000000000000";
         assert_eq!(
-            Connection::find(&env(Some(key), None)).unwrap_err().code,
+            Account::find(&env(Some(key), None)).unwrap_err().code,
             "not_configured"
         );
         assert_eq!(
-            Connection::find(&env(Some("tns_session"), Some("https://a.example")))
+            Account::find(&env(Some("tns_session"), Some("https://a.example")))
                 .unwrap_err()
                 .code,
             "not_signed_in"
         );
-        let found = Connection::find(&env(Some(key), Some("https://a.example/")))
+        let found = Account::find(&env(Some(key), Some("https://a.example/")))
             .unwrap()
             .unwrap();
         assert_eq!(found.origin(), "https://a.example");

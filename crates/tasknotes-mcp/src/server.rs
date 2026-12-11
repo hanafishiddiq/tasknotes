@@ -105,14 +105,8 @@ impl Tasknotes {
     /// Refuse the first call after a restore, whatever it is, so the client
     /// learns to read again before a stale revision can land. Then carry on.
     fn require_same_data(&self, store: &TaskStore) -> Result<(), CliError> {
-        let current = store.restore_epoch();
         let mut seen = self.seen_epoch.lock().unwrap_or_else(|e| e.into_inner());
-        let restored = seen.as_ref().is_some_and(|last| *last != current);
-        *seen = Some(current);
-        if restored {
-            return Err(CliError::from(TaskError::DatabaseRestored));
-        }
-        Ok(())
+        store.check_restore_epoch(&mut seen).map_err(CliError::from)
     }
 }
 

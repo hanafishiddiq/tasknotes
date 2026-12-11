@@ -90,7 +90,7 @@ pub fn run(
     let local = args.first().is_some_and(|a| a == "--data-dir")
         || env.data_dir.as_ref().is_some_and(|d| !d.is_empty());
     if !local {
-        match remote::Connection::find(env) {
+        match remote::Account::find(env) {
             Ok(Some(account)) => return remote::run(&account, &args),
             Ok(None) => {}
             Err(error) => return error_outcome(&error),
@@ -134,6 +134,17 @@ pub fn run_in_account(store: &TaskStore, args: &[String]) -> Outcome {
         Ok(body) => Outcome { exit_code: 0, body },
         Err(error) => error_outcome(&error),
     }
+}
+
+/// The name of the feed entry a command's change makes: the matching MCP
+/// tool's (`task change` → `task_change`), else `cli`.
+pub fn feed_name(args: &[String]) -> String {
+    match args {
+        [noun, verb, ..] => Some(format!("{noun}_{verb}").replace('-', "_")),
+        _ => None,
+    }
+    .filter(|name| tasknotes_core::commands::is_fed_name(name))
+    .unwrap_or_else(|| "cli".to_owned())
 }
 
 /// Whether a command may change anything (an Account counts it against

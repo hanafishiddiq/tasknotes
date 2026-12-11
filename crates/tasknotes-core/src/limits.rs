@@ -49,3 +49,54 @@ impl RateLimit {
         Ok(())
     }
 }
+
+/// The Account's storage quota (ADR 0017): a write of `incoming` bytes that
+/// would take the `used` bytes past `quota` is refused with this plain
+/// message, and nothing stored is touched. `None` lets the write through.
+pub fn quota_refusal(used: i64, incoming: i64, quota: i64) -> Option<String> {
+    (used.saturating_add(incoming) > quota).then(|| {
+        format!(
+            "This Account's storage is full ({} of {}). Nothing more can be added; \
+             ask the Operator for more space.",
+            size_text(used),
+            size_text(quota)
+        )
+    })
+}
+
+/// A size for people: whole bytes, else one decimal of KB, MB, GB or TB.
+pub fn size_text(bytes: i64) -> String {
+    let units = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < units.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_passes_the_quota_is_refused_in_plain_words() {
+        const GB: i64 = 1024 * 1024 * 1024;
+        assert_eq!(quota_refusal(GB - 10, 10, GB), None);
+        assert_eq!(
+            quota_refusal(GB - 10, 11, GB).as_deref(),
+            Some(
+                "This Account's storage is full (1024.0 MB of 1.0 GB). Nothing more can be \
+                 added; ask the Operator for more space."
+            )
+        );
+        assert!(quota_refusal(i64::MAX, 1, GB).is_some());
+        assert_eq!(size_text(512), "512 bytes");
+        assert_eq!(size_text(1536), "1.5 KB");
+    }
+}

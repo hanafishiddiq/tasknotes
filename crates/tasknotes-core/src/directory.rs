@@ -33,12 +33,16 @@
 //! their content.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::db::{Connection, OptionalExtension, Transaction, params};
 
 /// A session not used for this many days is over.
 pub const SESSION_DAYS: i64 = 30;
+/// How each secret the Directory hands out begins, so a request's token
+/// says what it is: a session, a desktop one-time code, an Agent Key.
+pub const SESSION_PREFIX: &str = "tns_";
+pub const DEVICE_CODE_PREFIX: &str = "tnc_";
+pub const AGENT_KEY_PREFIX: &str = "tnk_";
 /// Each Account's storage quota until the Operator changes it: 1 GB.
 pub const DEFAULT_QUOTA_BYTES: i64 = 1024 * 1024 * 1024;
 /// The largest quota the Operator may set: 1 TB.
@@ -646,7 +650,7 @@ impl Directory {
         kind: SessionKind,
         now: i64,
     ) -> Result<String, DirectoryError> {
-        let token = format!("tns_{}", random_hex(32)?);
+        let token = format!("{SESSION_PREFIX}{}", random_hex(32)?);
         self.conn.write_transaction(|tx| {
             account_in(tx, account_id)?;
             tx.execute("DELETE FROM sessions WHERE expires_at < ?1", params![now])?;
@@ -736,7 +740,7 @@ impl Directory {
         if !is_digest(challenge) {
             return Err(DirectoryError::InvalidDeviceSignIn);
         }
-        let code = format!("tnc_{}", random_hex(32)?);
+        let code = format!("{DEVICE_CODE_PREFIX}{}", random_hex(32)?);
         self.conn.write_transaction(|tx| {
             account_in(tx, account_id)?;
             tx.execute(
@@ -801,14 +805,9 @@ impl Directory {
         name: &str,
         now: i64,
     ) -> Result<(AgentKeyInfo, String), DirectoryError> {
-        let name = name.trim();
-        if name.is_empty()
-            || name.chars().count() > KEY_NAME_MAX
-            || name.chars().any(char::is_control)
-        {
-            return Err(DirectoryError::InvalidKeyName);
-        }
-        let secret = format!("tnk_{}", random_hex(32)?);
+        let name = clean_name(name, KEY_NAME_MAX).ok_or(DirectoryError::InvalidKeyName)?;
+        let name = name.as_str();
+        let secret = format!("{AGENT_KEY_PREFIX}{}", random_hex(32)?);
         let id = uuid::Uuid::new_v4().to_string();
         self.conn.write_transaction(|tx| {
             account_in(tx, account_id)?;
@@ -1053,19 +1052,20 @@ fn signup_limit_in(tx: &Transaction) -> Result<Option<u32>, DirectoryError> {
 }
 
 fn display_name(name: &str) -> Result<String, DirectoryError> {
+    clean_name(name, DISPLAY_NAME_MAX).ok_or(DirectoryError::InvalidDisplayName)
+}
+
+/// A name a person typed, trimmed: 1 to `max` characters, none of them a
+/// control character. A display name and an Agent Key's name follow it.
+fn clean_name(name: &str, max: usize) -> Option<String> {
     let name = name.trim();
-    if name.is_empty()
-        || name.chars().count() > DISPLAY_NAME_MAX
-        || name.chars().any(char::is_control)
-    {
-        return Err(DirectoryError::InvalidDisplayName);
-    }
-    Ok(name.to_owned())
+    let fits = (1..=max).contains(&name.chars().count());
+    (fits && !name.chars().any(char::is_control)).then(|| name.to_owned())
 }
 
 /// SHA-256 of a secret, lowercase hex: what the Directory keeps of it.
 fn hash(secret: &str) -> String {
-    hex(&Sha256::digest(secret.as_bytes()))
+    crate::task_images::sha256_hex(secret.as_bytes())
 }
 
 /// `bytes` secure random bytes as lowercase hex.

@@ -511,7 +511,7 @@ impl TaskStore {
         name: &str,
         call: impl FnOnce(&TaskStore) -> T,
     ) -> Result<(T, Option<i64>), TaskError> {
-        if name.is_empty() || name.chars().count() > 60 {
+        if !is_fed_name(name) {
             return Err(TaskError::InvalidCommand(
                 "a fed call's name is 1–60 characters".into(),
             ));
@@ -898,4 +898,9 @@ fn append(
         params![seq],
     )?;
     Ok(seq)
+}
+
+/// A name `TaskStore::run_fed` takes for its feed entry: 1–60 characters.
+pub fn is_fed_name(name: &str) -> bool {
+    (1..=60).contains(&name.chars().count())
 }

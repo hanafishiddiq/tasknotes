@@ -9,11 +9,11 @@ use std::process::ExitCode;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use tasknotes_cli::remote::{Connection, Reply};
+use tasknotes_cli::remote::{Account, Reply};
 
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 
-pub fn serve(account: &Connection) -> ExitCode {
+pub fn serve(account: &Account) -> ExitCode {
     let mut stdout = std::io::stdout();
     // The version `initialize` settled on, sent with every later request.
     let mut version: Option<String> = None;

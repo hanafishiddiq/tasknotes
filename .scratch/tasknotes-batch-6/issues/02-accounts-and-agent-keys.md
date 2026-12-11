@@ -193,3 +193,22 @@ Step C, Agent Keys (ADR 0018):
   - Three deliberate breaks each turned tests red: `/cli` not forcing the interface `cli`, CLI writes not counted, the export asking for excluded Notes.
   - Suites: core 538 and the conformance report, 354 inside Durable Objects, Worker 44, CLI 74, MCP 61, e2e 8, bench 3, Tauri 92. Wasm is 1.0 MB gzip, under the 3 MB budget.
 
+### 2026-12-11 · Code review of the whole ticket
+
+A two-axis review (standards and spec) of `origin/main...HEAD`, each finding checked against the code; the owner approved fixing all that was recommended.
+
+- **The website cookie now rolls.** The session was extended in the Directory on use, but the browser got its cookie only at sign-in, so it would have dropped it 30 days later. Every answer to the website now sends the cookie again (`sign_in::renewed`).
+- **A desktop session is never the website.** A device token sent as the cookie, or a website token sent as a Bearer token, is not signed in, so a desktop session cannot open Admin. Admin also checks for the interface `web`.
+- **`/mcp` is always the interface `mcp`**, whatever header the client sends, as `/cli` is always `cli`.
+- **Rules out of the Worker (ADR 0015):**
+  - the quota check and its message are in `tasknotes_core::limits::quota_refusal`;
+  - the feed name of a CLI call is `tasknotes_cli::feed_name`, checked by the core's `is_fed_name`;
+  - the first call after a Restore is refused by `TaskStore::check_restore_epoch`, used by both the local MCP server and the Worker.
+- **Admin** says Account Deletion, never Delete alone (GLOSSARY), and follows DESIGN.md: Notes yellow as the one voice, dark by default with the light mirror, sentence-case section labels.
+- **Tidying:**
+  - the token prefixes are constants in the Directory;
+  - a display name and a key name share one check;
+  - the Directory hashes with the core's `sha256_hex`;
+  - `tasknotes_cli::remote::Connection` is now `Account`.
+- **Moved on:** the Directory's `time_zone` column is filled in Ticket 03, with the Mac app's zone.
+- **Kept as is:** the core's own Base64 decoder (the core has no `base64` crate, and its encoder is its own too), and `SignedIn`'s separate key fields.

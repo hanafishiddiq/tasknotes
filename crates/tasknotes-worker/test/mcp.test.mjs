@@ -111,6 +111,12 @@ test("an Agent Key opens the local server's tools, its change is fed and audited
     .map((r) => r.row)
     .findLast((row) => row.action === "task.create" && row.entity_id === made.item.id);
   assert.deepEqual([entry.interface, entry.agent_key, entry.account_id], ["mcp", "Claude on the phone", id]);
+  // `/mcp` is always the interface mcp, whatever the client claims.
+  const claimed = await rpc(key, "tools/call", { name: "task_create", arguments: { title: "Synthetic claiming cli" } }, { "X-Tasknotes-Interface": "cli" });
+  const claimedId = claimed.body.result.structuredContent.item.id;
+  const claimedAudit = await json(`/v1/db/${id}/rows?table=audit_entries&limit=500`, { headers: person });
+  const claimedEntry = claimedAudit.json.rows.map((r) => r.row).findLast((row) => row.entity_id === claimedId);
+  assert.equal(claimedEntry.interface, "mcp");
 
   // A 2026-07-28 client names its version on every request.
   const discovered = await fetch(`${base}/mcp`, {

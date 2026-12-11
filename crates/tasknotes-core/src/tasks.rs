@@ -1645,6 +1645,23 @@ impl TaskStore {
         self.epoch().clone()
     }
 
+    /// The rule for a client that outlives one store (an MCP server, an
+    /// Agent Key): its first call after a Restore is refused with
+    /// `DatabaseRestored`, so it reads again before a stale revision can
+    /// land, and then it carries on. `seen` is the Restore Epoch the client
+    /// last saw and is brought up to date here; a client never seen before
+    /// is not refused.
+    pub fn check_restore_epoch(&self, seen: &mut Option<String>) -> Result<(), TaskError> {
+        let current = self.restore_epoch();
+        let restored = seen.as_ref().is_some_and(|last| *last != current);
+        *seen = Some(current);
+        if restored {
+            Err(TaskError::DatabaseRestored)
+        } else {
+            Ok(())
+        }
+    }
+
     pub(crate) fn epoch(&self) -> std::sync::MutexGuard<'_, String> {
         // The guarded value is a plain string, so a poisoned lock is still sound.
         self.epoch

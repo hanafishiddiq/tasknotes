@@ -4,34 +4,58 @@
 <meta name="viewport" content="width=device-width">
 <title>Tasknotes · Admin</title>
 <style>
-  :root { color-scheme: light dark; --line: #d2d2d7; --muted: #6e6e73; --accent: #0a66d8; --danger: #c4231b; --panel: #f5f5f7; --on-accent: #fff; }
-  @media (prefers-color-scheme: dark) { :root { --line: #3a3a3c; --muted: #98989d; --accent: #4c9bff; --danger: #ff6961; --panel: #2c2c2e; --on-accent: #111113; } }
-  body { font: 14px/1.45 -apple-system, system-ui, sans-serif; margin: 0; padding: 2rem clamp(1rem, 4vw, 3rem); max-width: 72rem; }
-  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
-  h2 { font-size: 1.05rem; margin: 2rem 0 .75rem; }
-  p.lead { color: var(--muted); margin: 0 0 1.5rem; }
+  /* DESIGN.md: Apple Notes grays, Notes yellow as the one voice, dark by
+     default; a light system appearance gets the light mirror. */
+  :root {
+    color-scheme: dark;
+    --canvas: #1e1e1e; --panel: #282828; --hover: #2c2c2c; --field: #2a2a2a; --line: #353535;
+    --text: #ececec; --text-2: #b2b2b7; --text-3: #98989d;
+    --accent: #ffd60a; --on-accent: #1e1e1e; --alert: #ff6b61; --focus: rgba(255, 214, 10, 0.7);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --canvas: #ffffff; --panel: #f0f0ef; --hover: #f4f4f3; --field: #f4f4f3; --line: #e4e4e2;
+      --text: #1d1d1f; --text-2: #55555a; --text-3: #68686d;
+      --accent: #b58500; --on-accent: #1d1d1f; --alert: #d1281c; --focus: #8a6400;
+    }
+  }
+  body { font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif; margin: 0; padding: 24px clamp(16px, 4vw, 48px); max-width: 72rem; background: var(--canvas); color: var(--text); }
+  h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 4px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 28px 0 10px; }
+  p.lead { color: var(--text-2); margin: 0 0 16px; }
+  a { color: inherit; }
+  .scroll { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-weight: 600; color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
-  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  button { font: inherit; padding: .3rem .75rem; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: inherit; cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  button.danger { color: var(--danger); }
-  button.danger.primary { background: var(--danger); border-color: var(--danger); color: var(--on-accent); }
-  button:disabled { opacity: .45; cursor: default; }
-  input { font: inherit; padding: .3rem .5rem; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; font-weight: 700; color: var(--text-3); }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-2); }
+  button { font: inherit; white-space: nowrap; height: 28px; padding: 0 12px; border-radius: 6px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; }
+  button:hover { background: var(--hover); color: var(--text); }
+  button.primary { background: var(--accent); color: var(--on-accent); }
+  button.primary:disabled { background: var(--field); color: var(--text-3); }
+  button.danger { color: var(--alert); }
+  button.danger:hover { background: color-mix(in srgb, var(--alert) 8%, var(--canvas)); color: var(--alert); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary:disabled { opacity: 1; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 0; background: var(--field); color: var(--text); }
+  input[type=checkbox] { accent-color: var(--accent); }
   input[type=number] { width: 7rem; }
-  .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-  .muted { color: var(--muted); }
-  .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: .3rem; min-width: 6rem; }
+  input::placeholder { color: var(--text-3); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--text-3); }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 4px; min-width: 6rem; }
   .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
-  .bar.full > i { background: var(--danger); }
-  #status { min-height: 1.4rem; margin: .5rem 0; }
-  #status.error { color: var(--danger); }
-  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem 1.5rem; max-width: 30rem; }
-  dialog dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; }
-  dialog dt { color: var(--muted); }
-  code.secret { display: block; padding: .5rem; background: var(--panel); border-radius: 6px; word-break: break-all; user-select: all; }
+  .bar.full > i { background: var(--alert); }
+  #status { min-height: 1.4rem; margin: 8px 0; color: var(--text-2); }
+  #status.error { color: var(--alert); }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 20px 24px; max-width: 30rem; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; }
+  dialog dt { color: var(--text-3); }
+  dialog dd { margin: 0; }
+  code.secret { display: block; padding: 8px; background: var(--field); border-radius: 6px; word-break: break-all; user-select: all; }
 </style>
 <h1>Tasknotes Admin</h1>
 <p class="lead">Accounts, the Sign-up Limit and the Waitlist. Nobody's Tasks, Lists or Notes are shown here. <a href="/privacy">Privacy</a></p>
@@ -46,45 +70,45 @@
 </div>
 
 <h2>Accounts</h2>
-<table>
+<div class="scroll"><table>
   <thead><tr><th>Email</th><th>Name</th><th>Signed up</th><th>Last active</th><th>Storage / quota</th><th>Snapshots</th><th></th></tr></thead>
   <tbody id="accounts"></tbody>
-</table>
+</table></div>
 
 <h2>Waitlist</h2>
-<table>
+<div class="scroll"><table>
   <thead><tr><th>Email</th><th>Added</th></tr></thead>
   <tbody id="waitlist"></tbody>
-</table>
+</table></div>
 
 <h2>Your Agent Keys</h2>
 <p class="muted">For Claude Code, claude.ai or the CLI. A key is shown once, when it is made.</p>
 <div class="row">
   <input id="keyname" placeholder="Name, e.g. Claude Code on the Mac" maxlength="60" size="34">
-  <button id="makekey" class="primary">Make a key</button>
+  <button id="makekey">Make a key</button>
 </div>
 <div id="newkey"></div>
-<table>
+<div class="scroll"><table>
   <thead><tr><th>Name</th><th>Made</th><th>Last used</th><th></th></tr></thead>
   <tbody id="keys"></tbody>
-</table>
+</table></div>
 
 <h2>Operator log</h2>
-<table>
+<div class="scroll"><table>
   <thead><tr><th>When</th><th>What</th><th>Account</th><th>Detail</th></tr></thead>
   <tbody id="log"></tbody>
-</table>
+</table></div>
 
 <dialog id="deletion">
-  <h2 style="margin-top:0">Delete this Account for good?</h2>
+  <h2 style="margin-top:0">Erase this Account for good?</h2>
   <dl id="erases"></dl>
-  <p>This cannot be undone. Type the Account's email to confirm.</p>
+  <p>Account Deletion erases everything below and cannot be undone. Type the Account's email to confirm.</p>
   <div class="row">
     <input id="confirmemail" autocomplete="off" size="30">
   </div>
   <p class="row" style="justify-content:flex-end;margin-bottom:0">
     <button id="canceldelete">Cancel</button>
-    <button id="dodelete" class="danger primary" disabled>Delete permanently</button>
+    <button id="dodelete" class="danger" disabled>Erase this Account</button>
   </p>
 </dialog>
 <script src="/admin/admin.js"></script>

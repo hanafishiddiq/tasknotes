@@ -22,12 +22,14 @@
 //!   a Snapshot into an Account that holds nothing yet. A Daily Snapshot is
 //!   taken before the first change of each day on the Account's calendar.
 //!
-//! Sign-in is a stub until Ticket 02: a bearer token equal to the
-//! `TASKNOTES_DEV_TOKEN` secret, and the interface named by the
-//! `X-Tasknotes-Interface` header (`desktop`, the default, `web`, `cli` or
-//! `mcp`). Every Audit Entry names the database's own Account until then.
-//! Rows and the feed hold every Note, those excluded from AI too, so only
-//! the person's own windows (`desktop` and `web`) may read them.
+//! Every request is signed in (`sign_in`): the website's cookie is the
+//! interface `web`, a desktop session `desktop`, an Agent Key `mcp` or
+//! `cli`, and each opens its own Account only. The Worker sets the
+//! interface, the key's name and the quota in headers of its own, dropping
+//! any the client sent. Only the tests' build (`--features dev-token`) also
+//! takes `TASKNOTES_DEV_TOKEN` with any interface. Rows and the feed hold
+//! every Note, those excluded from AI too, so only the person's own windows
+//! (`desktop` and `web`) may read them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
@@ -126,7 +128,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             "This request did not come from Tasknotes itself",
         );
     }
-    stub.fetch_with_request(as_signed_in(&req, &signed)?).await
+    let response = stub
+        .fetch_with_request(as_signed_in(&req, &signed)?)
+        .await?;
+    sign_in::renewed(response, &signed)
 }
 
 /// `req` as the Worker decided it: its interface and Agent Key, whatever
@@ -273,22 +278,6 @@ pub(crate) fn rate_limited(wait: u64) -> Result<Response> {
     Ok(Response::ok(body.to_string())?
         .with_status(429)
         .with_headers(headers))
-}
-
-/// Bytes as a person reads them: `1.5 MB`.
-pub(crate) fn size_text(bytes: i64) -> String {
-    let units = ["bytes", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < units.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} bytes")
-    } else {
-        format!("{value:.1} {}", units[unit])
-    }
 }
 
 pub(crate) fn refuse(status: u16, code: &str, message: &str) -> Result<Response> {
@@ -824,11 +813,6 @@ impl Account {
         }
     }
 
-    /// One MCP request from an Agent Key (`mcp` module): answered by the
-    /// local server's own tools. A tool's change is fed like a command, the
-    /// day's Snapshot is taken before one, and the first call through a key
-    /// after a Restore is refused with `database_restored`, as the local
-    /// server refuses the first call after one.
     /// One `tasknotes` command from a CLI with an Agent Key: `{"args": […]}`
     /// runs it here as the local CLI would, and `{"export": true}` sends the
     /// JSON export for the CLI to write. The answer is its outcome,
@@ -877,16 +861,7 @@ impl Account {
                     }
                     self.daily_snapshot(account).await;
                 }
-                // Named as the matching MCP tool is, for the feed.
-                let name = match args.as_slice() {
-                    [noun, verb, ..] => format!("{noun}_{verb}").replace('-', "_"),
-                    _ => String::new(),
-                };
-                let name = if (1..=60).contains(&name.chars().count()) {
-                    name
-                } else {
-                    "cli".to_owned()
-                };
+                let name = tasknotes_cli::feed_name(&args);
                 match store.run_fed(&name, |store| tasknotes_cli::run_in_account(store, &args)) {
                     Ok((outcome, seq)) => {
                         if seq.is_some() {
@@ -904,6 +879,11 @@ impl Account {
         Ok(Response::ok(serde_json::to_string(&outcome)?)?.with_headers(headers))
     }
 
+    /// One MCP request from an Agent Key (`mcp` module): answered by the
+    /// local server's own tools. A tool's change is fed like a command, the
+    /// day's Snapshot is taken before one, and the first call through a key
+    /// after a Restore is refused with `database_restored`, as the local
+    /// server refuses the first call after one.
     async fn mcp(&self, mut req: Request, account: &str, store: &TaskStore) -> Result<Response> {
         let Some(key_id) = req.headers().get(KEY_ID_HEADER)? else {
             return refuse(403, "not_trusted", "Tasknotes MCP takes an Agent Key only");
@@ -927,9 +907,8 @@ impl Account {
             self.daily_snapshot(account).await;
         }
         let epoch_key = format!("mcp_epoch:{key_id}");
-        let seen: Option<String> = self.state.storage().get(&epoch_key).await.unwrap_or(None);
-        let current = store.restore_epoch();
-        let mut called = false;
+        let last_seen: Option<String> = self.state.storage().get(&epoch_key).await.unwrap_or(None);
+        let mut seen = last_seen.clone();
         let mut fed = None;
         let headers = req.headers();
         let answer = tasknotes_mcp::remote::answer(
@@ -937,9 +916,8 @@ impl Account {
             &body,
             tools,
             |tool, arguments| {
-                called = true;
-                if seen.as_ref().is_some_and(|seen| *seen != current) {
-                    return tasknotes_cli::contract::failure(&TaskError::DatabaseRestored.into());
+                if let Err(restored) = store.check_restore_epoch(&mut seen) {
+                    return tasknotes_cli::contract::failure(&restored.into());
                 }
                 match store.run_fed(&tool.tool.name, |store| {
                     tasknotes_mcp::envelope(store, tool, arguments)
@@ -952,8 +930,8 @@ impl Account {
                 }
             },
         );
-        if called && seen.as_ref() != Some(&current) {
-            self.state.storage().put(&epoch_key, &current).await?;
+        if let Some(seen) = seen.filter(|seen| last_seen.as_ref() != Some(seen)) {
+            self.state.storage().put(&epoch_key, &seen).await?;
         }
         if fed.is_some() {
             self.send_new_entries();
@@ -982,19 +960,9 @@ impl Account {
         incoming: usize,
     ) -> Option<Result<Response>> {
         let quota: i64 = req.headers().get(QUOTA_HEADER).ok()??.parse().ok()?;
-        let used = self.used_bytes(store);
-        (used + incoming as i64 > quota).then(|| {
-            refuse(
-                507,
-                "quota_exceeded",
-                &format!(
-                    "This Account's storage is full ({} of {}). Nothing more can be added; \
-                     ask the Operator for more space.",
-                    size_text(used),
-                    size_text(quota)
-                ),
-            )
-        })
+        let incoming = i64::try_from(incoming).unwrap_or(i64::MAX);
+        tasknotes_core::limits::quota_refusal(self.used_bytes(store), incoming, quota)
+            .map(|message| refuse(507, "quota_exceeded", &message))
     }
 
     /// `GET /internal/<id>/usage`, for Admin: sizes and counts, no content.

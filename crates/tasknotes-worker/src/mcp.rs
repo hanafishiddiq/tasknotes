@@ -4,7 +4,8 @@
 //! the same tools, schemas and envelopes as the local `tasknotes-mcp`. Only
 //! an Agent Key (`Authorization: Bearer tnk_…`) opens it; the request goes
 //! to that key's own Account, whose Durable Object answers it
-//! (`tasknotes_mcp::remote`) under the interface `mcp`, or `cli` when asked.
+//! (`tasknotes_mcp::remote`) under the interface `mcp`, whatever the client
+//! says.
 //! A browser page from another origin is refused, as the protocol requires.
 //!
 //! `POST /cli` is the `tasknotes` command line with an Agent Key: the same
@@ -12,26 +13,28 @@
 //! (`tasknotes_cli::run_in_account`) and sends back its outcome.
 
 use tasknotes_core::audit::Interface;
+use tasknotes_core::directory::AGENT_KEY_PREFIX;
 use worker::*;
 
 use crate::sign_in::{self, SignedIn, bearer};
 use crate::{forwarded, refuse};
 
 pub async fn serve(req: Request, env: &Env) -> Result<Response> {
-    agent_door(req, env, "mcp", None).await
+    agent_door(req, env, "mcp", Interface::Mcp).await
 }
 
 pub async fn serve_cli(req: Request, env: &Env) -> Result<Response> {
-    agent_door(req, env, "cli", Some(Interface::Cli)).await
+    agent_door(req, env, "cli", Interface::Cli).await
 }
 
-/// An Agent Key's request, sent to `route` of its own Account, as
-/// `interface` when given.
+/// An Agent Key's request, sent to `route` of its own Account as
+/// `interface`, whatever the client said: each door is one interface, so
+/// the audit names the right one.
 async fn agent_door(
     req: Request,
     env: &Env,
     route: &str,
-    interface: Option<Interface>,
+    interface: Interface,
 ) -> Result<Response> {
     if req.method() != Method::Post {
         // No stream to open and no session to end.
@@ -44,7 +47,7 @@ async fn agent_door(
     {
         return refuse(403, "cross_site", "This origin may not use Tasknotes MCP");
     }
-    if !bearer(&req).is_some_and(|token| token.starts_with("tnk_")) {
+    if !bearer(&req).is_some_and(|token| token.starts_with(AGENT_KEY_PREFIX)) {
         return unauthorized();
     }
     let mut signed: SignedIn = match sign_in::signed_in(&req, env).await? {
@@ -55,9 +58,7 @@ async fn agent_door(
     let stub = env
         .durable_object("ACCOUNT")?
         .get_by_name(&signed.account_id)?;
-    if let Some(interface) = interface {
-        signed.interface = interface;
-    }
+    signed.interface = interface;
     let url = format!(
         "https://account.internal/v1/db/{}/{route}",
         signed.account_id

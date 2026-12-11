@@ -35,8 +35,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tasknotes_core::audit::Interface;
 use tasknotes_core::directory::{
-    AccountInfo, AgentKeyUse, DeviceSignIn, GoogleIdentity, PendingSignIn, SESSION_DAYS, Session,
-    SessionKind, SignIn,
+    AGENT_KEY_PREFIX, AccountInfo, AgentKeyUse, DeviceSignIn, GoogleIdentity, PendingSignIn,
+    SESSION_DAYS, SESSION_PREFIX, Session, SessionKind, SignIn,
 };
 use wasm_bindgen::JsValue;
 use worker::*;
@@ -65,6 +65,9 @@ pub struct SignedIn {
     pub agent_key_id: Option<String>,
     /// The Account's quota, in bytes.
     pub quota_bytes: i64,
+    /// The website's session token, sent again with the answer so the
+    /// cookie rolls with the session (`renewed`).
+    pub renew_cookie: Option<String>,
 }
 
 type Checked = Option<std::result::Result<SignedIn, Response>>;
@@ -73,12 +76,12 @@ type Checked = Option<std::result::Result<SignedIn, Response>>;
 /// (`Authorization: Bearer tns_…`) or an Agent Key (`Bearer tnk_…`).
 /// `Ok(None)` when it carries none of them.
 pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
-    if let Some(secret) = bearer(req).filter(|token| token.starts_with("tnk_")) {
+    if let Some(secret) = bearer(req).filter(|token| token.starts_with(AGENT_KEY_PREFIX)) {
         return agent(req, env, secret).await;
     }
     let (token, by_cookie) = if let Some(token) = cookie(req, SESSION_COOKIE) {
         (token, true)
-    } else if let Some(token) = bearer(req).filter(|token| token.starts_with("tns_")) {
+    } else if let Some(token) = bearer(req).filter(|token| token.starts_with(SESSION_PREFIX)) {
         (token, false)
     } else {
         return Ok(None);
@@ -96,6 +99,11 @@ pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
         Ok(value) => serde_json::from_value::<Session>(value)?,
         Err(refusal) => return Ok(Some(Err(directory_refusal(&refusal)?))),
     };
+    // The cookie holds a website session and a Bearer token a desktop one:
+    // a desktop session is never the website (Admin, its origin checks).
+    if by_cookie != (session.kind == SessionKind::Web) {
+        return not_signed_in();
+    }
     if by_cookie && req.method() != Method::Get && !same_origin(req, env) {
         return Ok(Some(Err(refuse(
             403,
@@ -110,11 +118,31 @@ pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
             SessionKind::Device => Interface::Desktop,
         },
         by_cookie,
+        renew_cookie: by_cookie.then(|| token.clone()),
         session: Some(token),
         agent_key: None,
         agent_key_id: None,
         quota_bytes: session.quota_bytes,
     })))
+}
+
+/// `response`, with the website's cookie sent again: the session rolls for
+/// 30 days from its last use (renewed in the Directory at most once an
+/// hour), and so must the cookie, or the browser would drop it 30 days
+/// after sign-in (ADR 0017). A WebSocket upgrade is left alone.
+pub fn renewed(response: Response, signed: &SignedIn) -> Result<Response> {
+    let Some(token) = &signed.renew_cookie else {
+        return Ok(response);
+    };
+    if response.status_code() == 101 {
+        return Ok(response);
+    }
+    let headers = Headers::new();
+    for (name, value) in response.headers().entries() {
+        headers.append(&name, &value)?;
+    }
+    headers.append("Set-Cookie", &session_cookie(token))?;
+    Ok(response.with_headers(headers))
 }
 
 /// An AI request: its key must still work, and it acts as `mcp` or `cli`.
@@ -157,6 +185,7 @@ async fn agent(req: &Request, env: &Env, secret: String) -> Result<Checked> {
         agent_key: Some(key.name),
         agent_key_id: Some(key.key_id),
         quota_bytes: key.quota_bytes,
+        renew_cookie: None,
     })))
 }
 
@@ -422,7 +451,7 @@ pub async fn keys(mut req: Request, env: &Env, key_id: Option<&str>) -> Result<R
         Ok(signed) => signed,
         Err(refusal) => return Ok(refusal),
     };
-    let account_id = signed.account_id;
+    let account_id = signed.account_id.clone();
     let answer = match (req.method(), key_id) {
         (Method::Get, None) => ask(env, &Call::AgentKeys { account_id }).await?,
         (Method::Post, None) => {
@@ -449,7 +478,7 @@ pub async fn keys(mut req: Request, env: &Env, key_id: Option<&str>) -> Result<R
             );
         }
     };
-    match answer {
+    let response = match answer {
         Ok(Value::Array(keys)) => Response::from_json(&json!({"ok": true, "keys": keys})),
         // Shown once: the secret is in this answer and nowhere else.
         Ok(Value::Object(created)) => Response::from_json(&json!({
@@ -459,7 +488,8 @@ pub async fn keys(mut req: Request, env: &Env, key_id: Option<&str>) -> Result<R
         })),
         Ok(_) => Response::from_json(&json!({"ok": true})),
         Err(refusal) => directory_refusal(&refusal),
-    }
+    }?;
+    renewed(response, &signed)
 }
 
 #[derive(Deserialize)]
@@ -478,7 +508,7 @@ pub async fn me(mut req: Request, env: &Env) -> Result<Response> {
             ask(
                 env,
                 &Call::Account {
-                    id: signed.account_id,
+                    id: signed.account_id.clone(),
                 },
             )
             .await?
@@ -490,7 +520,7 @@ pub async fn me(mut req: Request, env: &Env) -> Result<Response> {
             ask(
                 env,
                 &Call::SetDisplayName {
-                    id: signed.account_id,
+                    id: signed.account_id.clone(),
                     name: change.display_name,
                 },
             )
@@ -498,7 +528,7 @@ pub async fn me(mut req: Request, env: &Env) -> Result<Response> {
         }
         _ => return refuse(405, "invalid_input", "Use GET or PATCH"),
     };
-    account_answer(answer)
+    renewed(account_answer(answer)?, &signed)
 }
 
 fn account_answer(answer: Answer) -> Result<Response> {

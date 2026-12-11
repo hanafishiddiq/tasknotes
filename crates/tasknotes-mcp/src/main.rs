@@ -48,7 +48,7 @@ async fn main() -> ExitCode {
     // A data directory named outright is used as before (until the data
     // moves into the Account, Ticket 03).
     if flag.is_none() && env.data_dir.as_ref().is_none_or(|d| d.is_empty()) {
-        match tasknotes_cli::remote::Connection::find(&env) {
+        match tasknotes_cli::remote::Account::find(&env) {
             Ok(Some(account)) => return bridge::serve(&account),
             Ok(None) => {}
             Err(error) => return fail(&error.message),

@@ -17,7 +17,9 @@ function size(bytes) {
   return unit === 0 ? `${bytes} bytes` : `${value.toFixed(1)} ${units[unit]}`;
 }
 
-const when = (ms) => (ms == null ? "—" : new Date(ms).toLocaleString());
+const when = (ms) =>
+  ms == null ? "—" : new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const day = (ms) => (ms == null ? "—" : new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" }));
 
 function status(text, error = false) {
   $("status").textContent = text;
@@ -67,11 +69,11 @@ async function load() {
     const row = accounts.insertRow();
     cell(row, account.email);
     cell(row, account.display_name);
-    cell(row, when(account.created_at), "num");
+    cell(row, day(account.created_at), "num");
     cell(row, when(account.last_active_at), "num");
     const storage = cell(row, "", "num");
     if (account.deleting_at != null) {
-      storage.textContent = "Being deleted";
+      storage.textContent = "Account Deletion under way";
     } else {
       storage.textContent = `${size(account.storage_bytes)} of ${size(account.quota_bytes)}`;
       const bar = document.createElement("div");
@@ -83,12 +85,13 @@ async function load() {
       storage.append(bar);
     }
     cell(row, account.snapshots ?? "—", "num");
-    const actions = row.insertCell();
+    const actions = document.createElement("div");
     actions.className = "row";
+    row.insertCell().append(actions);
     if (account.deleting_at == null) {
       actions.append(button("Quota…", () => quota(account)));
     }
-    actions.append(button(account.deleting_at == null ? "Delete…" : "Finish deleting…", () => askDeletion(account), "danger"));
+    actions.append(button(account.deleting_at == null ? "Account Deletion…" : "Finish Account Deletion…", () => askDeletion(account), "danger"));
   }
 
   const waitlist = $("waitlist");
@@ -96,7 +99,7 @@ async function load() {
   for (const entry of overview.waitlist) {
     const row = waitlist.insertRow();
     cell(row, entry.email);
-    cell(row, when(entry.added_at), "num");
+    cell(row, day(entry.added_at), "num");
   }
   if (overview.waitlist.length === 0) cell(waitlist.insertRow(), "Nobody is waiting.", "muted");
 
@@ -119,7 +122,7 @@ async function loadKeys() {
   for (const key of keys) {
     const row = body.insertRow();
     cell(row, key.name);
-    cell(row, when(key.created_at), "num");
+    cell(row, day(key.created_at), "num");
     cell(row, when(key.last_used_at), "num");
     row.insertCell().append(
       button("Revoke", async () => {
@@ -213,7 +216,7 @@ $("dodelete").addEventListener("click", async () => {
       body: { email: $("confirmemail").value },
     });
     $("deletion").close();
-    status(`Deleted ${account.email}: ${size(erased.database_bytes)} of data, ${erased.images} image(s), ${erased.snapshots} Snapshot(s).`);
+    status(`Account Deletion done for ${account.email}: erased ${size(erased.database_bytes)} of data, ${erased.images} image(s), ${erased.snapshots} Snapshot(s).`);
     await load();
   } catch (error) {
     $("deletion").close();

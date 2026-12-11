@@ -48,7 +48,14 @@ test("a Google sign-in creates the Account, and its cookie opens that Account's 
   }
   operator = session;
 
-  const me = await (await fetch(`${base}/v1/me`, { headers: withSession(session) })).json();
+  const meResponse = await fetch(`${base}/v1/me`, { headers: withSession(session) });
+  // The cookie rolls with the session: every answer sends it again.
+  const rolled = cookiesOf(meResponse).tn_session;
+  assert.equal(rolled?.value, session.value, "the cookie is sent again");
+  for (const attribute of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=2592000"]) {
+    assert.ok(rolled.attributes.includes(attribute), `${attribute} in ${rolled.attributes}`);
+  }
+  const me = await meResponse.json();
   assert.equal(me.account.email, "operator@example.test");
   assert.equal(me.account.display_name, "Synthetic Operator");
   const id = me.account.id;
@@ -212,6 +219,15 @@ test("the Mac app signs in through the website and trades a one-time code for a 
   const id = traded.json.account.id;
   const rows = await json(`/v1/db/${id}/rows?table=notes&limit=5`, { headers: device });
   assert.equal(rows.status, 200, JSON.stringify(rows.json));
+  // A desktop session is never the website's cookie, nor a website
+  // session a Bearer token.
+  const asCookie = await fetch(`${base}/v1/me`, { headers: { Cookie: `tn_session=${traded.json.token}` } });
+  assert.equal(asCookie.status, 401);
+  const web = (await signIn(people.operator)).session;
+  assert.equal((await json("/v1/me", { headers: { Authorization: `Bearer ${web.value}` } })).status, 401);
+  // A desktop session's answers set no cookie.
+  const fromApp = await fetch(`${base}/v1/db/${id}/rows?table=notes&limit=5`, { headers: device });
+  assert.equal(cookiesOf(fromApp).tn_session, undefined);
 
   // A port below 1024 or a missing challenge starts nothing.
   for (const query of ["port=80&challenge=" + sha256hex(verifier), "port=51234"]) {

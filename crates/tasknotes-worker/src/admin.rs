@@ -22,6 +22,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tasknotes_core::audit::Interface;
 use tasknotes_core::directory::{AccountInfo, DeletionPreview, Erased};
 use worker::*;
 
@@ -34,9 +35,10 @@ const SCRIPT: &str = include_str!("admin.js");
 
 pub async fn serve(mut req: Request, env: &Env) -> Result<Response> {
     let path = req.path();
-    if let Err(refusal) = operator(&req, env, path == "/admin").await? {
-        return Ok(refusal);
-    }
+    let signed = match operator(&req, env, path == "/admin").await? {
+        Ok(signed) => signed,
+        Err(refusal) => return Ok(refusal),
+    };
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let response = match (req.method(), parts.as_slice()) {
         (Method::Get, ["admin"]) => Response::from_html(PAGE),
@@ -87,7 +89,7 @@ pub async fn serve(mut req: Request, env: &Env) -> Result<Response> {
     )?;
     headers.set("X-Content-Type-Options", "nosniff")?;
     headers.set("Referrer-Policy", "no-referrer")?;
-    Ok(response.with_headers(headers))
+    sign_in::renewed(response.with_headers(headers), &signed)
 }
 
 #[derive(Deserialize)]
@@ -105,13 +107,13 @@ struct Confirm {
     email: String,
 }
 
-/// `Ok` for the Operator's own website session; otherwise the refusal:
+/// The Operator's own website session; otherwise the refusal:
 /// signed out, the page asks to sign in; anyone else finds nothing.
 async fn operator(
     req: &Request,
     env: &Env,
     page: bool,
-) -> Result<std::result::Result<(), Response>> {
+) -> Result<std::result::Result<sign_in::SignedIn, Response>> {
     let nothing = || -> Result<Response> {
         if page {
             sign_in::page(404, "There is nothing here.")
@@ -130,13 +132,13 @@ async fn operator(
         }
         None => return Ok(Err(refuse(401, "not_signed_in", "Sign in to continue")?)),
     };
-    if !signed.by_cookie || signed.agent_key.is_some() {
+    if signed.interface != Interface::Web || !signed.by_cookie {
         return Ok(Err(nothing()?));
     }
     let account = match ask(
         env,
         &Call::Account {
-            id: signed.account_id,
+            id: signed.account_id.clone(),
         },
     )
     .await?
@@ -147,7 +149,7 @@ async fn operator(
     if account.email != operator.trim().to_lowercase() {
         return Ok(Err(nothing()?));
     }
-    Ok(Ok(()))
+    Ok(Ok(signed))
 }
 
 fn answer(answer: crate::directory::Answer) -> Result<Response> {
@@ -304,7 +306,7 @@ const PRIVACY: &str = r#"<!doctype html>
 <li><strong>The Operator</strong>, the person who runs this Tasknotes, controls the Cloudflare account, so the data is technically within their reach, and within Cloudflare’s. The Operator does not open anyone’s Account: their Admin page shows only each Account’s email, dates and storage used.</li>
 </ul>
 <h2>Deleting your Account</h2>
-<p>Ask {contact} to delete your Account. Your Account, Tasks, Lists, Notes, images and Snapshots are then erased for good. Cloudflare may keep a disaster-recovery copy of the database for up to 30 days, after which it is gone too.</p>
+<p>Ask {contact} for Account Deletion. Your Account, Tasks, Lists, Notes, images and Snapshots are then erased for good. Cloudflare may keep a disaster-recovery copy of the database for up to 30 days, after which it is gone too.</p>
 <p><a href="/signin">Continue with Google</a></p>
 </html>
 "#;
