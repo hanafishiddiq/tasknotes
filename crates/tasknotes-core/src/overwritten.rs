@@ -1121,8 +1121,9 @@ fn decide(
 }
 
 /// Keeps every field of a change read before a Restore as an Overwritten
-/// Version instead of applying it; a change that only created something is
-/// kept whole, to be made again.
+/// Version instead of applying it; a change that only created something,
+/// or changed only fields that keep no version, is kept whole, to be made
+/// again.
 fn keep_whole(
     tx: &Transaction,
     command: &str,
@@ -1130,8 +1131,16 @@ fn keep_whole(
     edit: &DeviceEdit,
     now: i64,
 ) -> Result<Value, TaskError> {
+    // Fields that keep no version of their own (Tags, order, "also in"):
+    // a change of only those is kept whole too, so none goes without a way
+    // back.
+    let kept_alone = |field: &FieldEdit| {
+        let quiet = group_of(&field.table, &field.field).is_some_and(|g| g.policy == Policy::Quiet)
+            || field.field.starts_with(TAG_PREFIX);
+        !quiet && key_of(&field.table).is_some()
+    };
     let mut kept = 0;
-    if edit.fields.is_empty() {
+    if !edit.fields.iter().any(kept_alone) {
         keep_version(
             tx,
             "",
@@ -1147,12 +1156,7 @@ fn keep_whole(
         )?;
         kept += 1;
     }
-    for field in &edit.fields {
-        let quiet = group_of(&field.table, &field.field).is_some_and(|g| g.policy == Policy::Quiet)
-            || field.field.starts_with(TAG_PREFIX);
-        if quiet || key_of(&field.table).is_none() {
-            continue;
-        }
+    for field in edit.fields.iter().filter(|f| kept_alone(f)) {
         keep_version(
             tx,
             &field.table,
@@ -1531,5 +1535,30 @@ fn set_back(
             )?;
         }
     }
+    // A new edit made now: in the item's history like any other.
+    if let (Some(action), Some(entity)) = (set_back_action(group), id.as_str()) {
+        let revision = read_row(tx, group.table, key)?.and_then(|row| row["revision"].as_i64());
+        store.audit_applied(tx, action, entity, revision)?;
+    }
     Ok(())
+}
+
+/// The Audit Entry a field set back as its columns is recorded under: the
+/// action its own command records. Settings and a sort have none.
+fn set_back_action(group: &Group) -> Option<crate::audit::AuditAction> {
+    use crate::audit::AuditAction as A;
+    Some(match (group.table, group.field) {
+        ("tasks", "position") | ("task_list_links", _) => A::TaskReorder,
+        ("tasks", _) => A::TaskUpdate,
+        ("notes", "pinned") => A::NotePin,
+        ("notes", "private") => A::NotePrivacy,
+        ("notes", _) => A::NoteUpdate,
+        ("lists", "position") => A::ListReorder,
+        ("lists", _) => A::ListStyle,
+        ("note_folders", "position") => A::FolderReorder,
+        ("note_folders", _) => A::FolderStyle,
+        ("task_subtasks", "position") => A::SubtaskMove,
+        ("task_subtasks", _) => A::SubtaskUpdate,
+        _ => return None,
+    })
 }

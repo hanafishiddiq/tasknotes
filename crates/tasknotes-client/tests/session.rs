@@ -684,6 +684,45 @@ fn an_image_added_offline_is_uploaded_once_back() {
 }
 
 #[test]
+fn an_image_waiting_across_a_restore_is_added_and_holds_nothing_up() {
+    let w = world();
+    let task = elsewhere(
+        &w.account_path,
+        "create_task",
+        json!({"title": "Frame the photo", "description": ""}),
+    );
+    let session = w.session(Duration::from_secs(30));
+    assert!(w.settled(&session));
+    w.network.cut();
+    let image_id = uuid::Uuid::new_v4().to_string();
+    session
+        .add_image(
+            &image_id,
+            AddTaskImage {
+                task_id: task["id"].as_str().unwrap().into(),
+                media_type: "image/png".into(),
+                bytes: PNG.to_vec(),
+            },
+        )
+        .unwrap();
+    session
+        .change(
+            ChangeKind::Edit,
+            "create_task",
+            json!({"title": "Written after the photo", "description": ""}),
+        )
+        .unwrap();
+    w.account.mark_feed_restored().unwrap();
+    w.network.restore();
+    // The image is added, the change behind it kept; nothing loops.
+    assert!(w.settled(&session));
+    assert_eq!(w.images.lock().unwrap().get(&image_id).unwrap(), PNG);
+    let kept = w.account.list_overwritten(false).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].field, "new");
+}
+
+#[test]
 fn an_ended_session_stops_and_asks_to_sign_in() {
     let w = world();
     let _session = w.session(Duration::from_secs(30));

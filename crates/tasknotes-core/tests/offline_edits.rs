@@ -790,6 +790,31 @@ fn claude_and_the_cli_are_still_refused_when_they_read_stale_data() {
 }
 
 #[test]
+fn claude_and_the_cli_cannot_ask_to_keep_a_change_read_before_a_restore() {
+    let w = world();
+    let made = new_task(&w, "Pack the tent");
+    let read = w.mcp.feed_last_seq().unwrap();
+    w.mac.mark_feed_restored().unwrap();
+    // Only a device's change read before a Restore is kept; an AI interface
+    // is told the database was restored, whatever its envelope says.
+    let refused = w.mcp.run_command_at(
+        Envelope {
+            command: "patch_task".into(),
+            args: json!({"id": made["id"], "expectedRevision": made["revision"], "title": "Pack nothing"}),
+            read_revision: read,
+            client_change_id: "agent-restored".into(),
+            edited_at: Some(NOW + MINUTE),
+            keep_as_overwritten: true,
+            ..Envelope::default()
+        },
+        NOW,
+    );
+    assert_eq!(refused.unwrap_err().code(), "database_restored");
+    assert_eq!(task(&w.mac, &made["id"]).title, "Pack the tent");
+    assert!(versions(&w).is_empty());
+}
+
+#[test]
 fn an_accepted_ai_edit_meets_a_later_arriving_offline_edit_by_the_clock() {
     let w = world();
     let made = new_task(&w, "Order printer ink");
@@ -1114,6 +1139,15 @@ fn a_kept_version_can_be_brought_back_dismissed_and_shown_again() {
     let now = task(&w.mac, &made["id"]);
     assert_eq!(now.title, "Plan the herb garden");
     assert!(now.revision > made["revision"].as_i64().unwrap() + 1);
+    // Like any edit, it is in the Task's history, at the revision it made.
+    let history = w
+        .mac
+        .list_audit_entries(made["id"].as_str(), 20, None)
+        .unwrap()
+        .items;
+    let newest = history.first().unwrap();
+    assert_eq!(newest.action.as_str(), "task.update");
+    assert_eq!(newest.revision, Some(now.revision));
     let kept = versions(&w);
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].value, json!({"title": "Plan the vegetable garden"}));
@@ -1233,6 +1267,92 @@ fn changes_read_before_a_restore_are_kept_as_overwritten_versions_instead() {
         NOW,
     );
     assert_eq!(refused.unwrap_err().code(), "database_restored");
+}
+
+#[test]
+fn a_change_of_tags_only_read_before_a_restore_is_kept_whole() {
+    let w = world();
+    let made = new_task(&w, "File the receipts");
+    let read = w.mac.feed_last_seq().unwrap();
+    w.mac.mark_feed_restored().unwrap();
+    // Tags keep no version of their own, so the whole change is kept, to be
+    // made again: nothing typed goes without a way back.
+    let args = json!({"id": made["id"], "expectedRevision": made["revision"], "tags": ["tax"], "dueDate": null});
+    let outcome = w
+        .mac
+        .run_command_at(
+            Envelope {
+                command: "update_task_details".into(),
+                args: args.clone(),
+                read_revision: read,
+                client_change_id: "mac:tags-before-restore".into(),
+                edited_at: Some(NOW + MINUTE),
+                fields: vec![field("tasks", &made["id"], "tag:tax", json!(true))],
+                device_name: Some("Synthetic mac".into()),
+                keep_as_overwritten: true,
+            },
+            NOW,
+        )
+        .unwrap();
+    assert!(outcome.ok, "{outcome:?}");
+    assert!(task(&w.mac, &made["id"]).tags.is_empty());
+    let kept = versions(&w);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].field, "new");
+    assert_eq!(
+        kept[0].value,
+        json!({"command": "update_task_details", "args": args})
+    );
+}
+
+/// Not on wasm: the Durable Object's images come through the Worker, which
+/// the Worker's own tests cover.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_image_added_before_a_restore_is_still_added_as_it_cannot_conflict() {
+    use tasknotes_core::task_images::{StoredImage, sha256_hex};
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    let w = world();
+    let made = new_task(&w, "Frame the photo");
+    let read = w.mac.feed_last_seq().unwrap();
+    w.mac.mark_feed_restored().unwrap();
+    let image = |task_id: &str, id: &str| StoredImage {
+        id: id.into(),
+        task_id: task_id.into(),
+        media_type: "image/png".into(),
+        size: PNG.len() as i64,
+        sha256: sha256_hex(PNG),
+    };
+    // Refused with `database_restored`, the Mac would rebuild and send it
+    // again, for ever, holding up every change behind it.
+    let added = w
+        .mac
+        .run_stored_image(
+            image(
+                made["id"].as_str().unwrap(),
+                "6f1c3a52-0000-4000-8000-000000000001",
+            ),
+            read,
+            "mac:image-before-restore".into(),
+        )
+        .unwrap();
+    assert!(added.ok, "{added:?}");
+    assert_eq!(w.mac.list_task_images().unwrap().len(), 1);
+    // A Task the Restore took away takes no image: refused, and the Mac
+    // tells the person.
+    let orphan = w
+        .mac
+        .run_stored_image(
+            image(
+                "6f1c3a52-0000-4000-8000-0000000000ff",
+                "6f1c3a52-0000-4000-8000-000000000002",
+            ),
+            read,
+            "mac:image-of-a-gone-task".into(),
+        )
+        .unwrap();
+    assert!(!orphan.ok);
+    assert_eq!(orphan.error.unwrap().code, "not_found");
 }
 
 #[test]

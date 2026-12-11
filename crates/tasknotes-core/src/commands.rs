@@ -443,24 +443,31 @@ impl TaskStore {
     pub fn run_command_at(&self, envelope: Envelope, now: i64) -> Result<Outcome, TaskError> {
         // Unknown or unreadable: refused before anything runs.
         drop(parse(&envelope.command, envelope.args.clone())?);
+        // Who writes, once. Only the person's own interface sends a device's
+        // edit time; anything an AI interface claims of one is ignored, so
+        // it keeps its revision check and its `database_restored`.
+        let (writer, writer_name) = crate::overwritten::writer_of(
+            self,
+            Some(&envelope.client_change_id),
+            envelope.device_name.as_deref(),
+        );
         let device = envelope
             .edited_at
             .filter(|_| self.interface().is_persons_own())
-            .map(|edited_at| {
-                let (writer, writer_name) = crate::overwritten::writer_of(
-                    self,
-                    Some(&envelope.client_change_id),
-                    envelope.device_name.as_deref(),
-                );
-                DeviceEdit {
-                    edited_at,
-                    read_revision: envelope.read_revision,
-                    fields: envelope.fields.clone(),
-                    keep: envelope.keep_as_overwritten,
-                    writer,
-                    writer_name,
-                }
+            .map(|edited_at| DeviceEdit {
+                edited_at,
+                read_revision: envelope.read_revision,
+                fields: envelope.fields.clone(),
+                keep: envelope.keep_as_overwritten,
+                writer: writer.clone(),
+                writer_name: writer_name.clone(),
             });
+        let edit = Edit {
+            at: device.as_ref().map_or(now, |d| d.edited_at),
+            keep: device.as_ref().is_some_and(|d| d.keep),
+            writer,
+            writer_name,
+        };
         let command = envelope.command.clone();
         let args = envelope.args;
         let work: Work = Box::new(
@@ -471,20 +478,6 @@ impl TaskStore {
                 None => parse(&command, args)?(store),
             },
         );
-        let (writer, writer_name) = crate::overwritten::writer_of(
-            self,
-            Some(&envelope.client_change_id),
-            envelope.device_name.as_deref(),
-        );
-        let edit = Edit {
-            at: envelope
-                .edited_at
-                .filter(|_| self.interface().is_persons_own())
-                .unwrap_or(now),
-            writer,
-            writer_name,
-            keep: envelope.keep_as_overwritten && envelope.edited_at.is_some(),
-        };
         self.run_call(
             &envelope.command,
             envelope.read_revision,
@@ -553,8 +546,13 @@ impl TaskStore {
                     )));
                 }
                 // A device's change read before a Restore is kept as
-                // Overwritten Versions instead (ADR 0021).
-                if read_revision < state.restored_at && !edit.keep {
+                // Overwritten Versions instead (ADR 0021). An image only
+                // adds and cannot conflict, so it is added: refused, the
+                // Mac would rebuild and send it again for ever.
+                if read_revision < state.restored_at
+                    && !edit.keep
+                    && command != "add_stored_task_image"
+                {
                     return Err(TaskError::DatabaseRestored);
                 }
                 prune(tx, now)?;
