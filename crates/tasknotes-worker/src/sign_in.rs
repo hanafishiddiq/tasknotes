@@ -41,7 +41,7 @@ use tasknotes_core::directory::{
 use wasm_bindgen::JsValue;
 use worker::*;
 
-use crate::directory::{Answer, Call, ask};
+use crate::directory::{Answer, Call, Refusal, ask};
 use crate::refuse;
 
 const SESSION_COOKIE: &str = "tn_session";
@@ -63,6 +63,8 @@ pub struct SignedIn {
     pub agent_key: Option<String>,
     /// The Agent Key's id, for an AI request.
     pub agent_key_id: Option<String>,
+    /// The Account's quota, in bytes.
+    pub quota_bytes: i64,
 }
 
 type Checked = Option<std::result::Result<SignedIn, Response>>;
@@ -85,13 +87,14 @@ pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
         env,
         &Call::Session {
             token: token.clone(),
+            address: address(req),
         },
     )
     .await?
     {
         Ok(Value::Null) => return not_signed_in(),
         Ok(value) => serde_json::from_value::<Session>(value)?,
-        Err((code, message)) => return Ok(Some(Err(directory_refusal(&code, &message)?))),
+        Err(refusal) => return Ok(Some(Err(directory_refusal(&refusal)?))),
     };
     if by_cookie && req.method() != Method::Get && !same_origin(req, env) {
         return Ok(Some(Err(refuse(
@@ -110,6 +113,7 @@ pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
         session: Some(token),
         agent_key: None,
         agent_key_id: None,
+        quota_bytes: session.quota_bytes,
     })))
 }
 
@@ -132,10 +136,18 @@ async fn agent(req: &Request, env: &Env, secret: String) -> Result<Checked> {
             )?)));
         }
     };
-    let key = match ask(env, &Call::AgentKey { secret }).await? {
+    let key = match ask(
+        env,
+        &Call::AgentKey {
+            secret,
+            address: address(req),
+        },
+    )
+    .await?
+    {
         Ok(Value::Null) => return not_signed_in(),
         Ok(value) => serde_json::from_value::<AgentKeyUse>(value)?,
-        Err((code, message)) => return Ok(Some(Err(directory_refusal(&code, &message)?))),
+        Err(refusal) => return Ok(Some(Err(directory_refusal(&refusal)?))),
     };
     Ok(Some(Ok(SignedIn {
         account_id: key.account_id,
@@ -144,6 +156,7 @@ async fn agent(req: &Request, env: &Env, secret: String) -> Result<Checked> {
         session: None,
         agent_key: Some(key.name),
         agent_key_id: Some(key.key_id),
+        quota_bytes: key.quota_bytes,
     })))
 }
 
@@ -156,13 +169,24 @@ fn not_signed_in() -> Result<Checked> {
 }
 
 /// A Directory refusal, with the HTTP status that fits its code.
-fn directory_refusal(code: &str, message: &str) -> Result<Response> {
-    let status = match code {
+pub(crate) fn directory_refusal(refusal: &Refusal) -> Result<Response> {
+    let status = match refusal.code.as_str() {
         "not_found" => 404,
         "invalid_input" | "sign_in_expired" | "email_not_verified" => 400,
+        "account_deleting" => 403,
+        "rate_limited" => return crate::rate_limited(refusal.retry_after.unwrap_or(60)),
         _ => 503,
     };
-    refuse(status, code, message)
+    refuse(status, &refusal.code, &refusal.message)
+}
+
+/// The address a request comes from, for the per-address limits.
+pub(crate) fn address(req: &Request) -> String {
+    req.headers()
+        .get("CF-Connecting-IP")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// A request from one of the Account's own sessions, not an Agent Key.
@@ -218,10 +242,26 @@ pub async fn start(req: &Request, env: &Env) -> Result<Response> {
             );
         }
     };
-    let pending: PendingSignIn = match ask(env, &Call::BeginSignIn { device }).await? {
+    let begin = Call::BeginSignIn {
+        device,
+        address: address(req),
+    };
+    let pending: PendingSignIn = match ask(env, &begin).await? {
         Ok(value) => serde_json::from_value(value)?,
-        Err((code, message)) if code == "invalid_input" => return refuse(400, &code, &message),
-        Err((code, message)) => return refuse(503, &code, &message),
+        Err(refusal) if refusal.code == "rate_limited" => {
+            let wait = refusal.retry_after.unwrap_or(60);
+            let headers = Headers::new();
+            headers.set("Retry-After", &wait.to_string())?;
+            return Ok(page(
+                429,
+                &format!("Too many sign-ins from here. Try again in {wait} seconds."),
+            )?
+            .with_headers(headers));
+        }
+        Err(refusal) if refusal.code == "invalid_input" => {
+            return refuse(400, &refusal.code, &refusal.message);
+        }
+        Err(refusal) => return refuse(503, &refusal.code, &refusal.message),
     };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pending.verifier.as_bytes()));
     let mut to_google = Url::parse(&config.auth_url)?;
@@ -292,7 +332,7 @@ pub async fn callback(req: &Request, env: &Env) -> Result<Response> {
     };
     let signed: SignIn = match ask(env, &Call::SignIn { who }).await? {
         Ok(value) => serde_json::from_value(value)?,
-        Err((_, message)) => return page(403, &message),
+        Err(refusal) => return page(403, &refusal.message),
     };
     let Some(account) = signed.account() else {
         return page(403, &signed.refusal().unwrap_or_default());
@@ -337,8 +377,8 @@ pub async fn sign_out(req: &Request, env: &Env) -> Result<Response> {
     let Some(token) = signed.session else {
         return refuse(401, "not_signed_in", "Sign in to continue");
     };
-    if let Err((code, message)) = ask(env, &Call::EndSession { token }).await? {
-        return directory_refusal(&code, &message);
+    if let Err(refusal) = ask(env, &Call::EndSession { token }).await? {
+        return directory_refusal(&refusal);
     }
     let headers = Headers::new();
     headers.set("Content-Type", "application/json")?;
@@ -367,7 +407,7 @@ pub async fn device_session(mut req: Request, env: &Env) -> Result<Response> {
             "token": value["token"],
             "account": value["account"],
         })),
-        Err((code, message)) => directory_refusal(&code, &message),
+        Err(refusal) => directory_refusal(&refusal),
     }
 }
 
@@ -418,7 +458,7 @@ pub async fn keys(mut req: Request, env: &Env, key_id: Option<&str>) -> Result<R
             "secret": created["secret"],
         })),
         Ok(_) => Response::from_json(&json!({"ok": true})),
-        Err((code, message)) => directory_refusal(&code, &message),
+        Err(refusal) => directory_refusal(&refusal),
     }
 }
 
@@ -467,7 +507,7 @@ fn account_answer(answer: Answer) -> Result<Response> {
             let account: AccountInfo = serde_json::from_value(value)?;
             Response::from_json(&json!({"ok": true, "account": account}))
         }
-        Err((code, message)) => directory_refusal(&code, &message),
+        Err(refusal) => directory_refusal(&refusal),
     }
 }
 
@@ -488,7 +528,7 @@ async fn start_session(
         {
             Ok(Value::String(token)) => Ok(token),
             Ok(_) => Err(refuse(503, "storage_unavailable", "No session was made")?),
-            Err((code, message)) => Err(refuse(503, &code, &message)?),
+            Err(refusal) => Err(refuse(503, &refusal.code, &refusal.message)?),
         },
     )
 }
@@ -672,15 +712,14 @@ fn redirect(location: &str, cookies: &[String]) -> Result<Response> {
     Ok(Response::empty()?.with_status(302).with_headers(headers))
 }
 
-/// A short page for the browser, with our own fixed text only.
-fn page(status: u16, message: &str) -> Result<Response> {
-    let escaped = message
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+/// A short page for the browser, with our own fixed text only, and the
+/// way to sign in and to the privacy page.
+pub(crate) fn page(status: u16, message: &str) -> Result<Response> {
+    let escaped = crate::admin::escape(message);
     Ok(Response::from_html(format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
-         <title>Tasknotes</title><p>{escaped}</p>"
+         <title>Tasknotes</title><p>{escaped}</p>\
+         <p><a href=\"/signin\">Continue with Google</a> · <a href=\"/privacy\">Privacy</a></p>"
     ))?
     .with_status(status))
 }

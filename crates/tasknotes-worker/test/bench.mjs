@@ -17,7 +17,7 @@ const state = mkdtempSync(join(tmpdir(), "tasknotes-bench-"));
 const db = `bench-${Date.now()}`;
 const auth = { Authorization: `Bearer ${token}` };
 
-writeFileSync(".dev.vars", `TASKNOTES_DEV_TOKEN=${token}\n`, { mode: 0o600 });
+writeFileSync(".dev.vars", `TASKNOTES_DEV_TOKEN=${token}\nWRITE_LIMIT=1000000\nAI_LIMIT=1000000\n`, { mode: 0o600 });
 const dev = spawn(
   "npx",
   ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],

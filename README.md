@@ -94,6 +94,23 @@ The API tests build the Worker with `--features dev-token`, which also takes a b
 
 Every Audit Entry names the Account that acted and, for an AI change, the Agent Key's name (schema v34).
 
+**Admin** at `/admin` is for the Operator only: the website session of the Account whose email is `OPERATOR_EMAIL`, a secret set at deploy and never in the repository. Anyone else, an Agent Key or a desktop session finds nothing (404).
+- It shows each Account's email, name, dates, storage and quota, the Waitlist, the Sign-up Limit, the Operator log and the Operator's own Agent Keys. It shows nobody's content: a test checks every answer for content fields.
+- Account Deletion shows what will be erased, and needs the Account's email typed. It then erases the Account's Durable Object and its R2 prefix (image bytes and Snapshots). The Operator log keeps counts only.
+- Its JSON is under `/admin/api/`.
+
+**`/privacy`** says in plain language what is kept, where, who can reach it and how to ask for deletion. The deletion contact is `OPERATOR_CONTACT`, also set at deploy. Every sign-in page links to it.
+
+**Quota:** each Account has 1 GB by default, counting its database and its images' bytes but not its Snapshots. A write that would pass the quota is refused with 507 `quota_exceeded` and a plain message; nothing stored is touched.
+
+**Rate limits** are answered with 429 `rate_limited` and `Retry-After`:
+- sign-ins started per address: `SIGN_IN_LIMIT` per 10 minutes, default 20;
+- signed-in requests per address: `REQUEST_LIMIT` a minute, default 1,200;
+- writes per Account: `WRITE_LIMIT` a minute, default 600;
+- AI requests per Account: `AI_LIMIT` a minute, default 300.
+
+The counts live in the memory of the Durable Object that keeps them, so they start again when Cloudflare restarts it.
+
 Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` and `web` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
 
 A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}}` at once and saves nothing (`src/entry.mjs`); the next request runs normally. Each database keeps the Account's IANA time zone (`set_time_zone`), which decides its calendar days.
@@ -101,7 +118,7 @@ A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}
 Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo install worker-build --version 0.9.0`) and Node.js.
 
 ```bash
-cd crates/tasknotes-worker && npm install && npm test   # the API and sign-in, in wrangler dev
+cd crates/tasknotes-worker && npm install && npm test   # the API, sign-in, MCP, Admin and limits, in wrangler dev
 npm run bench                                          # the 5,000-Task numbers, in wrangler dev
 cd ../tasknotes-do-harness && npm install && npm test   # the core inside a Durable Object, compared with a file
 ```

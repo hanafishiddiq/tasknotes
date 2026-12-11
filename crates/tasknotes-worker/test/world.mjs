@@ -2,7 +2,9 @@
 // Google on the loopback address that checks the client, the redirect
 // address and PKCE as Google does and signs synthetic people in, and the
 // Worker in `wrangler dev` pointed at it. Nothing reaches Google or
-// Cloudflare. Call `world(port)` at the top of a test file.
+// Cloudflare. Call `world(port, vars)` at the top of a test file; `vars`
+// adds to or overrides the Worker's variables (the rate limits default
+// high here, so only the tests that mean to reach them do).
 import { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -12,7 +14,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export function world(port) {
+export function world(port, vars = {}) {
 const base = `http://127.0.0.1:${port}`;
 const clientId = "synthetic-client.apps.example.test";
 const clientSecret = randomBytes(24).toString("hex");
@@ -114,6 +116,13 @@ before(async () => {
       `GOOGLE_AUTH_URL=${fake}/auth`,
       `GOOGLE_TOKEN_URL=${fake}/token`,
       `GOOGLE_ISSUER=${issuer}`,
+      ...Object.entries({
+        SIGN_IN_LIMIT: 1000,
+        REQUEST_LIMIT: 100000,
+        WRITE_LIMIT: 100000,
+        AI_LIMIT: 100000,
+        ...vars,
+      }).map(([name, value]) => `${name}=${value}`),
       "",
     ].join("\n"),
     { mode: 0o600 },

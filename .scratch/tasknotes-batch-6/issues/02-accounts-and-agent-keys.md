@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. The owner creates the Google OAuth client and approves the first deploy (see Owner steps).
 
-**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code), C (Agent Keys, the key's name in the audit) and D (the remote MCP at `/mcp`) are done; see Comments.
+**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code), C (Agent Keys, the key's name in the audit), D (the remote MCP at `/mcp`) and E (Admin, Account Deletion, `/privacy`, quotas, rate limits) are done; see Comments.
 
 ## Acceptance criteria
 
@@ -47,6 +47,7 @@
 
 - Create the OAuth client in Google Cloud (Web application; redirect URIs for `tasknotes.adamaja.store` and the preview host only, matched exactly). Publish the consent screen "In production" with the home page and `/privacy`. Put the client id and secret in Cloudflare secrets: the agent prepares the exact steps, and the owner does it.
 - Approve the first deploy to `tasknotes.adamaja.store` (DNS record on the existing zone).
+- At deploy, set the Operator's Google email as the secret `OPERATOR_EMAIL` (who may open Admin) and a deletion contact as the variable `OPERATOR_CONTACT` (shown on `/privacy`). The agent prepares the commands, and the owner runs them; neither value goes into the repository.
 
 ## Comments
 
@@ -124,4 +125,37 @@ Step C, Agent Keys (ADR 0018):
   - Deliberate breaks each turned tests red: an unchecked `Mcp-Name`, unstripped `resultType`, capture switched off in `run_fed`, a tool call outside `run_fed` (the feed did not move), and tools run with the window's rights (privacy tests failed).
 - **Test files:** the fake Google and `wrangler dev` moved to `test/world.mjs`, shared by `signin.test.mjs` and `mcp.test.mjs`.
 - **Suites (2026-12-11):** core 533 with conformance, CLI 71, MCP 59, e2e 8, bench 3, src-tauri 92, the Durable Object harness 349, the Worker 30 (api 15, sign-in 9, MCP 6). Clippy and fmt are clean, and the Worker's wasm is 943 KB gzip (budget 3 MB; it was 663 KB).
+
+### 2026-12-11 · Step E: Admin, Account Deletion, the privacy page, quotas and rate limits
+
+- **The Operator** is the website session (cookie) of the Account whose email is `OPERATOR_EMAIL`. That is a secret set at deploy and never in the repository. Anyone else, an Agent Key or a desktop session gets 404, as if Admin did not exist. With no `OPERATOR_EMAIL`, nobody has Admin.
+- **Admin** at `/admin` is one page (`admin.html`, `admin.js`) over `/admin/api/`, under a strict CSP. Every value is put on the page as text. It shows:
+  - each Account's email, name, sign-up date, last activity, storage against its quota, and its Snapshots;
+  - the Waitlist;
+  - the Sign-up Limit, which it can set or remove;
+  - the per-Account quota, which it can set;
+  - the Operator log;
+  - the Operator's own Agent Keys, the one-off way to make the first key until Tickets 03 and 04.
+- **No content in Admin.** The Directory holds none, and from an Account only sizes and counts are read (`/internal/<id>/usage`, an address only the Worker reaches). A test signs a second person up with marked Tasks and Notes, then checks every Admin answer, the page and its script: no marker and no content field (`title`, `description`, `markdown` and the like).
+- **Account Deletion:**
+  - **Preview:** it shows the email and name, the database size, images, Snapshots, signed-in devices, Agent Keys and Shared Lists (always none until Ticket 05).
+  - **Confirm:** it needs the Account's email typed (case and outer spaces aside).
+  - **Then, in order:**
+    1. The Directory shuts every door: sessions, desktop codes and keys go, and sign-in answers `account_deleting`.
+    2. The Account's Durable Object erases its R2 prefix (image bytes and Snapshots), closes its feed sockets, and calls `deleteAll`. It answers only once the prefix lists empty and no table is left.
+    3. The Account goes from the Directory.
+  - **Failure:** an erase that fails half way leaves the Account marked as being deleted, and the Operator retries.
+  - **Operator log:** it keeps counts and the Account id, never the address.
+  - **Afterwards:** the same Google account may sign up again, as a new, empty Account.
+- **`/privacy`** says what is kept, where, who can technically reach it and that the Operator does not open Accounts. It also says how to ask for deletion: the contact is `OPERATOR_CONTACT`, set at deploy, and Cloudflare's recovery copy goes within 30 days. Every sign-in page links to it. Linking it from the Google consent screen is part of the owner's step.
+- **Quota:** 1 GB by default. It counts the database (`databaseSize`) and the images' bytes, not the Snapshots (ADR 0020).
+  - The Worker sends the Account's quota with each request, from the session or key lookup it already makes, so there is no extra round trip.
+  - A command, image, import or writing MCP tool that would pass the quota gets 507 `quota_exceeded`: "This Account's storage is full (… of …). Nothing more can be added; ask the Operator for more space." Nothing stored is touched.
+- **Rate limits:** each gets 429 `rate_limited` with `Retry-After`.
+  - **The limits:** sign-ins per address (`SIGN_IN_LIMIT` per 10 minutes, default 20) and signed-in requests per address (`REQUEST_LIMIT` a minute, default 1,200), both in the Directory, which every request already passes. Writes per Account (`WRITE_LIMIT` a minute, default 600) and AI requests per Account (`AI_LIMIT` a minute, default 300), in the Account's Durable Object.
+  - **How they count:** the counts are kept in memory (`tasknotes_core::limits`), so they start again when Cloudflare restarts an object. They guard against abuse; they are not a bill.
+- **Evidence:**
+  - Core: `tests/directory.rs` (+2 tests, 12 in all), `tests/limits.rs` (2) and `tests/task_images.rs` (+1).
+  - Worker: `test/admin.test.mjs` (5) and `test/limits.test.mjs` (4).
+  - Five deliberate breaks each turned tests red: Admin open to any signed-in person; no quota check; the database kept on erase; R2 kept on erase; no per-address limit.
 

@@ -3,7 +3,11 @@
 # workers.dev address. Sign-in is Google's (Ticket 02): GOOGLE_CLIENT_ID and
 # PUBLIC_ORIGIN are variables, GOOGLE_CLIENT_SECRET a secret, all set by the
 # owner at deploy; the tests give a fake Google's in a local `.dev.vars`,
-# never committed. TASKNOTES_DEV_TOKEN, a local stub, goes with Agent Keys.
+# never committed. OPERATOR_EMAIL (who may open /admin) is a secret and
+# OPERATOR_CONTACT (the deletion contact on /privacy) a variable, both set
+# by the owner at deploy, never written here. The rate limits default in
+# code (SIGN_IN_LIMIT, REQUEST_LIMIT, WRITE_LIMIT, AI_LIMIT); the tests
+# lower or raise them in their `.dev.vars`.
 name = "tasknotes"
 # The panic guard (src/entry.mjs) wraps the Rust Worker and Durable Object.
 main = "src/entry.mjs"
