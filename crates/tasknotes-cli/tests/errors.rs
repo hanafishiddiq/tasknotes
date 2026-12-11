@@ -140,7 +140,7 @@ fn rule_refusals_use_their_own_codes() {
 
 #[test]
 fn a_refusal_whose_audit_entry_cannot_be_written_says_so_in_the_envelope() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();

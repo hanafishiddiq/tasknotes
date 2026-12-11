@@ -129,7 +129,7 @@ fn ids(page: &Value) -> Vec<String> {
 
 #[test]
 fn direct_get_of_an_excluded_note_reads_exactly_like_a_missing_one() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let w = world();
@@ -146,7 +146,7 @@ fn direct_get_of_an_excluded_note_reads_exactly_like_a_missing_one() {
 
 #[test]
 fn listings_searches_and_folder_counts_leave_an_excluded_note_out() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let w = world();
@@ -179,7 +179,7 @@ fn listings_searches_and_folder_counts_leave_an_excluded_note_out() {
 
 #[test]
 fn link_metadata_never_mentions_an_excluded_note() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let w = world();
@@ -205,7 +205,7 @@ fn link_metadata_never_mentions_an_excluded_note() {
 
 #[test]
 fn writes_restores_and_link_changes_on_an_excluded_note_fail_like_a_missing_note() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let w = world();
@@ -283,7 +283,7 @@ fn writes_restores_and_link_changes_on_an_excluded_note_fail_like_a_missing_note
 
 #[test]
 fn audit_history_shown_to_ai_has_no_entry_about_an_excluded_note() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let w = world();
@@ -324,7 +324,7 @@ fn audit_history_shown_to_ai_has_no_entry_about_an_excluded_note() {
 
 #[test]
 fn sharing_the_note_again_on_the_desktop_makes_it_visible_to_ai_at_once() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let w = world();

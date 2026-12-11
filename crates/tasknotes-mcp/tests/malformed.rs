@@ -104,7 +104,7 @@ fn bad_arguments_are_invalid_input_and_change_nothing() {
 
 #[test]
 fn pipelined_calls_on_a_new_data_directory_all_succeed() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let data = Data::trusted();

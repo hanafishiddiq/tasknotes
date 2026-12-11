@@ -95,9 +95,22 @@ interface Snapshot {
  * (`AccountGate`) and read by any view. Empty without the gate (the window
  * tests), so nothing about Accounts shows there.
  */
+const KEPT_NOTICES = "tasknotes.account-notices";
+
+/** Notices kept over a reload (a rebuilt copy reloads the window). */
+function keptNotices(): AccountNotice[] {
+  try {
+    const kept = window.sessionStorage.getItem(KEPT_NOTICES);
+    window.sessionStorage.removeItem(KEPT_NOTICES);
+    return kept ? (JSON.parse(kept) as AccountNotice[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const accountStore = (() => {
-  let snapshot: Snapshot = { state: null, notices: [] };
-  let nextNotice = 1;
+  let snapshot: Snapshot = { state: null, notices: keptNotices() };
+  let nextNotice = snapshot.notices.reduce((most, n) => Math.max(most, n.id), 0) + 1;
   const listeners = new Set<() => void>();
   const set = (next: Snapshot) => {
     snapshot = next;
@@ -117,6 +130,14 @@ export const accountStore = (() => {
       set({ ...snapshot, notices: [...snapshot.notices.slice(-2), { id: nextNotice++, text }] });
     },
     dismiss: (id: number) => set({ ...snapshot, notices: snapshot.notices.filter((n) => n.id !== id) }),
+    /** Keeps the notices for the window that a reload brings. */
+    keepForReload() {
+      try {
+        window.sessionStorage.setItem(KEPT_NOTICES, JSON.stringify(snapshot.notices));
+      } catch {
+        // Without storage the notices go with the reload.
+      }
+    },
   };
 })();
 
@@ -148,5 +169,6 @@ export function refusalText(command: string, message: string): string {
 
 export function droppedText(commands: string[]): string {
   const n = commands.length;
-  return `${n} change${n === 1 ? "" : "s"} made on this Mac could not be kept: your Account was restored from a Snapshot.`;
+  const which = commands.map((command) => ACTIONS[command] ?? "A change").join("; ");
+  return `${n === 1 ? "A change" : `${n} changes`} made on this Mac could not be kept, because this Mac read your Account again from the start (a restore, or a long time away): ${which}.`;
 }

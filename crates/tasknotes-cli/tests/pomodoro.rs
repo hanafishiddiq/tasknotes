@@ -107,7 +107,7 @@ fn world() -> (Cli, Task) {
 
 #[test]
 fn history_lists_days_newest_first_with_what_each_counts() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let (cli, task) = world();
@@ -171,7 +171,7 @@ fn history_lists_days_newest_first_with_what_each_counts() {
 
 #[test]
 fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -210,7 +210,7 @@ fn dates(page: &Value) -> Vec<Value> {
 
 #[test]
 fn sessions_keep_the_days_of_the_clock_they_started_on_wherever_the_mac_is_now() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let (cli, _) = world();
@@ -242,7 +242,7 @@ fn sessions_keep_the_days_of_the_clock_they_started_on_wherever_the_mac_is_now()
 
 #[test]
 fn sessions_stored_before_offsets_were_kept_follow_the_accounts_time_zone() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -269,7 +269,7 @@ fn sessions_stored_before_offsets_were_kept_follow_the_accounts_time_zone() {
 
 #[test]
 fn from_and_to_choose_the_days_and_limit_pages_them() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let (cli, _) = world();
@@ -332,7 +332,7 @@ fn impossible_dates_and_stray_words_are_invalid_input() {
 
 #[test]
 fn history_shows_task_titles_but_never_note_text() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let (cli, task) = world();
@@ -371,7 +371,7 @@ const FALL_BACK_ZONE: &str = "America/Goose_Bay";
 /// daylight-saving rules.
 #[test]
 fn days_follow_daylight_saving_even_when_the_clock_goes_back_past_midnight() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();

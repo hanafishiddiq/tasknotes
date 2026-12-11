@@ -37,7 +37,10 @@ export default function AccountGate({ children }: { children: ReactNode }) {
         // The copy was built anew (a restore): every view reads everything
         // again. The first build happens behind the loading screen.
         case "rebuilt":
-          if (appShown.current) window.location.reload();
+          if (appShown.current) {
+            accountStore.keepForReload();
+            window.location.reload();
+          }
           break;
         case "signedOut":
           void refresh();

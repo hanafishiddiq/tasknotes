@@ -68,7 +68,7 @@ fn a_note_created_by_the_cli_is_readable_editable_and_listed_with_revisions() {
 
 #[test]
 fn notes_page_fifty_by_default_and_follow_next_cursor() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();

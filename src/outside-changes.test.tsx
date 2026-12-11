@@ -6,6 +6,8 @@ import App from "./App";
 import { TASK_PAGE_SIZE, type Task, type TaskList } from "./lib/task-api";
 import { OUTSIDE_CHANGE_POLL_MS } from "./lib/use-outside-changes";
 import { NoteBackend } from "./test/note-backend";
+import { ACCOUNT_EVENT } from "./lib/account-api";
+import { tauriEvents } from "./test/tauri-events";
 import { countUnfinished } from "./test/unfinished-counts";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -215,6 +217,23 @@ describe("Changes made outside the window", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(OUTSIDE_CHANGE_POLL_MS); });
 
     expect(await screen.findByRole("article", { name: "Added through the CLI" })).toBeVisible();
+  });
+
+  it("reads again when the Account refused a change of this window's (batch 6, Ticket 03)", async () => {
+    tasks = [task(1, { title: "Mine" })];
+    render(<App />);
+    await screen.findByRole("article", { name: "Mine" });
+
+    // The copy took the refused change out: not an outside change, yet the
+    // window must stop showing it.
+    tasks[0] = task(1, { title: "Theirs", revision: 2 });
+    latestEntry += 1;
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, {
+      kind: "refused", command: "update_task", code: "revision_conflict", message: "This item was changed somewhere else.",
+    }));
+
+    expect(await screen.findByRole("article", { name: "Theirs" })).toBeVisible();
+    expect(screen.queryByRole("article", { name: "Mine" })).toBeNull();
   });
 
   it("reads nothing again while nothing changed outside", async () => {

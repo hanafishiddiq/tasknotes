@@ -38,7 +38,7 @@ fn desktop_edit(store: &TaskStore, id: &str, title: &str, revision: i64) -> Resu
 
 #[test]
 fn a_cli_write_from_a_stale_revision_does_not_overwrite_a_desktop_edit() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -64,7 +64,7 @@ fn a_cli_write_from_a_stale_revision_does_not_overwrite_a_desktop_edit() {
 
 #[test]
 fn a_desktop_write_from_a_stale_revision_does_not_overwrite_a_cli_edit() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -89,7 +89,7 @@ fn a_desktop_write_from_a_stale_revision_does_not_overwrite_a_cli_edit() {
 
 #[test]
 fn simultaneous_desktop_and_cli_writes_never_both_succeed() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();

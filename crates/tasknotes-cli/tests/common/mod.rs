@@ -31,9 +31,11 @@ pub fn account_url() -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
-/// True on a remote run, where a test that also opens the store directly
-/// (the person's own edits beside the CLI's) cannot: it returns early.
-pub fn local_only() -> bool {
+/// True on a run against the Account in `wrangler dev`. A test that also
+/// seeds or reads the Account's store directly (the person's own edits beside
+/// the AI's) runs only in-process, on the same code the Account runs, and
+/// returns early here. Nothing here tests the retired local mode.
+pub fn remote_run() -> bool {
     account_url().is_some()
 }
 

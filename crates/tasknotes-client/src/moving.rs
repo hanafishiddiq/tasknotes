@@ -7,7 +7,8 @@
 //! nothing yet, gives it the images' bytes, then takes a Manual Snapshot of
 //! the Account and counts its rows: every table travels unchanged, nothing
 //! is replayed, and the counts before and after must match. An Account that
-//! already holds something refuses it, so a second move cannot happen.
+//! already holds something refuses it, so a second move cannot happen; a
+//! move cut off after its rows arrived is finished by trying again.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -203,7 +204,28 @@ pub fn send(
     account_id: &str,
     now_ms: i64,
 ) -> Result<Report, MoveError> {
-    let images = target.import(&prepared.snapshot)?;
+    let kept = prepared.backup.parent().unwrap_or(Path::new("."));
+    let images = match target.import(&prepared.snapshot) {
+        Ok(images) => images,
+        // An earlier attempt got the rows in and stopped before its images
+        // or its count (the network dropped): when nothing was recorded and
+        // the Account holds exactly this Mac's rows, the move goes on from
+        // there, sending the images again. A finished move stays refused.
+        Err(error) => match MoveError::from(error) {
+            MoveError::AccountNotEmpty
+                if !kept.join(MOVED_FILE).exists()
+                    && counts(&target.snapshot_now()?) == prepared.before =>
+            {
+                prepared
+                    .snapshot
+                    .images
+                    .iter()
+                    .map(|i| i.id.clone())
+                    .collect()
+            }
+            other => return Err(other),
+        },
+    };
     for id in images {
         let (image, bytes) = prepared.store.read_task_image(&id)?;
         target.put_image(&image.id, &image.media_type, &bytes)?;
@@ -221,7 +243,6 @@ pub fn send(
         moved_at: now_ms,
         report: report.clone(),
     };
-    let kept = prepared.backup.parent().unwrap_or(Path::new("."));
     let text = serde_json::to_vec_pretty(&record).map_err(|e| MoveError::Local(e.to_string()))?;
     std::fs::write(kept.join(MOVED_FILE), text)?;
     Ok(report)

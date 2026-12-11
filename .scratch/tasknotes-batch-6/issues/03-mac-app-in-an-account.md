@@ -67,6 +67,9 @@ Evidence per criterion:
   - change feedback: p95 50 ms for a burst of 100 changes, p95 22 ms one at a time (target 100 ms).
 
   The first run showed a p95 of 86 ms for the burst: the window's write and the sender's met in SQLite's busy handler. Writes to the copy now take turns inside the process (`DeviceCopy::writing`).
+  - Against the earlier record: there is no file named the batch-2 baseline. The closest is Ticket 17's (`docs/qa/ticket-17-performance-2026-10-30.md`), 50,000 Tasks at the core seam: first page p95 0.57–0.97 ms, one List 1.37 ms. In the window it was: open a row 21 ms, next page 33 ms.
+  - The copy's 4.9 ms is measured while the session's sender and follower run on the same file, so the two are not the same measure.
+  - The window's own timings and scrolling are measured again on the installed build.
 - **One-time move.** `tests/moving.rs` builds a synthetic v28 database. It shows that every table and image arrives unchanged, the original file's digest and version are untouched, `before-account/` keeps 3 files, and a second move is refused. `online.rs` makes the move over HTTP into `wrangler dev` (`MOVE-COUNTS`, before equals after), and the second attempt answers `account_not_empty`. Mutation checks: opening the old file through `TaskStore::open`, or skipping the images, each fail the test.
 - **Local Backups** stop after sign-in: the app's daily Backup is gone, and Backups in Settings are the Account's Snapshots. The JSON export comes from the Account.
 - **Directory time zone.** `set_time_zone` through the Mac fills `accounts.time_zone` (`signin.test.mjs`, core `directory.rs`).
@@ -74,11 +77,20 @@ Evidence per criterion:
   - `--data-dir`, `TASKNOTES_DATA_DIR`, `access grant` and a missing key each answer with a message pointing to Agent Keys (`crates/tasknotes-cli/tests/agent_key.rs`, `crates/tasknotes-mcp/tests/agent_key.rs`).
   - `ai_access` is deleted from the core.
   - The CLI and MCP suites now run in-process on `run_in_account` and the stdio bridge plus `remote::answer`, the same code the Account runs. They still run against `wrangler dev` in `thin.test.mjs`.
+  - The guard once called `local_only()` is now `remote_run()`: it marks tests that also seed the Account's store directly, which run in-process only. None of them tests the local mode.
   - Tests of the local file itself are gone: access file, local Backups and restores, lock waits, newer schema, the network-port check, and rmcp's skipping of unparsable lines. The lock-wait test moved to core `task_store.rs`; the newer-schema check was already in the core.
   - `crates/tasknotes-e2e` is removed. It drove three processes on one local file, which no longer exists. Its guarantees now live in core transactions, the Worker's suites and `thin.test.mjs`.
 
+Fixed after `/code-review` (2026-12-11):
+- A refused change now makes the window read again, so it stops showing it (`outside-changes.test.tsx`).
+- The dropped changes' notice names each change and survives the reload a rebuilt copy brings (`account.test.tsx`).
+- A move cut off after its rows arrived is finished by trying again, and a finished move is still refused (`moving.rs::a_move_cut_off_after_its_rows_is_finished_by_trying_again`).
+- Signing in to another Account no longer deletes the earlier copy silently.
+- The new Task's image check is one core function, `DraftImage::shown_in`, shared by the shell and the core.
+
 Decisions taken (each can be changed):
-- Adding a Task, from Quick Capture or the Task view, counts as Quick Capture and works offline; the window's other edits are refused offline with the reason and the banner.
+- Adding a Task works offline: Quick Capture's shortcut lands in the Task view's New task field, so the two cannot be told apart.
+- Offline edits are refused when tried, with the reason, under the banner. They are not greyed out beforehand: the owner's choice.
 - The Mac app's Backups list, create and restore the Account's Snapshots.
 
 Still open:

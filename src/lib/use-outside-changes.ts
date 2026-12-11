@@ -58,6 +58,9 @@ export function useOutsideChanges(
     // it reaches this Mac's copy, not at the next tick.
     const stopListening = listenForAccount((event) => {
       if (event.kind === "applied" && event.outside) void check();
+      // A refused change was taken out of the copy: the window reads again,
+      // so it no longer shows what the Account would not keep.
+      if (event.kind === "refused") void latestShow.current();
     });
     return () => {
       window.clearInterval(timer);

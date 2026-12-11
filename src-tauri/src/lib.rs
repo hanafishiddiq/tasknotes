@@ -10,8 +10,7 @@ use tasknotes_core::pomodoro::{HistoryRange, PomodoroHistoryPage, PomodoroTotals
 use tasknotes_core::removed::RemovedPage;
 use tasknotes_core::subtasks::Subtask;
 use tasknotes_core::task_images::AddTaskImage;
-use tasknotes_core::task_images::{IMAGE_SCHEME, check_image};
-use tasknotes_core::tasks::TaskError;
+use tasknotes_core::task_images::DraftImage;
 use tasknotes_core::tasks::{
     CreateTask, DifficultyFilter, ListPage, Priority, ProgressSequencePage, SortMode, TaskPage,
     TaskQuery, TaskView, UnfinishedCounts, ViewSort, WorkStatus,
@@ -131,32 +130,25 @@ fn create_task(
     if signed.session.status().offline {
         return Err(tasknotes_client::session::OFFLINE_REASON.into());
     }
+    // Every image is checked before the Task is added, so a refused one
+    // leaves nothing behind; after that each is a change of its own.
     let images = drafts.take(&keys).map_err(|error| error.to_string())?;
-    for image in &images {
-        check_image(&image.media_type, &image.bytes).map_err(|error| error.to_string())?;
-        if uuid::Uuid::parse_str(&image.key).is_err() {
-            return Err(TaskError::InvalidTaskImage.to_string());
-        }
-    }
+    let images =
+        DraftImage::shown_in(&input.description, images).map_err(|error| error.to_string())?;
     let task = desk.change(ChangeKind::QuickCapture, "create_task", args)?;
     let task_id = task["id"].as_str().unwrap_or_default().to_owned();
     for image in images {
-        if input
-            .description
-            .contains(&format!("({IMAGE_SCHEME}{})", image.key))
-        {
-            signed
-                .session
-                .add_image(
-                    &image.key,
-                    AddTaskImage {
-                        task_id: task_id.clone(),
-                        media_type: image.media_type,
-                        bytes: image.bytes,
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-        }
+        signed
+            .session
+            .add_image(
+                &image.key,
+                AddTaskImage {
+                    task_id: task_id.clone(),
+                    media_type: image.media_type,
+                    bytes: image.bytes,
+                },
+            )
+            .map_err(|error| error.to_string())?;
     }
     drafts.forget(&keys);
     Ok(task)

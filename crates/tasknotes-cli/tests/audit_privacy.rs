@@ -98,7 +98,7 @@ fn normalized_history(cli: &Cli) -> Vec<Value> {
 
 #[test]
 fn ai_audit_history_reads_as_if_an_excluded_note_never_existed() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     // With a private Note: created through the CLI (so its creation was

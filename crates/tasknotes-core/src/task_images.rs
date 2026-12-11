@@ -104,6 +104,30 @@ pub struct DraftImage {
     pub bytes: Vec<u8>,
 }
 
+impl DraftImage {
+    /// The drafts a new Task's notes still show, each checked first: one
+    /// refused image refuses them all, so nothing is half added. A draft the
+    /// notes no longer name (pasted, then deleted) is left out. The Mac app
+    /// in an Account checks with this before it adds the Task.
+    pub fn shown_in(
+        description: &str,
+        images: Vec<DraftImage>,
+    ) -> Result<Vec<DraftImage>, TaskError> {
+        let mut kept = Vec::new();
+        for image in images {
+            check_image(&image.media_type, &image.bytes)?;
+            if Uuid::parse_str(&image.key).is_err() {
+                return Err(TaskError::InvalidTaskImage);
+            }
+            // The closing parenthesis names this image and no longer id.
+            if description.contains(&format!("({IMAGE_SCHEME}{})", image.key)) {
+                kept.push(image);
+            }
+        }
+        Ok(kept)
+    }
+}
+
 /// Whether `bytes` may be kept as an image of `media_type`: one of the four
 /// kinds, by its own signature, and at most 10 MB. The window checks a draft
 /// image with this as it is pasted, before any Task exists.
@@ -338,17 +362,7 @@ impl TaskStore {
         images: Vec<DraftImage>,
     ) -> Result<Task, TaskError> {
         let (title, description) = validated_text(&input.title, &input.description)?;
-        let mut kept = Vec::new();
-        for image in images {
-            check_image(&image.media_type, &image.bytes)?;
-            if Uuid::parse_str(&image.key).is_err() {
-                return Err(TaskError::InvalidTaskImage);
-            }
-            // The closing parenthesis names this image and no longer id.
-            if description.contains(&format!("({IMAGE_SCHEME}{})", image.key)) {
-                kept.push(image);
-            }
-        }
+        let kept = DraftImage::shown_in(&description, images)?;
         let now = current_millis()?;
         self.write(|tx| {
             let task = self.insert_new_task(tx, title, description, list_id, now)?;

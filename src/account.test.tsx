@@ -106,7 +106,33 @@ describe("the Account's notices in the Task view", () => {
     expect(screen.queryByRole("alert")).toBeNull();
 
     await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "dropped", commands: ["create_task", "update_note"] }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/2 changes made on this Mac could not be kept/);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /2 changes made on this Mac could not be kept.*: Adding a Task; A change to a Note\./);
+  });
+
+  it("keeps the dropped changes' notice over the reload a rebuilt copy brings", async () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...location, reload } });
+    try {
+      call.mockImplementation(async (command) => (command === "account_state" ? state() : null));
+      render(<AccountGate><p>The app</p></AccountGate>);
+      await screen.findByText("The app");
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "dropped", commands: ["update_task"] }));
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
+      expect(reload).toHaveBeenCalled();
+      // The window the reload brings starts with the notice.
+      vi.resetModules();
+      const fresh = await import("./lib/account-api");
+      expect(fresh.accountStore.get().notices.map((n) => n.text)).toEqual([
+        expect.stringMatching(/^A change made on this Mac could not be kept.*: A change to a Task\.$/),
+      ]);
+      // Once only.
+      vi.resetModules();
+      expect((await import("./lib/account-api")).accountStore.get().notices).toEqual([]);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: location });
+    }
   });
 
   it("offers the data from before Accounts until it is moved", async () => {

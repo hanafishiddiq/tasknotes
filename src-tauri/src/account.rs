@@ -173,12 +173,8 @@ impl Desk {
             origin: self.origin.clone(),
             account: session.account,
         };
-        // Signed in to another Account than before: that one's copy goes.
-        if let Some((before, _)) = self.place.signed_in(self.secrets.as_ref())
-            && before.account.id != saved.account.id
-        {
-            let _ = std::fs::remove_dir_all(self.place.account_dir(&before.account.id));
-        }
+        // Another Account's copy, if any, stays as it is: only signing out,
+        // after the window said what goes, removes a copy.
         self.place
             .sign_in(&saved, &session.token, self.secrets.as_ref())?;
         let signed = self.start(saved, &session.token)?;

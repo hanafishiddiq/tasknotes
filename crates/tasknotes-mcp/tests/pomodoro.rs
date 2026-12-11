@@ -89,7 +89,7 @@ fn pomodoro_history_is_a_read_only_tool() {
 
 #[test]
 fn history_counts_finished_sessions_per_local_day_newest_first() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let (_data, task, mut server) = world();
@@ -132,7 +132,7 @@ fn history_counts_finished_sessions_per_local_day_newest_first() {
 
 #[test]
 fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let data = Data::trusted();
@@ -165,7 +165,7 @@ fn a_focus_ended_early_is_named_so_and_counts_its_minutes_but_not_as_a_session()
 
 #[test]
 fn a_session_says_each_thing_once_in_the_minutes_its_day_adds_up() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let (_data, _, mut server) = world();
@@ -197,7 +197,7 @@ fn a_session_says_each_thing_once_in_the_minutes_its_day_adds_up() {
 
 #[test]
 fn a_page_is_a_week_of_days_unless_the_client_asks_for_more() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let data = Data::trusted();
@@ -234,7 +234,7 @@ fn a_page_is_a_week_of_days_unless_the_client_asks_for_more() {
 
 #[test]
 fn one_answer_holds_at_most_a_hundred_sessions_in_whole_days() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let data = Data::trusted();
@@ -271,7 +271,7 @@ fn one_answer_holds_at_most_a_hundred_sessions_in_whole_days() {
 
 #[test]
 fn from_to_limit_and_cursor_read_a_range_of_days() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Seeded through the store directly.
     }
     let (_data, _, mut server) = world();
@@ -310,7 +310,7 @@ fn impossible_ranges_and_unknown_arguments_are_refused() {
 
 #[test]
 fn history_never_carries_note_text() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let (data, task, mut server) = world();

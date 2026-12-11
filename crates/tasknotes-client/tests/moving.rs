@@ -243,3 +243,51 @@ fn a_mac_without_old_data_has_nothing_to_move() {
     ));
     assert!(moving::moved(&mac.path().join("tasknotes.db")).is_none());
 }
+
+/// The network drops after the rows arrived and before the images: trying
+/// again finishes the move instead of being refused, and once finished a
+/// further attempt is refused.
+#[test]
+fn a_move_cut_off_after_its_rows_is_finished_by_trying_again() {
+    struct Cut<'a>(&'a Account, std::cell::Cell<bool>);
+    impl Target for Cut<'_> {
+        fn import(&self, snapshot: &Snapshot) -> Result<Vec<String>, RemoteError> {
+            self.0.import(snapshot)
+        }
+        fn put_image(&self, id: &str, media_type: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+            if self.1.replace(false) {
+                return Err(RemoteError::Unreachable("the network dropped".into()));
+            }
+            self.0.put_image(id, media_type, bytes)
+        }
+        fn snapshot_now(&self) -> Result<Snapshot, RemoteError> {
+            self.0.snapshot_now()
+        }
+    }
+    let mac = tempfile::tempdir().unwrap();
+    let old = mac.path().join("tasknotes.db");
+    old_database(&old);
+    let cloud = tempfile::tempdir().unwrap();
+    let account = Account::new(&cloud.path().join("account.db"));
+    let cut = Cut(&account, std::cell::Cell::new(true));
+
+    let first = moving::prepare(&old, 1_765_400_000_000).unwrap();
+    assert!(matches!(
+        moving::send(&first, &cut, "acct-synthetic-move", 1_765_400_001_000),
+        Err(MoveError::Online(_))
+    ));
+    assert!(moving::moved(&old).is_none());
+    assert!(account.images.lock().unwrap().is_empty());
+
+    let again = moving::prepare(&old, 1_765_400_002_000).unwrap();
+    let report = moving::send(&again, &cut, "acct-synthetic-move", 1_765_400_003_000).unwrap();
+    assert_eq!(report.before, report.after);
+    assert_eq!(account.images.lock().unwrap().values().next().unwrap(), PNG);
+    assert!(moving::moved(&old).is_some());
+
+    let third = moving::prepare(&old, 1_765_400_004_000).unwrap();
+    assert!(matches!(
+        moving::send(&third, &cut, "acct-synthetic-move", 1_765_400_005_000),
+        Err(MoveError::AccountNotEmpty)
+    ));
+}

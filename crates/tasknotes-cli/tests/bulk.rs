@@ -18,7 +18,7 @@ fn desktop(cli: &Cli) -> TaskStore {
 
 #[test]
 fn a_bulk_preview_from_the_cli_waits_for_the_desktop_and_reports_its_status() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -105,7 +105,7 @@ fn bulk_moves_use_the_same_move_target_rule_as_task_move() {
 
 #[test]
 fn bulk_preview_refuses_unknown_actions_and_options_that_do_not_belong() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -151,7 +151,7 @@ fn bulk_preview_refuses_unknown_actions_and_options_that_do_not_belong() {
 
 #[test]
 fn removing_a_list_that_holds_tasks_needs_approval_but_an_empty_one_does_not() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
@@ -189,7 +189,7 @@ fn removing_a_list_that_holds_tasks_needs_approval_but_an_empty_one_does_not() {
 /// still waits for the person's approval in the desktop.
 #[test]
 fn a_bulk_status_request_can_mark_tasks_wont_do() {
-    if common::local_only() {
+    if common::remote_run() {
         return; // Opens the store directly.
     }
     let cli = Cli::trusted();
