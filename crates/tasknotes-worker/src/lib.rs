@@ -45,6 +45,7 @@ use wasm_bindgen::JsValue;
 use worker::*;
 
 mod directory;
+mod mcp;
 mod sign_in;
 
 /// How many feed entries one read takes while catching a socket up.
@@ -68,6 +69,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         (_, "/v1/keys") => return sign_in::keys(req, &env, None).await,
         _ => {}
     }
+    if path == "/mcp" {
+        return mcp::serve(req, &env).await;
+    }
     if let Some(key_id) = path.strip_prefix("/v1/keys/") {
         return sign_in::keys(req, &env, Some(key_id)).await;
     }
@@ -75,7 +79,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let ["v1", "db", id, rest @ ..] = parts.as_slice() else {
         return refuse(404, "not_found", "No such address");
     };
-    let Some(route) = Route::of(rest) else {
+    // The remote MCP's one door is `/mcp`.
+    let Some(route) = Route::of(rest).filter(|route| *route != Route::Mcp) else {
         return refuse(404, "not_found", "No such address");
     };
     if !valid_account_id(id) {
@@ -114,9 +119,17 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 /// `req` as the Worker decided it: its interface and Agent Key, whatever
 /// the client said.
 fn as_signed_in(req: &Request, signed: &sign_in::SignedIn) -> Result<Request> {
+    forwarded(req, signed, req.url()?.as_ref())
+}
+
+/// `req`, as the Worker decided it, sent on to `url`.
+pub(crate) fn forwarded(req: &Request, signed: &sign_in::SignedIn, url: &str) -> Result<Request> {
     let headers = Headers::new();
     for (name, value) in req.headers().entries() {
-        if !name.eq_ignore_ascii_case(INTERFACE_HEADER) && !name.eq_ignore_ascii_case(KEY_HEADER) {
+        if ![INTERFACE_HEADER, KEY_HEADER, KEY_ID_HEADER]
+            .iter()
+            .any(|ours| name.eq_ignore_ascii_case(ours))
+        {
             headers.append(&name, &value)?;
         }
     }
@@ -125,11 +138,14 @@ fn as_signed_in(req: &Request, signed: &sign_in::SignedIn) -> Result<Request> {
         // A header carries bytes, a key's name any text.
         headers.set(KEY_HEADER, &URL_SAFE_NO_PAD.encode(name))?;
     }
+    if let Some(id) = &signed.agent_key_id {
+        headers.set(KEY_ID_HEADER, id)?;
+    }
     let mut init = RequestInit::new();
     init.with_method(req.method())
         .with_headers(headers)
         .with_body(req.inner().body().map(JsValue::from));
-    Request::new_with_init(req.url()?.as_ref(), &init)
+    Request::new_with_init(url, &init)
 }
 
 /// 1–64 letters, digits, `-` or `_`.
@@ -172,6 +188,8 @@ fn dev_token(req: &Request, env: &Env) -> Option<Result<Response>> {
 const INTERFACE_HEADER: &str = "X-Tasknotes-Interface";
 /// The Agent Key's name, base64url, set only by the Worker.
 const KEY_HEADER: &str = "X-Tasknotes-Agent-Key";
+/// The Agent Key's id, set only by the Worker.
+const KEY_ID_HEADER: &str = "X-Tasknotes-Agent-Key-Id";
 
 /// Compares in time that depends only on the lengths.
 pub(crate) fn same_secret(given: &[u8], expected: &[u8]) -> bool {
@@ -196,6 +214,8 @@ enum Route<'a> {
     Snapshot(&'a str),
     Restore(&'a str),
     Import,
+    /// The remote MCP, reached through `/mcp` only.
+    Mcp,
     #[cfg(feature = "panic-probe")]
     Panic,
 }
@@ -213,6 +233,7 @@ impl<'a> Route<'a> {
             ["snapshots", snapshot] => Self::Snapshot(snapshot),
             ["snapshots", snapshot, "restore"] => Self::Restore(snapshot),
             ["import"] => Self::Import,
+            ["mcp"] => Self::Mcp,
             #[cfg(feature = "panic-probe")]
             ["panic"] => Self::Panic,
             _ => return None,
@@ -308,6 +329,8 @@ pub struct Account {
     uploading: RefCell<HashSet<String>>,
     /// The Account's day (`TimeZone::day_of`) whose Daily Snapshot exists.
     daily_done: Cell<Option<i64>>,
+    /// The MCP tools, built on the first `/mcp` request.
+    mcp_tools: std::cell::OnceCell<Vec<tasknotes_mcp::tools::ToolDef>>,
 }
 
 impl Account {
@@ -721,6 +744,62 @@ impl Account {
         }
     }
 
+    /// One MCP request from an Agent Key (`mcp` module): answered by the
+    /// local server's own tools. A tool's change is fed like a command, the
+    /// day's Snapshot is taken before one, and the first call through a key
+    /// after a Restore is refused with `database_restored`, as the local
+    /// server refuses the first call after one.
+    async fn mcp(&self, mut req: Request, account: &str, store: &TaskStore) -> Result<Response> {
+        let Some(key_id) = req.headers().get(KEY_ID_HEADER)? else {
+            return refuse(403, "not_trusted", "Tasknotes MCP takes an Agent Key only");
+        };
+        let body = req.bytes().await?;
+        if body.len() > ENVELOPE_MAX {
+            return refuse(413, "invalid_input", "The request is too large");
+        }
+        let tools = self.mcp_tools.get_or_init(tasknotes_mcp::tools::all);
+        if writes(&body, tools) {
+            self.daily_snapshot(account).await;
+        }
+        let epoch_key = format!("mcp_epoch:{key_id}");
+        let seen: Option<String> = self.state.storage().get(&epoch_key).await.unwrap_or(None);
+        let current = store.restore_epoch();
+        let mut called = false;
+        let mut fed = None;
+        let headers = req.headers();
+        let answer = tasknotes_mcp::remote::answer(
+            |name| headers.get(name).ok().flatten(),
+            &body,
+            tools,
+            |tool, arguments| {
+                called = true;
+                if seen.as_ref().is_some_and(|seen| *seen != current) {
+                    return tasknotes_cli::contract::failure(&TaskError::DatabaseRestored.into());
+                }
+                match store.run_fed(&tool.tool.name, |store| {
+                    tasknotes_mcp::envelope(store, tool, arguments)
+                }) {
+                    Ok((envelope, seq)) => {
+                        fed = seq;
+                        envelope
+                    }
+                    Err(error) => tasknotes_cli::contract::failure(&error.into()),
+                }
+            },
+        );
+        if called && seen.as_ref() != Some(&current) {
+            self.state.storage().put(&epoch_key, &current).await?;
+        }
+        if fed.is_some() {
+            self.send_new_entries();
+        }
+        let out = Headers::new();
+        out.set("Content-Type", answer.content_type)?;
+        Ok(Response::ok(answer.body)?
+            .with_status(answer.status)
+            .with_headers(out))
+    }
+
     fn rows(&self, req: &Request, store: &TaskStore) -> Result<Response> {
         let query: RowsQuery = match req.query() {
             Ok(query) => query,
@@ -844,6 +923,26 @@ fn sql_probe(state: &State) -> tasknotes_core::db::Connection {
         .expect("a Durable Object connection")
 }
 
+/// Whether an MCP request calls a tool that may change something.
+fn writes(body: &[u8], tools: &[tasknotes_mcp::tools::ToolDef]) -> bool {
+    let Ok(message) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    if message["method"] != "tools/call" {
+        return false;
+    }
+    tools
+        .iter()
+        .find(|tool| message["params"]["name"] == tool.tool.name.as_ref())
+        .is_some_and(|tool| {
+            tool.tool
+                .annotations
+                .as_ref()
+                .and_then(|annotations| annotations.read_only_hint)
+                != Some(true)
+        })
+}
+
 /// The Agent Key's name the Worker set (base64url), for an AI request.
 fn agent_key_of(req: &Request) -> Option<String> {
     let encoded = req.headers().get(KEY_HEADER).ok().flatten()?;
@@ -875,6 +974,7 @@ impl DurableObject for Account {
             restoring: Cell::new(false),
             uploading: RefCell::new(HashSet::new()),
             daily_done: Cell::new(None),
+            mcp_tools: std::cell::OnceCell::new(),
         }
     }
 
@@ -930,6 +1030,7 @@ impl DurableObject for Account {
                 .map_or_else(|error| refused(&error), |()| Response::empty())
             }
             (Method::Post, Route::Commands) => self.command(req, &store).await,
+            (Method::Post, Route::Mcp) => self.mcp(req, &account, &store).await,
             (Method::Post, Route::Images) => self.add_image(req, &account, &store).await,
             (Method::Get, Route::Export) => self.export(&req, &account, &store).await,
             (Method::Post, Route::Restore(id)) => self.restore(&account, id, &store).await,

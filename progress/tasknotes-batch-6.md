@@ -36,7 +36,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] A: login Google, Directory, batas daftar dan Waitlist, sesi website (2026-12-11). 7 tes core (native dan Durable Object), 6 tes Worker dengan Google palsu
     - [x] B: login app desktop lewat kode sekali pakai ke loopback (2026-12-11). Sisi Worker selesai; listener di app Mac menyusul di Tiket 03
     - [x] C: Agent Key (menggantikan dev token), nama key di Audit (2026-12-11, schema v34). Dev token hanya ada di build tes
-    - [ ] D: MCP online di `/mcp`
+    - [x] D: MCP online di `/mcp` (2026-12-11). Tool sama persis dengan MCP lokal, hanya Agent Key, perubahan agent masuk feed, tes privasi di-port. Claude Code dan claude.ai (API key sebagai Bearer) bisa memakainya
     - [ ] E: Admin, hapus Akun, halaman privasi, kuota, rate limit
     - [ ] F: CLI dan MCP stdio jadi thin client
     - [ ] Han membuat OAuth client Google dan menyetujui deploy pertama (langkah disiapkan agen)

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent. The owner creates the Google OAuth client and approves the first deploy (see Owner steps).
 
-**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code) and C (Agent Keys, the key's name in the audit) are done; see Comments.
+**Implementation:** in progress on `feat/batch6-02-accounts`. Steps A (Google sign-in, the Directory, the Sign-up Limit and Waitlist, web sessions), B (the desktop sign-in through a loopback code), C (Agent Keys, the key's name in the audit) and D (the remote MCP at `/mcp`) are done; see Comments.
 
 ## Acceptance criteria
 
@@ -97,4 +97,31 @@ Step C, Agent Keys (ADR 0018):
 - **Audit:** schema v34 adds `agent_key` to Audit Entries; the Worker passes the name to the database's Durable Object in a header it sets itself (base64url), dropping any the client sent. A restore keeps it on carried-over entries. `audit_list` for a Task shows the Account, interface and key; `task_history` lists Progress Entries, which name nobody, so it is left as it is.
 - **The dev token** now exists only in builds with `--features dev-token` (the API tests and the bench). A normal build answers 401 to it.
 - **Evidence:** `tests/directory.rs` (10 tests, native and in a Durable Object), `tests/audit_web.rs` and `tests/schema_meta.rs` (the key in the audit, through a restore and a v33 upgrade), `test/signin.test.mjs` (9 tests). Deliberate breaks: dropping the restore's `agent_key` column turned the audit test red; not passing the key's name from the Worker turned the Worker test red; letting a key claim `desktop` in the Worker was still refused by the core.
+
+### 2026-12-11 · Step D: the remote MCP at `/mcp`
+
+- **One table of tools.** `tasknotes-mcp` is now a library and a binary. The tools and `remote` (the protocol) are the library and also build for wasm. The stdio server stays native. `tasknotes-cli` leaves its access file, Backups and exports out of a wasm build.
+- **The protocol** is `tasknotes_mcp::remote::answer`, a pure function: headers and a body in, a status and a body out. It is stateless Streamable HTTP with one JSON answer and no session or stream, following `rmcp` 3.5.1's own stateless server and the 2026-07-28 specification.
+  - **Clients before 2026-07-28:** `initialize` names their version, or 2025-11-25 if theirs has no handshake. JSON-RPC errors come back with HTTP 200, and results carry no `resultType`.
+  - **From 2026-07-28:** every request carries `_meta` with its version and client capabilities. `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must match the body. `server/discover` is answered, `resultType` is set, and `tools/list` carries cache hints.
+  - **Refusals:** a header mismatch gets 400 with -32020, an unknown version 400 with -32022, missing `_meta` fields 400 with -32602, and an unknown method 404 with -32601.
+  - **Other cases:** notifications get 202. Accept, Content-Type, JSON and batches are checked first.
+- **The Worker's `/mcp`:**
+  - Only POST is allowed; GET and DELETE get 405.
+  - Only an Agent Key opens it. Anything else gets 401 with `WWW-Authenticate: Bearer`, the person's own sessions included.
+  - A browser `Origin` other than the website's gets 403.
+  - The key's own Account answers. `/v1/db/<id>/mcp` is not a door (404).
+- **In the Account's Durable Object:**
+  - Each tool call runs through `TaskStore::run_fed` (new in the core), so an agent's change reaches the change feed as one entry, and every copy sees it.
+  - The day's Snapshot is taken before a tool that may write.
+  - The first call through a key after a Restore answers `database_restored`, as the local server does after one. The last epoch each key saw is kept in the Durable Object's storage.
+- **Clients:** Claude Code adds it with `--header "Authorization: Bearer tnk_…"`, and claude.ai as a custom connector with the API key sent as `Authorization: Bearer` (help center, checked 2026-12-11). Not checked: whether a connector added on the web also appears in the phone app.
+- **Evidence:**
+  - `tasknotes-mcp/tests/remote.rs` (4 tests): every protocol rule above, and `tools/list` byte-identical to the local stdio server's.
+  - `tests/commands.rs`: `run_fed` feeds one entry, and a read feeds none.
+  - `test/mcp.test.mjs` (6 tests in `wrangler dev`): only an Agent Key opens it, a change is fed and audited under the key's name, the Restore refusal, and a 2026-07-28 `server/discover`.
+  - The three privacy tests of `tasknotes-mcp/tests/privacy.rs`, ported: an excluded Note answers like an id never used, listings and counts leave it out, and the flag can be neither seen nor changed.
+  - Deliberate breaks each turned tests red: an unchecked `Mcp-Name`, unstripped `resultType`, capture switched off in `run_fed`, a tool call outside `run_fed` (the feed did not move), and tools run with the window's rights (privacy tests failed).
+- **Test files:** the fake Google and `wrangler dev` moved to `test/world.mjs`, shared by `signin.test.mjs` and `mcp.test.mjs`.
+- **Suites (2026-12-11):** core 533 with conformance, CLI 71, MCP 59, e2e 8, bench 3, src-tauri 92, the Durable Object harness 349, the Worker 30 (api 15, sign-in 9, MCP 6). Clippy and fmt are clean, and the Worker's wasm is 943 KB gzip (budget 3 MB; it was 663 KB).
 

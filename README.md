@@ -86,6 +86,8 @@ Sign-in (Ticket 02, ADR 0017) is Google's:
 - A session opens its own Account's database only. The website's cookie is the interface `web`, whatever the client sends; with it, a change and the feed socket must come from the website's own origin.
 - Configuration: `GOOGLE_CLIENT_ID` and `PUBLIC_ORIGIN` are variables and `GOOGLE_CLIENT_SECRET` a secret, set by the owner at deploy. The tests point `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL` and `GOOGLE_ISSUER` at a fake Google on the loopback address.
 
+`POST /mcp` is the remote MCP (ADR 0018): stateless Streamable HTTP with the local `tasknotes-mcp`'s own tools, schemas and envelopes, for protocol versions 2024-11-05 to 2026-07-28. Only an Agent Key opens it. Claude Code: `claude mcp add --transport http tasknotes <origin>/mcp --header "Authorization: Bearer tnk_…"`; claude.ai: a custom connector with the API key sent as `Authorization: Bearer`. A tool's change reaches the change feed like a command, and the first call through a key after a Restore answers `database_restored`.
+
 An Agent Key (`Authorization: Bearer tnk_…`) acts as the interface `mcp`, or `cli` when the request says `X-Tasknotes-Interface: cli`, never as the person's own window. It reaches its own Account only, and a revoked key is refused at once. Keys travel in that header only, never in an address.
 
 The API tests build the Worker with `--features dev-token`, which also takes a bearer token equal to `TASKNOTES_DEV_TOKEN` in a local `.dev.vars` (never committed) with any interface, to reach a fresh database per test. A normal build has no such code.

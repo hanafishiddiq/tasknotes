@@ -61,6 +61,8 @@ pub struct SignedIn {
     pub session: Option<String>,
     /// The Agent Key's name, for an AI request.
     pub agent_key: Option<String>,
+    /// The Agent Key's id, for an AI request.
+    pub agent_key_id: Option<String>,
 }
 
 type Checked = Option<std::result::Result<SignedIn, Response>>;
@@ -107,6 +109,7 @@ pub async fn signed_in(req: &Request, env: &Env) -> Result<Checked> {
         by_cookie,
         session: Some(token),
         agent_key: None,
+        agent_key_id: None,
     })))
 }
 
@@ -140,6 +143,7 @@ async fn agent(req: &Request, env: &Env, secret: String) -> Result<Checked> {
         by_cookie: false,
         session: None,
         agent_key: Some(key.name),
+        agent_key_id: Some(key.key_id),
     })))
 }
 
@@ -626,7 +630,7 @@ impl Config {
     }
 }
 
-fn var(env: &Env, name: &str) -> Option<String> {
+pub(crate) fn var(env: &Env, name: &str) -> Option<String> {
     env.var(name)
         .ok()
         .map(|value| value.to_string())
