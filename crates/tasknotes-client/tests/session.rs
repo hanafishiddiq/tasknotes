@@ -193,7 +193,15 @@ fn a_short_loss_shows_nothing_and_a_long_one_is_offline_read_only() {
     // Long enough that a loaded machine's late wake-ups stay inside it.
     let grace = Duration::from_secs(2);
     let session = w.session(grace);
-    assert!(eventually(grace * 3, || !session.status().offline));
+    // Following the feed before the cut: another client's change arrives
+    // through it. Until then the grace counts from the start, not the cut.
+    elsewhere(
+        &w.account_path,
+        "create_list",
+        json!({"name": "Through the feed"}),
+    );
+    assert!(w.settled(&session));
+    assert!(!session.status().offline);
     // A status worked out just before the cut may still be on its way.
     std::thread::sleep(Duration::from_millis(50));
     w.network.cut();
