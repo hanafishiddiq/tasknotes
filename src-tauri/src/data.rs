@@ -1,82 +1,143 @@
-//! Backups, restore and export for the desktop window (Ticket 13). Thin
-//! commands over the core; the window shows and asks, the core decides.
+//! Backups, restore and export for the desktop window (Ticket 13), and,
+//! inside an Account (batch 6, Ticket 03; ADR 0020), the Account's
+//! Snapshots in their place: a signed-in Mac takes no local Backup, and the
+//! ones taken before stay on it, never pruned.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tasknotes_core::backup::{Backup, RestoreOutcome};
+use serde_json::json;
+use tasknotes_client::session::ChangeKind;
+use tasknotes_core::backup::{Backup, BackupKind, RestoreOutcome};
 use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::export::{ExportFormat, ExportRequest, ExportSummary, suggested_name};
-use tasknotes_core::tasks::TaskStore;
+use tasknotes_core::snapshot::{SnapshotEntry, SnapshotKind};
 use tauri::{AppHandle, Manager, State};
 
-/// How often a running window checks whether today's backup exists.
-const BACKUP_CHECK: Duration = Duration::from_secs(60 * 60);
+use crate::account::Desk;
 
-/// Take the day's backup now and then once an hour while the app runs
-/// (spec: backups run while any Tasknotes process is active). Idempotent per
-/// day; a failure is logged and tried again an hour later.
-pub fn start_daily_backups(store: TaskStore) {
+/// How often the app checks this Mac's time zone.
+const ZONE_CHECK: Duration = Duration::from_secs(60 * 60);
+
+/// Keeps the Account's time zone this Mac's own (the person travelled), and
+/// tells it once per launch when the Directory does not know it yet: the
+/// Account's calendar days (Daily Snapshots) follow it. A change refused
+/// Offline is tried again an hour later.
+pub fn follow_time_zone(app: AppHandle) {
     std::thread::Builder::new()
-        .name("tasknotes-backups".into())
+        .name("tasknotes-time-zone".into())
         .spawn(move || {
+            let mut told = false;
             loop {
-                // Today is a day on the Account's zone: this Mac's own.
-                if let Err(error) = store.follow_this_computers_time_zone() {
-                    eprintln!("Tasknotes could not keep this Mac's time zone: {error}");
+                let desk = app.state::<Desk>();
+                if let (Ok(signed), Some(name)) = (desk.signed(), TimeZone::system_name()) {
+                    let unknown = !told && signed.saved.account.time_zone.is_none();
+                    match signed.session.store().account_settings() {
+                        Ok(settings) if settings.time_zone != name || unknown => {
+                            let sent = signed.session.change(
+                                ChangeKind::Edit,
+                                "set_time_zone",
+                                json!({"timeZone": name, "expectedRevision": settings.revision}),
+                            );
+                            match sent {
+                                Ok(_) => told = true,
+                                Err(error) => eprintln!(
+                                    "Tasknotes could not keep this Mac's time zone: {error}"
+                                ),
+                            }
+                        }
+                        _ => {}
+                    }
                 }
-                match store.ensure_daily_backup() {
-                    Ok(taken) => log_retention(taken.and_then(|t| t.retention_error)),
-                    Err(error) => eprintln!("Tasknotes could not take today's backup: {error}"),
-                }
-                std::thread::sleep(BACKUP_CHECK);
+                std::thread::sleep(if told {
+                    ZONE_CHECK
+                } else {
+                    Duration::from_secs(30)
+                });
             }
         })
-        .expect("Unable to start the backup thread");
+        .expect("Unable to start the time-zone thread");
 }
 
-#[tauri::command]
-pub fn list_backups(store: State<'_, TaskStore>) -> Result<Vec<Backup>, String> {
-    store.list_backups().map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub fn create_backup(store: State<'_, TaskStore>) -> Result<Backup, String> {
-    let taken = store.create_backup().map_err(|error| error.to_string())?;
-    // The backup is complete; a failed cleanup of old ones is retried next time.
-    log_retention(taken.retention_error);
-    Ok(taken.backup)
-}
-
-fn log_retention(error: Option<String>) {
-    if let Some(error) = error {
-        eprintln!("Tasknotes took a backup but could not remove an old one: {error}");
+/// A Snapshot as the window shows a Backup.
+fn as_backup(entry: SnapshotEntry) -> Backup {
+    Backup {
+        id: entry.id,
+        kind: match entry.kind {
+            SnapshotKind::Daily => BackupKind::Daily,
+            SnapshotKind::Manual => BackupKind::Manual,
+            SnapshotKind::PreRestore => BackupKind::PreRestore,
+        },
+        created_at: entry.taken_at,
+        schema_version: 0,
+        size_bytes: 0,
+        sha256: String::new(),
     }
 }
 
-/// The window reloads afterwards, so nothing it read before is written back.
-#[tauri::command]
-pub fn restore_backup(store: State<'_, TaskStore>, id: String) -> Result<RestoreOutcome, String> {
-    store.restore_backup(&id).map_err(|error| error.to_string())
+/// The Account's Snapshots, newest first.
+#[tauri::command(async)]
+pub fn list_backups(desk: State<'_, Desk>) -> Result<Vec<Backup>, String> {
+    let mut entries = desk
+        .signed()?
+        .online
+        .snapshots()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.taken_at));
+    Ok(entries.into_iter().map(as_backup).collect())
 }
 
-/// After a restore made by another window or the `tasknotes` command: accept
-/// the restored data. Only called right before the window reloads.
+/// A Manual Snapshot of the Account.
+#[tauri::command(async)]
+pub fn create_backup(desk: State<'_, Desk>) -> Result<Backup, String> {
+    let entry = desk
+        .signed()?
+        .online
+        .take_snapshot()
+        .map_err(|e| e.to_string())?;
+    Ok(as_backup(entry))
+}
+
+/// Restores a Snapshot over the Account; every copy, this one too, builds
+/// itself again, and the window reloads afterwards.
+#[tauri::command(async)]
+pub fn restore_backup(desk: State<'_, Desk>, id: String) -> Result<RestoreOutcome, String> {
+    let online = &desk.signed()?.online;
+    let restored = online
+        .snapshots()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or("No such Snapshot")?;
+    online.restore(&id).map_err(|e| e.to_string())?;
+    let pre_restore = online
+        .snapshots()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|entry| entry.kind == SnapshotKind::PreRestore)
+        .max_by_key(|entry| entry.taken_at)
+        .ok_or("The Pre-restore Snapshot was not found")?;
+    Ok(RestoreOutcome {
+        restored: as_backup(restored),
+        pre_restore: as_backup(pre_restore),
+    })
+}
+
+/// A restore of the Account rebuilds the copy by itself: nothing to adopt.
 #[tauri::command]
-pub fn adopt_restored_data(store: State<'_, TaskStore>) -> Result<(), String> {
-    store
-        .adopt_restored_data()
-        .map_err(|error| error.to_string())
+pub fn adopt_restored_data() -> Result<(), String> {
+    Ok(())
 }
 
 /// A human export into Downloads under a new dated name; the person chooses
-/// whether Notes marked Exclude from AI are included. Off the main thread:
-/// the first write to Downloads waits for the macOS permission dialog, and
-/// the window must not freeze meanwhile.
+/// whether Notes marked Exclude from AI are included. The JSON export is
+/// the Account's, images included; the Markdown one is written from this
+/// Mac's copy. Off the main thread: the first write to Downloads waits for
+/// the macOS permission dialog, and the window must not freeze meanwhile.
 #[tauri::command(async)]
 pub fn export_data(
     app: AppHandle,
-    store: State<'_, TaskStore>,
+    desk: State<'_, Desk>,
     format: ExportFormat,
     include_private_notes: bool,
 ) -> Result<ExportSummary, String> {
@@ -88,13 +149,26 @@ pub fn export_data(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default();
-    store
+    let destination = unused_path(folder, &suggested_name(format, now, TimeZone::system()));
+    let signed = desk.signed()?;
+    // The summary is the copy's; for JSON the file is the Account's.
+    let summary = signed
+        .session
+        .store()
         .export_data(ExportRequest {
             format,
-            destination: unused_path(folder, &suggested_name(format, now, TimeZone::system())),
+            destination: destination.clone(),
             include_private_notes,
         })
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if format == ExportFormat::Json {
+        let bytes = signed
+            .online
+            .export_json(include_private_notes)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&destination, bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(summary)
 }
 
 /// `name`, or `name (2)` and so on when an earlier export took it.

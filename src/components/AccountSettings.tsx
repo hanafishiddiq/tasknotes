@@ -1,0 +1,347 @@
+import { useEffect, useState } from "react";
+import {
+  accountApi, accountStore, useAccount, type AgentKey, type Counts, type MoveReport,
+} from "../lib/account-api";
+import { errorMessage } from "../lib/error-message";
+
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** The tables as the person knows them, in the order the counts show. */
+const TABLE_LABELS: [string, string][] = [
+  ["tasks", "Tasks"],
+  ["lists", "Lists"],
+  ["task_list_links", "Tasks in Lists"],
+  ["task_subtasks", "Subtasks"],
+  ["progress_entries", "Progress entries"],
+  ["tags", "Tags"],
+  ["task_tags", "Tags on Tasks"],
+  ["notes", "Notes"],
+  ["note_folders", "Note Folders"],
+  ["task_note_links", "Links between Tasks and Notes"],
+  ["task_images", "Images"],
+  ["images", "Image files"],
+  ["pomodoro_sessions", "Pomodoro Sessions"],
+  ["view_sorts", "View sorts"],
+  ["bulk_requests", "Bulk Changes"],
+  ["audit_entries", "History entries"],
+  ["retired_revisions", "Retired revisions"],
+];
+
+function labelOf(table: string): string {
+  return TABLE_LABELS.find(([name]) => name === table)?.[1] ?? table;
+}
+
+function ordered(counts: Counts): string[] {
+  const known = TABLE_LABELS.map(([name]) => name).filter((name) => name in counts);
+  return [...known, ...Object.keys(counts).filter((name) => !known.includes(name))];
+}
+
+/**
+ * The Account in Settings (batch 6, Ticket 03): who is signed in, the
+ * display name, Agent Keys, the one-time move of the data from before
+ * Accounts, and signing out. Nothing without an Account.
+ */
+export default function AccountSettings({ active }: { active: boolean }) {
+  const { state } = useAccount();
+  if (!state?.signedIn || !state.account) return null;
+  return (
+    <>
+      <AccountSection active={active} />
+      <AgentKeys active={active} />
+      {(state.canMove || state.moved) && <MoveData />}
+    </>
+  );
+}
+
+function AccountSection({ active }: { active: boolean }) {
+  const { state } = useAccount();
+  const account = state?.account;
+  const [name, setName] = useState(account?.display_name ?? "");
+  const [saved, setSaved] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (active) setName(account?.display_name ?? "");
+  }, [active, account?.display_name]);
+
+  if (!state || !account) return null;
+  const pending = state.status?.pending ?? 0;
+
+  async function saveName() {
+    setError(null);
+    setSaved(false);
+    try {
+      const next = await accountApi.setDisplayName(name);
+      accountStore.setState({ ...state!, account: next });
+      setSaved(true);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    }
+  }
+
+  async function signOut() {
+    setBusy(true);
+    setError(null);
+    try {
+      accountStore.setState(await accountApi.signOut());
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="settings-section" aria-labelledby="settings-account">
+      <h2 className="settings-heading" id="settings-account">Account</h2>
+      <p className="settings-hint">Signed in as {account.email}.</p>
+      <form className="settings-shortcut-row" onSubmit={(event) => { event.preventDefault(); void saveName(); }}>
+        <label className="settings-field">
+          <span>Display name</span>
+          <input type="text" value={name} maxLength={60}
+            onChange={(event) => { setName(event.target.value); setSaved(false); }} />
+        </label>
+        <button type="submit" className="button button-small" disabled={!name.trim() || name === account.display_name}>
+          Save
+        </button>
+      </form>
+      {saved && <p className="settings-hint" role="status">Display name saved.</p>}
+      {state.status?.offline && <p className="settings-hint">Offline, read only.</p>}
+      {confirming ? (
+        <div className="settings-confirm" role="group" aria-label="Sign out of this Mac?">
+          <p className="settings-hint">
+            Sign out of this Mac? Its copy of your Account is removed from this Mac
+            {pending > 0 && `, with ${pending} change${pending === 1 ? "" : "s"} not yet sent, which will be lost`}.
+            Your Account online keeps everything else.
+          </p>
+          <div className="settings-shortcut-row">
+            <button type="button" className="button button-small button-primary" disabled={busy} onClick={signOut}>
+              Sign out
+            </button>
+            <button type="button" className="button button-small" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="settings-shortcut-row">
+          <button type="button" className="button button-small" onClick={() => setConfirming(true)}>
+            Sign out…
+          </button>
+        </div>
+      )}
+      {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function AgentKeys({ active }: { active: boolean }) {
+  const [keys, setKeys] = useState<AgentKey[] | null>(null);
+  const [name, setName] = useState("");
+  const [secret, setSecret] = useState<{ name: string; secret: string } | null>(null);
+  const [revoking, setRevoking] = useState<AgentKey | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => accountApi.keys().then(setKeys).catch((reason) => setError(errorMessage(reason)));
+  useEffect(() => {
+    if (active) void load();
+  }, [active]);
+
+  async function create() {
+    setError(null);
+    try {
+      const made = await accountApi.createKey(name.trim());
+      setSecret({ name: made.key.name, secret: made.secret });
+      setName("");
+      await load();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    }
+  }
+
+  async function revoke(key: AgentKey) {
+    setRevoking(null);
+    setError(null);
+    try {
+      await accountApi.revokeKey(key.id);
+      await load();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    }
+  }
+
+  return (
+    <section className="settings-section" aria-labelledby="settings-agent-keys">
+      <h2 className="settings-heading" id="settings-agent-keys">Agent Keys</h2>
+      <p className="settings-hint">
+        An Agent Key lets the tasknotes command or an AI client reach your Account. It never shows
+        Notes marked Exclude from AI.
+      </p>
+      <form className="settings-shortcut-row" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+        <label className="settings-field">
+          <span>Name</span>
+          <input type="text" value={name} maxLength={60} placeholder="Claude on my laptop"
+            onChange={(event) => setName(event.target.value)} />
+        </label>
+        <button type="submit" className="button button-small" disabled={!name.trim()}>Create key</button>
+      </form>
+      {secret && (
+        <div className="settings-confirm" role="group" aria-label={`The key ${secret.name}`}>
+          <p className="settings-hint">Copy it now: this is the only time Tasknotes shows it.</p>
+          <code className="agent-key-secret">{secret.secret}</code>
+          <div className="settings-shortcut-row">
+            <button type="button" className="button button-small"
+              onClick={() => void navigator.clipboard?.writeText(secret.secret)}>
+              Copy
+            </button>
+            <button type="button" className="button button-small" onClick={() => setSecret(null)}>Done</button>
+          </div>
+        </div>
+      )}
+      {keys && keys.length > 0 && (
+        <ul className="settings-backups" aria-label="Agent Keys">
+          {keys.map((key) => (
+            <li key={key.id} className="settings-backup">
+              <span>{key.name}</span>
+              <span className="settings-backup-kind">
+                {key.last_used_at ? `Last used ${when.format(key.last_used_at)}` : "Never used"}
+              </span>
+              <button type="button" className="button button-small" aria-label={`Revoke ${key.name}`}
+                onClick={() => setRevoking(key)}>
+                Revoke…
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {keys && keys.length === 0 && <p className="settings-hint">No Agent Keys yet.</p>}
+      {revoking && (
+        <div className="settings-confirm" role="group" aria-label={`Revoke ${revoking.name}?`}>
+          <p className="settings-hint">Revoke {revoking.name}? Whatever uses it stops working at once.</p>
+          <div className="settings-shortcut-row">
+            <button type="button" className="button button-small button-primary" onClick={() => revoke(revoking)}>
+              Revoke
+            </button>
+            <button type="button" className="button button-small" onClick={() => setRevoking(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+type Move =
+  | { step: "idle" }
+  | { step: "reading" }
+  | { step: "read"; before: Counts; backup: string }
+  | { step: "sending"; before: Counts }
+  | { step: "done"; report: MoveReport };
+
+function MoveData() {
+  const { state } = useAccount();
+  const [move, setMove] = useState<Move>({ step: "idle" });
+  const [error, setError] = useState<string | null>(null);
+
+  async function read() {
+    setError(null);
+    setMove({ step: "reading" });
+    try {
+      const preview = await accountApi.prepareMove();
+      setMove({ step: "read", ...preview });
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setMove({ step: "idle" });
+    }
+  }
+
+  async function send(before: Counts) {
+    setError(null);
+    setMove({ step: "sending", before });
+    try {
+      const report = await accountApi.sendMove();
+      setMove({ step: "done", report });
+      accountStore.setState(await accountApi.state());
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setMove({ step: "idle" });
+    }
+  }
+
+  const report = move.step === "done" ? move.report : state?.moved?.report;
+  return (
+    <section className="settings-section" aria-labelledby="settings-move">
+      <h2 className="settings-heading" id="settings-move">Data from before Accounts</h2>
+      {report ? (
+        <>
+          <p className="settings-hint" role="status">
+            {state?.moved ? `Moved into your Account on ${when.format(state.moved.movedAt)}. ` : ""}
+            Every table arrived with the same number of rows. The copy taken before the move stays on this Mac:
+            {" "}{report.backup}
+          </p>
+          <CountsTable before={report.before} after={report.after} />
+        </>
+      ) : (
+        <>
+          <p className="settings-hint">
+            The Tasks and Notes from before you signed in are still on this Mac. Moving them copies everything,
+            unchanged, into your Account, which must hold nothing yet. They stay on this Mac too.
+          </p>
+          {move.step === "idle" && (
+            <div className="settings-shortcut-row">
+              <button type="button" className="button button-small" onClick={read}>Read the data on this Mac…</button>
+            </div>
+          )}
+          {move.step === "reading" && <p className="settings-hint" role="status">Reading and backing up…</p>}
+          {(move.step === "read" || move.step === "sending") && (
+            <>
+              <CountsTable before={move.before} />
+              {move.step === "read" && (
+                <div className="settings-confirm" role="group" aria-label="Move this data into your Account?">
+                  <p className="settings-hint">
+                    Move this into your Account? A backup was kept first: {move.backup}
+                  </p>
+                  <div className="settings-shortcut-row">
+                    <button type="button" className="button button-small button-primary" onClick={() => send(move.before)}>
+                      Move into my Account
+                    </button>
+                    <button type="button" className="button button-small" onClick={() => setMove({ step: "idle" })}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+              {move.step === "sending" && <p className="settings-hint" role="status">Moving…</p>}
+            </>
+          )}
+        </>
+      )}
+      {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function CountsTable({ before, after }: { before: Counts; after?: Counts }) {
+  return (
+    <table className="move-counts" aria-label={after ? "Rows before and after the move" : "Rows on this Mac"}>
+      <thead>
+        <tr>
+          <th scope="col">Table</th>
+          <th scope="col">On this Mac</th>
+          {after && <th scope="col">In your Account</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {ordered(before).map((table) => (
+          <tr key={table}>
+            <th scope="row">{labelOf(table)}</th>
+            <td>{before[table]}</td>
+            {after && <td>{after[table] ?? 0}{after[table] === before[table] ? "" : " (differs)"}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}

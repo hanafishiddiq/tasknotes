@@ -1,11 +1,14 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import AccountGate from "./components/AccountGate";
 
 function mount() {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <App />
+      <AccountGate>
+        <App />
+      </AccountGate>
     </React.StrictMode>,
   );
 }

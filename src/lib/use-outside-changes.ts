@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "./invoke";
+import { listenForAccount } from "./account-api";
 
 /** How often the window asks whether the CLI or an MCP client changed something. */
 export const OUTSIDE_CHANGE_POLL_MS = 3_000;
@@ -53,9 +54,15 @@ export function useOutsideChanges(
     void check();
     const timer = window.setInterval(() => void check(), OUTSIDE_CHANGE_POLL_MS);
     window.addEventListener("focus", check);
+    // Inside an Account, another client's change is checked for as soon as
+    // it reaches this Mac's copy, not at the next tick.
+    const stopListening = listenForAccount((event) => {
+      if (event.kind === "applied" && event.outside) void check();
+    });
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("focus", check);
+      void stopListening.then((unlisten) => unlisten());
     };
   }, []);
 }

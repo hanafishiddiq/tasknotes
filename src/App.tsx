@@ -61,6 +61,11 @@ import { useCountPlacement } from "./lib/count-placement";
 import { useUnfinishedCounts } from "./lib/use-unfinished-counts";
 import { captureScrollAnchor, holdScrollAnchor, type ScrollAnchor } from "./lib/scroll-anchor";
 import SettingsView from "./components/SettingsView";
+import AccountNotices from "./components/AccountNotices";
+import { transport } from "./lib/transport";
+
+/** What this platform has (batch 6): the desktop has everything. */
+const { capabilities } = transport;
 import SoundSettings from "./components/SoundSettings";
 import CommandPalette, { type Command } from "./components/CommandPalette";
 import { buildCommands } from "./lib/app-commands";
@@ -1374,6 +1379,7 @@ export default function App() {
     focusInTasks("capture");
   };
   useEffect(() => {
+    if (!capabilities.quickCapture) return;
     const stop = listenForQuickCapture(() => quickCapture.current());
     return () => void stop.then((unlisten) => unlisten());
   }, []);
@@ -1444,7 +1450,9 @@ export default function App() {
     <div className="app-shell" inert={paletteOpen} ref={sidebar.shellRef}
       style={{ "--sidebar-width": `${sidebar.width}px` } as CSSProperties}>
       <TaskSidebar
-        pomodoro={<PomodoroControl pomodoro={pomodoro} tasks={tasks} openTaskId={expandedId} />}
+        pomodoro={capabilities.pomodoro
+          ? <PomodoroControl pomodoro={pomodoro} tasks={tasks} openTaskId={expandedId} />
+          : null}
         view={view} notesActive={workspace !== "tasks"} onOpenNotes={() => openNotes()}
         removedActive={workspace === "removed"} onOpenRemoved={openRemoved}
         pendingApprovals={approvals.count} approvalsActive={workspace === "approvals"}
@@ -1649,6 +1657,8 @@ export default function App() {
               </div>
             )}
 
+            <AccountNotices onOpenSettings={openSettings} />
+
             {error && <div role="alert" className="error-banner">
               <span>{error}</span>
               {refreshError && <button className="button button-small" type="button" onClick={retryFirstLoad}>Refresh list</button>}
@@ -1839,8 +1849,8 @@ export default function App() {
       </main>
       <SettingsView hidden={workspace !== "settings"} preference={appearance.preference}
         onPreference={appearance.setPreference} countPlacement={countPlacement} onCountPlacement={setCountPlacement}>
-        <SoundSettings sound={sound} />
-        {pomodoro.view && (
+        {capabilities.sound && <SoundSettings sound={sound} />}
+        {capabilities.pomodoro && pomodoro.view && (
           <>
             <h2 className="settings-heading" id="settings-pomodoro">Pomodoro</h2>
             <p className="settings-hint">Focus and break lengths and Silent notifications are on the Pomodoro page.</p>
@@ -1850,9 +1860,11 @@ export default function App() {
         )}
       </SettingsView>
       <RemovedView hidden={workspace !== "removed"} refreshKey={removedKey} onRestored={restored} />
-      <PomodoroPage hidden={workspace !== "pomodoro"} refreshKey={pomodoroPageKey} pomodoro={pomodoro}
-        lists={lists} knownTitles={taskTitles}
-        onOpenTask={(taskId) => showTaskAlone(taskId, "pomodoro")} />
+      {capabilities.pomodoro && (
+        <PomodoroPage hidden={workspace !== "pomodoro"} refreshKey={pomodoroPageKey} pomodoro={pomodoro}
+          lists={lists} knownTitles={taskTitles}
+          onOpenTask={(taskId) => showTaskAlone(taskId, "pomodoro")} />
+      )}
       <ApprovalsView hidden={workspace !== "approvals"} refreshKey={approvals.count}
         onDecided={bulkDecided} />
       {notesOpened && (

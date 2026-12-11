@@ -1,5 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { transport, type UnlistenFn } from "./transport";
 
 /** Sent by the desktop shell on Cmd+Q or when the window is closed; the payload numbers the request. */
 export const QUIT_REQUESTED = "tasknotes://quit-requested";
@@ -19,10 +18,10 @@ export function saveBeforeQuit(save: () => Promise<boolean>): () => void {
  * save, the app stays open and `onHeldBack` brings that work into view.
  */
 export function listenForQuit(onHeldBack: () => void): Promise<UnlistenFn> {
-  return listen<number>(QUIT_REQUESTED, async ({ payload: ticket }) => {
+  return transport.listen<number>(QUIT_REQUESTED, async ({ payload: ticket }) => {
     let proceed = true;
     for (const save of savers) proceed = (await save()) && proceed;
     if (!proceed) onHeldBack();
-    await invoke("quit_ready", { ticket, proceed });
+    await transport.call("quit_ready", { ticket, proceed });
   });
 }

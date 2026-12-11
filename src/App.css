@@ -3543,3 +3543,77 @@ button.pomo-task[aria-expanded="true"] {
 .settings-pomodoro-open {
   margin: 8px 0 0 10px;
 }
+
+/* Signed out (batch 6, Ticket 03): the window holds only the way in. */
+.sign-in {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background: var(--bg);
+}
+.sign-in-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  width: min(360px, calc(100vw - 48px));
+}
+.sign-in-card h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.sign-in-card p {
+  margin: 0;
+}
+.sign-in-card .settings-hint {
+  padding: 0;
+}
+.sign-in-waiting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The Account in Settings: a name field, Agent Keys and the move's counts. */
+.settings-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.settings-field input {
+  width: 220px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--field);
+}
+.agent-key-secret {
+  display: block;
+  margin: 6px 10px 6px 34px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--field);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.move-counts {
+  margin: 6px 10px 0 34px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.move-counts th,
+.move-counts td {
+  padding: 3px 12px 3px 0;
+  text-align: right;
+}
+.move-counts th:first-child,
+.move-counts th[scope="row"] {
+  text-align: left;
+  font-weight: 400;
+}
