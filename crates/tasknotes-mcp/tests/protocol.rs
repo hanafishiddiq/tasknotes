@@ -8,6 +8,9 @@ use serde_json::json;
 
 #[test]
 fn a_trusted_client_completes_the_handshake_and_lists_the_tools() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut server = common::Server::spawn(data.path());
     let init = server.initialize();
@@ -120,6 +123,9 @@ fn a_trusted_client_completes_the_handshake_and_lists_the_tools() {
 
 #[test]
 fn a_task_created_through_mcp_is_the_desktops_task() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut server = data.server();
     let created = server.ok(
@@ -148,6 +154,9 @@ fn a_task_created_through_mcp_is_the_desktops_task() {
 
 #[test]
 fn the_server_listens_on_no_network_port() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut server = data.server();
     server.ok("task_list", json!({}));

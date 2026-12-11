@@ -29,5 +29,6 @@ rmcp = { version = "=3.5.1", default-features = false, features = ["server", "tr
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
 
 [dev-dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"

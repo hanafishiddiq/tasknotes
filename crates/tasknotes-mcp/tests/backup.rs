@@ -25,6 +25,9 @@ fn wait_for_backups(data: &Data) -> Vec<tasknotes_core::backup::Backup> {
 
 #[test]
 fn a_trusted_server_takes_the_days_backup_without_being_called() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     data.desktop();
     let server = data.server();
@@ -35,6 +38,9 @@ fn a_trusted_server_takes_the_days_backup_without_being_called() {
 
 #[test]
 fn an_untrusted_server_backs_up_nothing_and_opens_nothing() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::untrusted();
     let mut server = data.server();
     assert!(server.silent_for(Duration::from_millis(500)));
@@ -45,6 +51,9 @@ fn an_untrusted_server_backs_up_nothing_and_opens_nothing() {
 
 #[test]
 fn a_server_opens_no_database_that_does_not_exist_yet() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut server = data.server();
     assert!(server.silent_for(Duration::from_millis(500)));
@@ -54,6 +63,9 @@ fn a_server_opens_no_database_that_does_not_exist_yet() {
 
 #[test]
 fn a_failed_backup_never_fails_a_tool() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     // A file where the backups folder belongs: every backup fails.
     data.desktop();
@@ -75,6 +87,9 @@ fn a_failed_backup_never_fails_a_tool() {
 
 #[test]
 fn a_backup_follows_soon_after_the_first_write_creates_the_database() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut server = data.server();
     server.ok("task_create", json!({"title": "Synthetic"}));
@@ -83,6 +98,9 @@ fn a_backup_follows_soon_after_the_first_write_creates_the_database() {
 
 #[test]
 fn a_backup_follows_soon_after_the_person_grants_access() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::untrusted();
     data.desktop();
     let mut server = data.server();
@@ -96,6 +114,9 @@ fn a_backup_follows_soon_after_the_person_grants_access() {
 /// so the client reads again before it changes anything.
 #[test]
 fn a_write_from_before_a_restore_is_refused_once_and_the_persons_edit_survives() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let desktop = data.desktop();
     let mut server = data.server();
@@ -138,6 +159,9 @@ fn a_write_from_before_a_restore_is_refused_once_and_the_persons_edit_survives()
 
 #[test]
 fn a_restore_does_not_open_a_private_note_to_a_running_server() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let desktop = data.desktop();
     let note = desktop
@@ -166,6 +190,9 @@ fn a_restore_does_not_open_a_private_note_to_a_running_server() {
 /// epoch a fence token. Every call is refused and nothing is written.
 #[test]
 fn every_call_is_refused_while_a_restore_runs_and_works_again_after() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let desktop = data.desktop();
     let task = desktop

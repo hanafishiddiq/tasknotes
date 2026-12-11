@@ -110,6 +110,14 @@ pub fn answer(
             ErrorData::invalid_request("Invalid Request: send one JSON-RPC message", None),
         );
     };
+    // As the local server: only JSON-RPC 2.0 is answered.
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return error_answer(
+            400,
+            Value::Null,
+            ErrorData::invalid_request("Invalid Request: jsonrpc must be \"2.0\"", None),
+        );
+    }
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         // A response or an error from the client: nothing waits for it.
         return Answer::accepted();

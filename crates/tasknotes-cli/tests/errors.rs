@@ -140,6 +140,9 @@ fn rule_refusals_use_their_own_codes() {
 
 #[test]
 fn a_newer_database_is_refused_and_left_untouched() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     cli.ok(&["task", "create", "--title", "Sort photos"]);
     rusqlite::Connection::open(cli.db())
@@ -157,6 +160,9 @@ fn a_newer_database_is_refused_and_left_untouched() {
 
 #[test]
 fn a_write_that_cannot_get_the_database_lock_fails_safely() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let task = cli.ok(&["task", "create", "--title", "Call the plumber"])["item"].clone();
     let tid = task["id"].as_str().unwrap();
@@ -197,6 +203,9 @@ fn an_argument_that_is_not_utf8_is_invalid_input() {
 
 #[test]
 fn a_refusal_whose_audit_entry_cannot_be_written_says_so_in_the_envelope() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let task = cli.ok(&["task", "create", "--title", "Return the parcel"])["item"].clone();
     let tid = task["id"].as_str().unwrap();

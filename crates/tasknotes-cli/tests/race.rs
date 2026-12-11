@@ -37,6 +37,9 @@ fn desktop_edit(store: &TaskStore, id: &str, title: &str, revision: i64) -> Resu
 
 #[test]
 fn a_cli_write_from_a_stale_revision_does_not_overwrite_a_desktop_edit() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let ui = desktop(&cli);
     let id = new_task(&ui, "Prepare the slides");
@@ -60,6 +63,9 @@ fn a_cli_write_from_a_stale_revision_does_not_overwrite_a_desktop_edit() {
 
 #[test]
 fn a_desktop_write_from_a_stale_revision_does_not_overwrite_a_cli_edit() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let ui = desktop(&cli);
     let id = new_task(&ui, "Order printer ink");
@@ -82,6 +88,9 @@ fn a_desktop_write_from_a_stale_revision_does_not_overwrite_a_cli_edit() {
 
 #[test]
 fn simultaneous_desktop_and_cli_writes_never_both_succeed() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let ui = desktop(&cli);
     let mut wins = (0, 0);

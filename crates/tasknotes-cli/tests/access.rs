@@ -7,6 +7,9 @@ use common::{Cli, error_code};
 
 #[test]
 fn an_unconfigured_cli_refuses_every_data_command_without_touching_the_database() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::untrusted();
     for args in [
         vec!["task", "list"],
@@ -22,6 +25,9 @@ fn an_unconfigured_cli_refuses_every_data_command_without_touching_the_database(
 
 #[test]
 fn access_cannot_be_granted_without_an_interactive_person() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::untrusted();
     let run = cli.run(&["access", "grant"]);
     assert_eq!(error_code(&run, 6), "not_trusted");
@@ -31,6 +37,9 @@ fn access_cannot_be_granted_without_an_interactive_person() {
 
 #[test]
 fn a_granted_cli_works_and_revoking_stops_it_again() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     assert_eq!(cli.ok(&["access", "status"])["item"]["cli"], true);
     cli.ok(&["task", "list"]);
@@ -40,6 +49,9 @@ fn a_granted_cli_works_and_revoking_stops_it_again() {
 
 #[test]
 fn a_damaged_trust_file_is_not_trust() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::untrusted();
     std::fs::write(cli.data_dir().join("ai-access.json"), "{\"cli\": \"yes\"").unwrap();
     assert_eq!(error_code(&cli.run(&["task", "list"]), 6), "not_trusted");
@@ -48,6 +60,9 @@ fn a_damaged_trust_file_is_not_trust() {
 
 #[test]
 fn a_person_at_a_terminal_who_types_allow_grants_access_privately() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     use tasknotes_cli::access::{Environment, grant};
     use tasknotes_core::ai_access::is_authorized;
     use tasknotes_core::audit::Interface;
@@ -75,6 +90,9 @@ fn a_person_at_a_terminal_who_types_allow_grants_access_privately() {
 
 #[test]
 fn mcp_access_is_granted_and_revoked_separately_from_cli_access() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     use tasknotes_cli::access::{Environment, grant};
     use tasknotes_core::ai_access::is_authorized;
     use tasknotes_core::audit::Interface;

@@ -346,6 +346,15 @@ fn what_is_not_one_json_rpc_request_is_answered_without_running_anything() {
         ),
         (400, -32600)
     );
+    // Not JSON-RPC 2.0, as the local server refuses it.
+    let not_2_0 = account.post(&[], &json!({"id": 99, "method": "tools/list"}));
+    assert_eq!(
+        (
+            not_2_0.status,
+            error_code(&serde_json::from_str(&not_2_0.body).unwrap())
+        ),
+        (400, -32600)
+    );
     let bad_id = account.post(
         &[],
         &json!({"jsonrpc": "2.0", "id": {"x": 1}, "method": "tools/list"}),

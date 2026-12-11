@@ -65,9 +65,9 @@ impl CliError {
             "not_found" => 3,
             "revision_conflict" | "stale_preview" | "database_restored" => 4,
             "removed" | "name_conflict" | "invalid_transition" | "unchanged" | "desktop_only"
-            | "needs_approval" | "invalid_backup" => 5,
-            "not_trusted" => 6,
-            "storage_unavailable" | "unsupported_schema" => 7,
+            | "needs_approval" | "invalid_backup" | "uses_agent_key" => 5,
+            "not_trusted" | "not_signed_in" => 6,
+            "storage_unavailable" | "unsupported_schema" | "not_configured" => 7,
             _ => 1,
         }
     }

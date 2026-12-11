@@ -22,6 +22,13 @@ pub struct Environment {
     pub home: Option<OsString>,
     pub xdg_data_home: Option<OsString>,
     pub stdin_is_terminal: bool,
+    /// `TASKNOTES_AGENT_KEY`: with it, the Account is used (batch 6).
+    pub agent_key: Option<OsString>,
+    /// `TASKNOTES_URL`: the Account's address.
+    pub url: Option<OsString>,
+    /// Whether to look for an Agent Key in the system keychain too (the
+    /// real programs do; tests never touch the keychain).
+    pub keychain: bool,
 }
 
 /// `--data-dir`, else `TASKNOTES_DATA_DIR`, else the directory the desktop
