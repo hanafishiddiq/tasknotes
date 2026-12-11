@@ -97,6 +97,7 @@ mod custom_order;
 pub mod db;
 pub mod directory;
 pub mod export;
+pub mod limits;
 pub mod links;
 mod manual_order;
 pub mod note_folders;

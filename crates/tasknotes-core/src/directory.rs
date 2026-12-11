@@ -21,6 +21,14 @@
 //!   kept only as SHA-256, named uniquely within their Account, listed with
 //!   their last use, and refused at once when revoked.
 //!
+//! - The Operator (ADR 0017) sets the Sign-up Limit and each Account's
+//!   quota, and erases an Account when its owner asks: first its sessions,
+//!   keys and sign-in go ([`Directory::begin_account_deletion`], once the
+//!   Account's email is typed), then, once its data is erased, the Account
+//!   itself ([`Directory::finish_account_deletion`]). Each of these is
+//!   kept in the Operator log, which holds counts and ids, never content
+//!   or an address.
+//!
 //! No Task, List or Note is ever here: the Directory knows people, not
 //! their content.
 
@@ -33,6 +41,8 @@ use crate::db::{Connection, OptionalExtension, Transaction, params};
 pub const SESSION_DAYS: i64 = 30;
 /// Each Account's storage quota until the Operator changes it: 1 GB.
 pub const DEFAULT_QUOTA_BYTES: i64 = 1024 * 1024 * 1024;
+/// The largest quota the Operator may set: 1 TB.
+pub const MAX_QUOTA_BYTES: i64 = 1024 * 1024 * 1024 * 1024;
 /// The Sign-up Limit of a new Directory: only the Operator, until a client
 /// can use an Account (ADR 0017).
 pub const FIRST_SIGNUP_LIMIT: u32 = 1;
@@ -63,6 +73,14 @@ pub enum DirectoryError {
     InvalidKeyName,
     #[error("No such Agent Key")]
     NoSuchKey,
+    #[error("A quota is a whole number of bytes, up to 1 TB")]
+    InvalidQuota,
+    #[error("Type the Account's email exactly to delete it")]
+    ConfirmationMismatch,
+    #[error("This Account is being deleted")]
+    AccountDeleting,
+    #[error("This Account's deletion has not been started")]
+    DeletionNotStarted,
     #[error("The Directory could not be read or written")]
     Storage(#[from] crate::db::Error),
     #[error("No secure random numbers are available")]
@@ -75,9 +93,13 @@ impl DirectoryError {
         match self {
             Self::EmailNotVerified => "email_not_verified",
             Self::SignInExpired => "sign_in_expired",
-            Self::InvalidDisplayName | Self::InvalidDeviceSignIn | Self::InvalidKeyName => {
-                "invalid_input"
-            }
+            Self::InvalidDisplayName
+            | Self::InvalidDeviceSignIn
+            | Self::InvalidKeyName
+            | Self::InvalidQuota
+            | Self::ConfirmationMismatch
+            | Self::DeletionNotStarted => "invalid_input",
+            Self::AccountDeleting => "account_deleting",
             Self::NoSuchAccount | Self::NoSuchKey => "not_found",
             Self::Storage(_) | Self::Random => "storage_unavailable",
         }
@@ -105,6 +127,38 @@ pub struct AccountInfo {
     pub created_at: i64,
     pub last_active_at: i64,
     pub quota_bytes: i64,
+    /// Set once the Operator has started erasing the Account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleting_at: Option<i64>,
+}
+
+/// What erasing an Account would take with it, as the Operator sees it
+/// before confirming; the Account's own data is counted by its Durable
+/// Object. No content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletionPreview {
+    pub account: AccountInfo,
+    pub sessions: i64,
+    pub agent_keys: i64,
+}
+
+/// What was erased with an Account, kept in the Operator log: counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Erased {
+    pub database_bytes: i64,
+    pub images: i64,
+    pub image_bytes: i64,
+    pub snapshots: i64,
+}
+
+/// One entry of the Operator log: what the Operator changed, with ids and
+/// counts, never an address or content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorLogEntry {
+    pub at: i64,
+    pub action: String,
+    pub account_id: Option<String>,
+    pub detail: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +230,9 @@ impl SessionKind {
 pub struct Session {
     pub account_id: String,
     pub kind: SessionKind,
+    /// The Account's quota, so its writes can be checked without asking
+    /// again.
+    pub quota_bytes: i64,
 }
 
 /// What one Google sign-in carries from its start to Google's answer.
@@ -224,6 +281,7 @@ pub struct AgentKeyUse {
     pub account_id: String,
     pub key_id: String,
     pub name: String,
+    pub quota_bytes: i64,
 }
 
 pub struct Directory {
@@ -259,14 +317,17 @@ impl Directory {
         }
         let email = who.email.trim().to_lowercase();
         self.conn.write_transaction(|tx| {
-            let known: Option<String> = tx
+            let known: Option<(String, Option<i64>)> = tx
                 .query_row(
-                    "SELECT id FROM accounts WHERE google_subject = ?1",
+                    "SELECT id, deleting_at FROM accounts WHERE google_subject = ?1",
                     params![who.subject],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if let Some(id) = known {
+            if let Some((_, Some(_))) = known {
+                return Err(DirectoryError::AccountDeleting);
+            }
+            if let Some((id, None)) = known {
                 tx.execute(
                     "UPDATE accounts SET email = ?2, last_active_at = ?3 WHERE id = ?1",
                     params![id, email, now],
@@ -342,14 +403,144 @@ impl Directory {
         self.conn.write_transaction(signup_limit_in)
     }
 
-    pub fn set_signup_limit(&self, limit: Option<u32>) -> Result<(), DirectoryError> {
+    /// The Operator sets the Sign-up Limit; `None` removes it.
+    pub fn set_signup_limit(&self, limit: Option<u32>, now: i64) -> Result<(), DirectoryError> {
         self.conn.write_transaction(|tx| {
+            let before = signup_limit_in(tx)?;
             tx.execute(
                 "UPDATE directory_meta SET signup_limit = ?1 WHERE id = 1",
                 params![limit.map(i64::from)],
             )?;
-            Ok(())
+            log(
+                tx,
+                now,
+                "signup_limit_set",
+                None,
+                serde_json::json!({"from": before, "to": limit}),
+            )
         })
+    }
+
+    /// The Operator sets an Account's quota, in bytes. Nothing stored is
+    /// touched: only later writes are checked against it.
+    pub fn set_quota(&self, id: &str, bytes: i64, now: i64) -> Result<AccountInfo, DirectoryError> {
+        if !(0..=MAX_QUOTA_BYTES).contains(&bytes) {
+            return Err(DirectoryError::InvalidQuota);
+        }
+        self.conn.write_transaction(|tx| {
+            let before = account_in(tx, id)?;
+            tx.execute(
+                "UPDATE accounts SET quota_bytes = ?2 WHERE id = ?1",
+                params![id, bytes],
+            )?;
+            log(
+                tx,
+                now,
+                "quota_set",
+                Some(id),
+                serde_json::json!({"from": before.quota_bytes, "to": bytes}),
+            )?;
+            account_in(tx, id)
+        })
+    }
+
+    /// What erasing the Account would take from the Directory.
+    pub fn deletion_preview(&self, id: &str) -> Result<DeletionPreview, DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            let account = account_in(tx, id)?;
+            let count = |sql: &str| -> Result<i64, DirectoryError> {
+                Ok(tx.query_row(sql, params![id], |row| row.get(0))?)
+            };
+            Ok(DeletionPreview {
+                account,
+                sessions: count("SELECT count(*) FROM sessions WHERE account_id = ?1")?,
+                agent_keys: count(
+                    "SELECT count(*) FROM agent_keys WHERE account_id = ?1 AND revoked_at IS NULL",
+                )?,
+            })
+        })
+    }
+
+    /// Starts erasing an Account, once its email is typed exactly (case
+    /// and outer spaces aside). Its sessions, desktop codes and Agent Keys
+    /// go at once, so nothing reaches its data any more, and its Google
+    /// account cannot sign in until the deletion is finished. Started
+    /// again, it changes nothing more: an unfinished deletion is retried.
+    pub fn begin_account_deletion(
+        &self,
+        id: &str,
+        typed_email: &str,
+        now: i64,
+    ) -> Result<AccountInfo, DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            let account = account_in(tx, id)?;
+            if typed_email.trim().to_lowercase() != account.email {
+                return Err(DirectoryError::ConfirmationMismatch);
+            }
+            if account.deleting_at.is_some() {
+                return Ok(account);
+            }
+            let sessions = tx.execute("DELETE FROM sessions WHERE account_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM device_codes WHERE account_id = ?1",
+                params![id],
+            )?;
+            let keys = tx.execute("DELETE FROM agent_keys WHERE account_id = ?1", params![id])?;
+            tx.execute(
+                "UPDATE accounts SET deleting_at = ?2 WHERE id = ?1",
+                params![id, now],
+            )?;
+            log(
+                tx,
+                now,
+                "account_deletion_started",
+                Some(id),
+                serde_json::json!({"sessions": sessions, "agent_keys": keys}),
+            )?;
+            account_in(tx, id)
+        })
+    }
+
+    /// Ends an Account's deletion once its data is erased: the Account
+    /// goes, and the Operator log keeps what was erased, in counts.
+    pub fn finish_account_deletion(
+        &self,
+        id: &str,
+        erased: &Erased,
+        now: i64,
+    ) -> Result<(), DirectoryError> {
+        self.conn.write_transaction(|tx| {
+            if account_in(tx, id)?.deleting_at.is_none() {
+                return Err(DirectoryError::DeletionNotStarted);
+            }
+            tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+            log(
+                tx,
+                now,
+                "account_deleted",
+                Some(id),
+                serde_json::to_value(erased).unwrap_or_default(),
+            )
+        })
+    }
+
+    /// The Operator log, newest first.
+    pub fn operator_log(&self, limit: u32) -> Result<Vec<OperatorLogEntry>, DirectoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT at, action, account_id, detail FROM operator_log
+             ORDER BY id DESC LIMIT ?1",
+        )?;
+        Ok(stmt
+            .query_map(params![i64::from(limit)], |row| {
+                let detail: String = row.get(3)?;
+                Ok(OperatorLogEntry {
+                    at: row.get(0)?,
+                    action: row.get(1)?,
+                    account_id: row.get(2)?,
+                    detail: serde_json::from_str(&detail).unwrap_or_default(),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Oldest first.
@@ -480,8 +671,9 @@ impl Directory {
             let token_hash = hash(token);
             let found = tx
                 .query_row(
-                    "SELECT account_id, kind, used_at, expires_at FROM sessions
-                     WHERE token_hash = ?1",
+                    "SELECT s.account_id, s.kind, s.used_at, s.expires_at, a.quota_bytes
+                     FROM sessions s JOIN accounts a ON a.id = s.account_id
+                     WHERE s.token_hash = ?1 AND a.deleting_at IS NULL",
                     params![token_hash],
                     |row| {
                         Ok((
@@ -489,11 +681,12 @@ impl Directory {
                             row.get::<_, String>(1)?,
                             row.get::<_, i64>(2)?,
                             row.get::<_, i64>(3)?,
+                            row.get::<_, i64>(4)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((account_id, kind, used_at, expires_at)) = found else {
+            let Some((account_id, kind, used_at, expires_at, quota_bytes)) = found else {
                 return Ok(None);
             };
             if now > expires_at {
@@ -516,6 +709,7 @@ impl Directory {
             Ok(Some(Session {
                 account_id,
                 kind: SessionKind::parse(&kind),
+                quota_bytes,
             }))
         })
     }
@@ -669,8 +863,9 @@ impl Directory {
         self.conn.write_transaction(|tx| {
             let found = tx
                 .query_row(
-                    "SELECT id, account_id, name, last_used_at FROM agent_keys
-                     WHERE key_hash = ?1 AND revoked_at IS NULL",
+                    "SELECT k.id, k.account_id, k.name, k.last_used_at, a.quota_bytes
+                     FROM agent_keys k JOIN accounts a ON a.id = k.account_id
+                     WHERE k.key_hash = ?1 AND k.revoked_at IS NULL AND a.deleting_at IS NULL",
                     params![hash(secret)],
                     |row| {
                         Ok((
@@ -678,11 +873,12 @@ impl Directory {
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
                             row.get::<_, Option<i64>>(3)?,
+                            row.get::<_, i64>(4)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((key_id, account_id, name, last_used_at)) = found else {
+            let Some((key_id, account_id, name, last_used_at, quota_bytes)) = found else {
                 return Ok(None);
             };
             if last_used_at.is_none_or(|used| now - used >= TOUCH_MS) {
@@ -695,6 +891,7 @@ impl Directory {
                 account_id,
                 key_id,
                 name,
+                quota_bytes,
             }))
         })
     }
@@ -748,7 +945,8 @@ fn migrate(tx: &Transaction) -> Result<(), DirectoryError> {
              time_zone TEXT CHECK (time_zone IS NULL OR length(time_zone) BETWEEN 1 AND 64),
              created_at INTEGER NOT NULL,
              last_active_at INTEGER NOT NULL,
-             quota_bytes INTEGER NOT NULL CHECK (quota_bytes >= 0)
+             quota_bytes INTEGER NOT NULL CHECK (quota_bytes >= 0),
+             deleting_at INTEGER
          );
          CREATE TABLE waitlist (
              email TEXT PRIMARY KEY CHECK (length(email) BETWEEN 3 AND 320),
@@ -787,7 +985,15 @@ fn migrate(tx: &Transaction) -> Result<(), DirectoryError> {
              revoked_at INTEGER
          );
          CREATE UNIQUE INDEX agent_keys_live_name ON agent_keys(account_id, name)
-             WHERE revoked_at IS NULL;",
+             WHERE revoked_at IS NULL;
+         CREATE TABLE operator_log (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             at INTEGER NOT NULL,
+             action TEXT NOT NULL CHECK (action IN ('signup_limit_set', 'quota_set',
+                 'account_deletion_started', 'account_deleted')),
+             account_id TEXT,
+             detail TEXT NOT NULL CHECK (json_valid(detail))
+         );",
     )?;
     tx.execute(
         "INSERT INTO directory_meta (id, version, signup_limit) VALUES (1, ?1, ?2)",
@@ -797,7 +1003,7 @@ fn migrate(tx: &Transaction) -> Result<(), DirectoryError> {
 }
 
 const ACCOUNT_COLUMNS: &str =
-    "id, email, display_name, time_zone, created_at, last_active_at, quota_bytes";
+    "id, email, display_name, time_zone, created_at, last_active_at, quota_bytes, deleting_at";
 
 fn account_row(row: &crate::db::Row) -> crate::db::Result<AccountInfo> {
     Ok(AccountInfo {
@@ -808,7 +1014,23 @@ fn account_row(row: &crate::db::Row) -> crate::db::Result<AccountInfo> {
         created_at: row.get(4)?,
         last_active_at: row.get(5)?,
         quota_bytes: row.get(6)?,
+        deleting_at: row.get(7)?,
     })
+}
+
+/// One entry of the Operator log. `detail` holds counts and ids only.
+fn log(
+    tx: &Transaction,
+    now: i64,
+    action: &str,
+    account_id: Option<&str>,
+    detail: serde_json::Value,
+) -> Result<(), DirectoryError> {
+    tx.execute(
+        "INSERT INTO operator_log (at, action, account_id, detail) VALUES (?1, ?2, ?3, ?4)",
+        params![now, action, account_id, detail.to_string()],
+    )?;
+    Ok(())
 }
 
 fn account_in(tx: &Transaction, id: &str) -> Result<AccountInfo, DirectoryError> {

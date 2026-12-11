@@ -116,6 +116,27 @@ fn a_removed_task_takes_no_new_images_but_keeps_its_own() {
 }
 
 #[test]
+fn every_image_counts_toward_the_quota_a_removed_tasks_too() {
+    let dir = TestDb::new();
+    let store = store_at(&dir);
+    assert_eq!(store.task_image_bytes().unwrap(), 0);
+    let shelf = task(&store);
+    add(&store, &shelf, "image/png", PNG).unwrap();
+    add(&store, &shelf, "image/jpeg", JPEG).unwrap();
+    store
+        .set_task_removed(SetRemoved {
+            id: shelf.id.clone(),
+            expected_revision: shelf.revision,
+            removed: true,
+        })
+        .unwrap();
+    assert_eq!(
+        store.task_image_bytes().unwrap(),
+        (PNG.len() + JPEG.len()) as i64
+    );
+}
+
+#[test]
 fn adding_an_image_is_audited() {
     let dir = TestDb::new();
     let store = store_at(&dir);

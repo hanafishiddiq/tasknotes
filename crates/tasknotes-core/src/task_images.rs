@@ -395,4 +395,14 @@ impl TaskStore {
     pub fn list_task_images(&self) -> Result<Vec<TaskImage>, TaskError> {
         list_in(&*self.connect()?)
     }
+
+    /// The bytes every image of the database takes, for the quota (ADR
+    /// 0020): Removed Tasks' images too, since nothing is deleted.
+    pub fn task_image_bytes(&self) -> Result<i64, TaskError> {
+        Ok(self.connect()?.query_row(
+            "SELECT coalesce(sum(size), 0) FROM task_images",
+            params![],
+            |row| row.get(0),
+        )?)
+    }
 }

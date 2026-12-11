@@ -7,7 +7,7 @@ mod support;
 use support::*;
 
 use tasknotes_core::directory::{
-    DeviceSignIn, DirectoryError, GoogleIdentity, SESSION_DAYS, SessionKind, SignIn,
+    DeviceSignIn, DirectoryError, Erased, GoogleIdentity, SESSION_DAYS, SessionKind, SignIn,
 };
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -96,12 +96,12 @@ fn the_sign_up_limit_starts_at_one_and_sends_everyone_past_it_to_the_waitlist_on
     ));
 
     // Raising the limit lets the next sign-in through, off the Waitlist.
-    directory.set_signup_limit(Some(2)).unwrap();
+    directory.set_signup_limit(Some(2), NOW).unwrap();
     created(directory.sign_in(&person(2), NOW + 2 * DAY).unwrap());
     assert!(directory.waitlist().unwrap().is_empty());
 
     // Removing it lets everyone through.
-    directory.set_signup_limit(None).unwrap();
+    directory.set_signup_limit(None, NOW).unwrap();
     created(directory.sign_in(&person(3), NOW).unwrap());
 }
 
@@ -109,7 +109,7 @@ fn the_sign_up_limit_starts_at_one_and_sends_everyone_past_it_to_the_waitlist_on
 fn with_ten_accounts_the_eleventh_person_is_waitlisted() {
     let db = TestDb::new();
     let directory = open_directory(&db).unwrap();
-    directory.set_signup_limit(Some(10)).unwrap();
+    directory.set_signup_limit(Some(10), NOW).unwrap();
     for n in 1..=10 {
         created(directory.sign_in(&person(n), NOW).unwrap());
     }
@@ -307,7 +307,7 @@ fn a_desktop_code_becomes_a_device_session_once_within_a_minute_for_the_app_that
 fn an_agent_key_is_shown_once_kept_as_a_hash_listed_with_its_last_use_and_revoked_at_once() {
     let db = TestDb::new();
     let directory = open_directory(&db).unwrap();
-    directory.set_signup_limit(None).unwrap();
+    directory.set_signup_limit(None, NOW).unwrap();
     let account = created(directory.sign_in(&person(1), NOW).unwrap());
     let other = created(directory.sign_in(&person(2), NOW).unwrap());
 
@@ -372,4 +372,154 @@ fn an_agent_key_is_shown_once_kept_as_a_hash_listed_with_its_last_use_and_revoke
     directory
         .create_agent_key(&account.id, "Claude on the phone", NOW + DAY)
         .unwrap();
+}
+
+#[test]
+fn the_operator_sets_the_limit_and_a_quota_and_each_change_is_logged_without_an_address() {
+    let db = TestDb::new();
+    let directory = open_directory(&db).unwrap();
+    let account = created(directory.sign_in(&person(1), NOW).unwrap());
+    directory.set_signup_limit(Some(10), NOW + 1).unwrap();
+    assert_eq!(directory.signup_limit().unwrap(), Some(10));
+
+    let changed = directory
+        .set_quota(&account.id, 5_000_000, NOW + 2)
+        .unwrap();
+    assert_eq!(changed.quota_bytes, 5_000_000);
+    for bad in [-1, 1024_i64.pow(4) + 1] {
+        assert!(
+            matches!(
+                directory.set_quota(&account.id, bad, NOW),
+                Err(DirectoryError::InvalidQuota)
+            ),
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        directory.set_quota("no-such-account", 1, NOW),
+        Err(DirectoryError::NoSuchAccount)
+    ));
+    // Every request then carries the quota, so a write is checked against
+    // it without asking the Directory again.
+    let token = directory
+        .start_session(&account.id, SessionKind::Web, NOW)
+        .unwrap();
+    let session = directory.session(&token, NOW).unwrap().unwrap();
+    assert_eq!(session.quota_bytes, 5_000_000);
+    let (_, secret) = directory
+        .create_agent_key(&account.id, "Synthetic agent", NOW)
+        .unwrap();
+    let key = directory.agent_key(&secret, NOW).unwrap().unwrap();
+    assert_eq!(key.quota_bytes, 5_000_000);
+
+    let log = directory.operator_log(10).unwrap();
+    let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["quota_set", "signup_limit_set"]);
+    assert_eq!(log[0].account_id.as_deref(), Some(account.id.as_str()));
+    assert_eq!(
+        log[0].detail,
+        serde_json::json!({"from": 1024 * 1024 * 1024, "to": 5_000_000})
+    );
+    assert_eq!(log[1].detail, serde_json::json!({"from": 1, "to": 10}));
+    assert!(!format!("{log:?}").contains("example.test"));
+}
+
+#[test]
+fn deleting_an_account_needs_its_email_cuts_every_door_at_once_and_logs_only_counts() {
+    let db = TestDb::new();
+    let directory = open_directory(&db).unwrap();
+    directory.set_signup_limit(None, NOW).unwrap();
+    let account = created(directory.sign_in(&person(1), NOW).unwrap());
+    let other = created(directory.sign_in(&person(2), NOW).unwrap());
+    let web = directory
+        .start_session(&account.id, SessionKind::Web, NOW)
+        .unwrap();
+    directory
+        .start_session(&account.id, SessionKind::Device, NOW)
+        .unwrap();
+    let (_, secret) = directory
+        .create_agent_key(&account.id, "Synthetic agent", NOW)
+        .unwrap();
+    let kept = directory
+        .start_session(&other.id, SessionKind::Web, NOW)
+        .unwrap();
+
+    let preview = directory.deletion_preview(&account.id).unwrap();
+    assert_eq!(preview.account.email, "person1@example.test");
+    assert_eq!((preview.sessions, preview.agent_keys), (2, 1));
+
+    // The email must be typed exactly; nothing changes otherwise.
+    for typed in ["", "person2@example.test", "person1@example"] {
+        assert!(
+            matches!(
+                directory.begin_account_deletion(&account.id, typed, NOW),
+                Err(DirectoryError::ConfirmationMismatch)
+            ),
+            "{typed:?}"
+        );
+    }
+    assert!(directory.session(&web, NOW).unwrap().is_some());
+    // Finishing first is refused: the data must be erased in between.
+    assert!(matches!(
+        directory.finish_account_deletion(&account.id, &Erased::default(), NOW),
+        Err(DirectoryError::DeletionNotStarted)
+    ));
+
+    let deleting = directory
+        .begin_account_deletion(&account.id, "  Person1@Example.test ", NOW + 1)
+        .unwrap();
+    assert_eq!(deleting.deleting_at, Some(NOW + 1));
+    // No session, key or sign-in reaches it any more.
+    assert!(directory.session(&web, NOW + 2).unwrap().is_none());
+    assert!(directory.agent_key(&secret, NOW + 2).unwrap().is_none());
+    assert!(matches!(
+        directory.sign_in(&person(1), NOW + 2),
+        Err(DirectoryError::AccountDeleting)
+    ));
+    // Started again (an erase that failed half way), it changes nothing.
+    let again = directory
+        .begin_account_deletion(&account.id, "person1@example.test", NOW + 3)
+        .unwrap();
+    assert_eq!(again.deleting_at, Some(NOW + 1));
+    // Another Account keeps going.
+    assert!(directory.session(&kept, NOW + 2).unwrap().is_some());
+
+    let erased = Erased {
+        database_bytes: 4096,
+        images: 2,
+        image_bytes: 3000,
+        snapshots: 1,
+    };
+    directory
+        .finish_account_deletion(&account.id, &erased, NOW + 4)
+        .unwrap();
+    assert!(matches!(
+        directory.account(&account.id),
+        Err(DirectoryError::NoSuchAccount)
+    ));
+    assert_eq!(directory.accounts().unwrap().len(), 1);
+
+    let log = directory.operator_log(10).unwrap();
+    let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "account_deleted",
+            "account_deletion_started",
+            "signup_limit_set"
+        ]
+    );
+    assert_eq!(
+        log[0].detail,
+        serde_json::json!({"database_bytes": 4096, "images": 2, "image_bytes": 3000, "snapshots": 1})
+    );
+    assert_eq!(
+        log[1].detail,
+        serde_json::json!({"sessions": 2, "agent_keys": 1})
+    );
+    assert!(!format!("{log:?}").contains("example.test"));
+
+    // The same Google account may sign up again: a new, empty Account.
+    let fresh = created(directory.sign_in(&person(1), NOW + 5).unwrap());
+    assert_ne!(fresh.id, account.id);
 }
