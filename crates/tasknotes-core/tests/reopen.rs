@@ -6,7 +6,8 @@
 //! schema changes; without such an entry the earlier rule stands. Synthetic
 //! data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::audit::Interface;
 use tasknotes_core::bulk::{BulkAction, StatusTarget};
@@ -14,8 +15,8 @@ use tasknotes_core::tasks::{
     ChangeTask, CreateTask, RecordProgress, Task, TaskError, TaskStore, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -55,8 +56,8 @@ fn state(task: &Task) -> (WorkStatus, u8, Option<WorkStatus>) {
 
 #[test]
 fn a_task_completed_from_ready_reopens_to_ready_at_zero() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ready = task(&store, "Synthetic never started");
     assert_eq!(ready.completed_from, None);
 
@@ -116,8 +117,8 @@ fn a_task_completed_from_ready_reopens_to_ready_at_zero() {
 
 #[test]
 fn a_task_completed_from_in_progress_reopens_to_its_previous_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = apply(&store, &task(&store, "Synthetic forty"), progress(40)).unwrap();
     let done = apply(&store, &started, status(WorkStatus::Completed)).unwrap();
     assert_eq!(
@@ -148,8 +149,7 @@ fn a_task_completed_from_in_progress_reopens_to_its_previous_progress() {
 
 #[test]
 fn every_way_of_completing_names_the_status_it_completed_from() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let store = store_at(&path);
 
     // Progress 100% from Ready, and from In Progress.
@@ -190,7 +190,7 @@ fn every_way_of_completing_names_the_status_it_completed_from() {
     assert_eq!(state(&reopened), (WorkStatus::Ready, 0, None));
 
     // A bulk status change, approved in the desktop.
-    let ai = TaskStore::open_as(&path, Interface::Mcp).unwrap();
+    let ai = open_as(&path, Interface::Mcp).unwrap();
     let a = task(&ai, "Synthetic bulk ready");
     let b = apply(&ai, &task(&ai, "Synthetic bulk started"), progress(20)).unwrap();
     let requested = ai
@@ -231,8 +231,8 @@ fn every_way_of_completing_names_the_status_it_completed_from() {
 
 #[test]
 fn wont_do_and_a_later_real_completion_keep_the_status_before_the_task_was_done() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ready = task(&store, "Synthetic set aside");
     let aside = apply(
         &store,
@@ -259,8 +259,8 @@ fn wont_do_and_a_later_real_completion_keep_the_status_before_the_task_was_done(
 
 #[test]
 fn a_stale_revision_cannot_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let done = apply(
         &store,
         &task(&store, "Synthetic stale"),
@@ -282,14 +282,15 @@ fn a_stale_revision_cannot_reopen() {
     assert_eq!(state(&reopened), (WorkStatus::Ready, 0, None));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// A Task completed before Progress Entries existed (schema v2) has no entry
 /// to read: the earlier rule stands, so it counts as started.
 #[test]
 fn a_task_completed_before_progress_history_keeps_the_earlier_rule() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
+    let path = TestDb::new();
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE tasks (
                  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,

@@ -2,6 +2,12 @@
 //! Every test works in its own temporary data directory with synthetic data;
 //! nothing here can reach a real Tasknotes database.
 
+// Native only: file Backups stay native until Snapshots replace them (ADR 0020).
+#![cfg(not(target_arch = "wasm32"))]
+
+mod support;
+use support::BEFORE_V29;
+
 use std::path::PathBuf;
 
 use tasknotes_core::audit::{AuditAction, AuditEntry, Interface};
@@ -309,7 +315,7 @@ fn a_file_that_is_not_a_tasknotes_database_or_is_newer_is_refused() {
             Contents::NewerSchema => {
                 rusqlite::Connection::open(&path)
                     .unwrap()
-                    .execute_batch("PRAGMA user_version = 99;")
+                    .execute_batch("UPDATE schema_meta SET version = 99; PRAGMA user_version = 99;")
                     .unwrap();
             }
         }
@@ -674,7 +680,10 @@ fn backups_are_private_to_the_persons_account() {
 /// deferred `transaction()` or an autocommit write on it fails), and this
 /// scan: only `begin_write` opens an IMMEDIATE transaction, and connections
 /// that bypass `connect()` are opened only by the store itself (`tasks.rs`:
-/// open, migrate, adopt) and by restore's own steps (`backup.rs`).
+/// open, migrate, adopt), by restore's own steps (`backup.rs`) and by a
+/// command (`commands.rs`). A command's connection is the one `connect()`
+/// then hands out (pinned); its writes still start in `begin_write`, which
+/// checks the epoch under the lock, and run inside that one transaction.
 #[test]
 fn every_write_transaction_checks_the_restore_epoch() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -682,6 +691,10 @@ fn every_write_transaction_checks_the_restore_epoch() {
     let mut raw = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(src).unwrap() {
         let path = entry.unwrap().path();
+        // `src/db/` is the storage seam itself, which only wraps these calls.
+        if path.is_dir() {
+            continue;
+        }
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&path).unwrap();
         for (line, code) in text.lines().enumerate() {
@@ -702,7 +715,7 @@ fn every_write_transaction_checks_the_restore_epoch() {
     assert!(opened[0].starts_with("tasks.rs:"), "{opened:?}");
     assert_eq!(
         raw.into_iter().collect::<Vec<_>>(),
-        ["backup.rs", "tasks.rs"],
+        ["backup.rs", "commands.rs", "tasks.rs"],
         "a connection that skips connect() skips the epoch check"
     );
 }
@@ -998,6 +1011,7 @@ fn a_backup_from_an_older_schema_is_upgraded_on_restore() {
                 "DROP TABLE pomodoro_sessions;
                  DROP TABLE retired_revisions;
                  DROP TABLE bulk_requests;
+                 ALTER TABLE audit_entries DROP COLUMN account_id;
                  ALTER TABLE audit_entries DROP COLUMN requested_by;
                  DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC); ALTER TABLE tasks DROP COLUMN difficulty; ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
                  DROP INDEX tasks_custom_order; ALTER TABLE tasks DROP COLUMN position; DROP TABLE view_sorts; ALTER TABLE tasks DROP COLUMN wont_do_from; ALTER TABLE tasks DROP COLUMN wont_do; ALTER TABLE progress_entries DROP COLUMN previous_wont_do;
@@ -1006,7 +1020,7 @@ fn a_backup_from_an_older_schema_is_upgraded_on_restore() {
                  CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
                  DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
                  {older}
-                 PRAGMA user_version = {version};"
+                 {BEFORE_V29} PRAGMA user_version = {version};"
             ))
             .unwrap();
         reseal(&fx, &backup);
@@ -1078,8 +1092,11 @@ fn a_store_cannot_open_mid_restore_and_a_stopped_restores_fence_is_lifted() {
     assert_eq!(titles(&store).len(), 2);
 }
 
-fn at(now_ms: i64, zone: TimeZone) -> Clock {
-    Clock { now_ms, zone }
+fn at(now_ms: i64, zone: &TimeZone) -> Clock {
+    Clock {
+        now_ms,
+        zone: zone.clone(),
+    }
 }
 
 /// Review finding: a Manual backup pruned the day's Daily backup and older
@@ -1152,13 +1169,13 @@ fn backup_days_follow_the_local_calendar() {
     let store = fx.desktop();
     assert!(
         store
-            .ensure_daily_backup_at(at(monday + 23 * hour + hour / 2, jakarta))
+            .ensure_daily_backup_at(at(monday + 23 * hour + hour / 2, &jakarta))
             .unwrap()
             .is_some()
     );
     assert!(
         store
-            .ensure_daily_backup_at(at(monday + DAY_MS + hour, jakarta))
+            .ensure_daily_backup_at(at(monday + DAY_MS + hour, &jakarta))
             .unwrap()
             .is_none(),
         "same local day although the UTC date changed"
@@ -1167,12 +1184,12 @@ fn backup_days_follow_the_local_calendar() {
     let fx = Fixture::new();
     let store = fx.desktop();
     let late = store
-        .ensure_daily_backup_at(at(monday + 16 * hour + hour / 2, jakarta))
+        .ensure_daily_backup_at(at(monday + 16 * hour + hour / 2, &jakarta))
         .unwrap()
         .unwrap()
         .backup;
     let early = store
-        .ensure_daily_backup_at(at(monday + 17 * hour + hour / 2, jakarta))
+        .ensure_daily_backup_at(at(monday + 17 * hour + hour / 2, &jakarta))
         .unwrap()
         .expect("a new local day although the UTC date did not change")
         .backup;

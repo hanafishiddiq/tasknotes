@@ -3,7 +3,8 @@
 //! and the notes keep a short reference to it, `![image](tasknotes-image:ID)`.
 //! An image is never deleted. Synthetic data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::task_images::{AddTaskImage, image_reference};
@@ -13,8 +14,8 @@ use tasknotes_core::tasks::{CreateTask, Task, TaskStore};
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore) -> Task {
@@ -41,8 +42,8 @@ fn add(
 
 #[test]
 fn an_image_is_kept_and_read_back_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let shelf = task(&store);
     let image = add(&store, &shelf, "image/png", PNG).unwrap();
     assert_eq!(
@@ -69,8 +70,8 @@ fn an_image_is_kept_and_read_back_whole() {
 
 #[test]
 fn only_real_images_of_the_kinds_the_window_shows_and_at_most_10_mb() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let shelf = task(&store);
     assert!(add(&store, &shelf, "image/jpeg", JPEG).is_ok());
     for (media_type, bytes) in [
@@ -92,8 +93,8 @@ fn only_real_images_of_the_kinds_the_window_shows_and_at_most_10_mb() {
 
 #[test]
 fn a_removed_task_takes_no_new_images_but_keeps_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let shelf = task(&store);
     let image = add(&store, &shelf, "image/png", PNG).unwrap();
     store
@@ -116,8 +117,8 @@ fn a_removed_task_takes_no_new_images_but_keeps_its_own() {
 
 #[test]
 fn adding_an_image_is_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let shelf = task(&store);
     let image = add(&store, &shelf, "image/png", PNG).unwrap();
     let entries = store
@@ -127,12 +128,14 @@ fn adding_an_image_is_audited() {
     assert_eq!(entries[0].action.as_str(), "task.image.add");
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn exports_carry_the_images_and_markdown_points_at_their_files() {
     use tasknotes_core::export::{ExportFormat, ExportRequest};
     use tasknotes_core::tasks::UpdateTask;
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let shelf = task(&store);
     let image = add(&store, &shelf, "image/png", PNG).unwrap();
     store
@@ -144,7 +147,7 @@ fn exports_carry_the_images_and_markdown_points_at_their_files() {
         })
         .unwrap();
 
-    let json = dir.path().join("out.json");
+    let json = dir.folder().join("out.json");
     store
         .export_data(ExportRequest {
             format: ExportFormat::Json,
@@ -158,7 +161,7 @@ fn exports_carry_the_images_and_markdown_points_at_their_files() {
     // 12 bytes of PNG in Base64.
     assert_eq!(data["task_images"][0]["data_base64"], "iVBORw0KGgoAAAAN");
 
-    let root = dir.path().join("md");
+    let root = dir.folder().join("md");
     store
         .export_data(ExportRequest {
             format: ExportFormat::Markdown,
@@ -175,12 +178,14 @@ fn exports_carry_the_images_and_markdown_points_at_their_files() {
     );
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_image_copied_into_another_tasks_notes_exports_as_its_file_too() {
     use tasknotes_core::export::{ExportFormat, ExportRequest};
     use tasknotes_core::tasks::UpdateTask;
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let first = task(&store);
     let image = add(&store, &first, "image/png", PNG).unwrap();
     let second = task(&store);
@@ -192,7 +197,7 @@ fn an_image_copied_into_another_tasks_notes_exports_as_its_file_too() {
             expected_revision: second.revision,
         })
         .unwrap();
-    let root = dir.path().join("md");
+    let root = dir.folder().join("md");
     store
         .export_data(ExportRequest {
             format: ExportFormat::Markdown,
@@ -228,8 +233,8 @@ mod new_task {
         }
     }
 
-    fn image_rows(db: &Path) -> Vec<(String, String)> {
-        let conn = rusqlite::Connection::open(db).unwrap();
+    fn image_rows(db: &TestDb) -> Vec<(String, String)> {
+        let conn = sql(db).unwrap();
         let mut statement = conn
             .prepare("SELECT id, task_id FROM task_images ORDER BY id")
             .unwrap();
@@ -262,9 +267,9 @@ mod new_task {
 
     #[test]
     fn the_task_and_its_images_are_written_together_under_the_ids_the_notes_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         let list = store
             .create_list(CreateList {
                 name: "Synthetic Shelf".into(),
@@ -286,7 +291,7 @@ mod new_task {
         assert_eq!(created.revision, 1);
         assert_eq!(created.description, description);
         assert_eq!(
-            image_rows(&db),
+            image_rows(db),
             vec![
                 (K1.to_owned(), created.id.clone()),
                 (K2.to_owned(), created.id.clone())
@@ -298,9 +303,9 @@ mod new_task {
 
     #[test]
     fn a_refused_image_creates_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         let description = format!("{}\n\n{}", image_reference(K1), image_reference(K2));
         let too_large = {
             let mut bytes = PNG.to_vec();
@@ -324,14 +329,14 @@ mod new_task {
             assert_eq!(error.code(), "invalid_input", "{error}");
         }
         assert_eq!(task_count(&store), 0);
-        assert!(image_rows(&db).is_empty());
+        assert!(image_rows(db).is_empty());
     }
 
     #[test]
     fn a_removed_list_refuses_the_task_and_keeps_no_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         let list = store
             .create_list(CreateList {
                 name: "Synthetic Gone".into(),
@@ -354,14 +359,14 @@ mod new_task {
             .is_err()
         );
         assert_eq!(task_count(&store), 0);
-        assert!(image_rows(&db).is_empty());
+        assert!(image_rows(db).is_empty());
     }
 
     #[test]
     fn a_draft_image_the_notes_no_longer_show_is_not_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         // K1 was pasted, then deleted; K3 is still there.
         let created = create(
             &store,
@@ -370,15 +375,15 @@ mod new_task {
             vec![draft(K1, "image/png", PNG), draft(K3, "image/jpeg", JPEG)],
         )
         .unwrap();
-        assert_eq!(image_rows(&db), vec![(K3.to_owned(), created.id)]);
+        assert_eq!(image_rows(db), vec![(K3.to_owned(), created.id)]);
     }
 
     #[test]
     fn a_draft_image_copied_into_another_tasks_notes_shows_there_once_added() {
         use tasknotes_core::tasks::UpdateTask;
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         let other = task(&store);
         // Copied from the draft into an open Task's notes before Add task.
         store
@@ -401,9 +406,9 @@ mod new_task {
 
     #[test]
     fn without_images_it_is_an_ordinary_new_task() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         let created = store
             .create_task_with_images(
                 CreateTask {
@@ -416,14 +421,14 @@ mod new_task {
             .unwrap();
         assert_eq!(created.title, "Synthetic plain");
         assert_eq!(created.description, "Just words");
-        assert!(image_rows(&db).is_empty());
+        assert!(image_rows(db).is_empty());
     }
 
     #[test]
     fn creating_with_images_is_audited_for_the_task_and_each_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
-        let store = store_at(&db);
+        let dir = TestDb::new();
+        let db = &dir;
+        let store = store_at(db);
         let created = create(
             &store,
             image_reference(K1),
@@ -442,8 +447,7 @@ mod new_task {
 
     #[test]
     fn an_image_id_already_kept_creates_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("t.db");
+        let db = TestDb::new();
         let store = store_at(&db);
         create(
             &store,

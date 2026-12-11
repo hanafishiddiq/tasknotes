@@ -2,11 +2,11 @@
 //! the CLI and MCP. Days are local calendar days on the clock each session
 //! started on; only Finished sessions count. Synthetic data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
-use rusqlite::Connection;
+use tasknotes_core::account_settings::SetTimeZone;
 use tasknotes_core::audit::Interface;
-use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::pomodoro::{EndedSession, HistoryRange, PomodoroTotals, SessionOutcome};
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::tasks::{
@@ -17,12 +17,11 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 /// 2026-11-10 00:00 in Jakarta (UTC+7), 2026-11-09 17:00 UTC.
 const NOV_10_JAKARTA: i64 = 1_794_243_600_000;
-const JAKARTA: TimeZone = TimeZone::Fixed { minutes: 7 * 60 };
 /// Seconds east of UTC of the Mac's clock in Jakarta.
 const JAKARTA_OFFSET: i32 = 7 * 3600;
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 /// A focus planned for `planned` minutes that started at `started_at` in
@@ -61,18 +60,28 @@ fn at_offset(started_at: i64, hours: i32) -> EndedSession {
     }
 }
 
-fn everything(zone: TimeZone) -> HistoryRange {
+fn everything() -> HistoryRange {
     HistoryRange {
         from: None,
         to: None,
-        zone,
     }
+}
+
+/// The Account's time zone: the wall clock of a session kept without one.
+fn set_zone(store: &TaskStore, name: &str) {
+    let revision = store.account_settings().unwrap().revision;
+    store
+        .set_time_zone(SetTimeZone {
+            time_zone: name.into(),
+            expected_revision: revision,
+        })
+        .unwrap();
 }
 
 #[test]
 fn a_day_counts_its_finished_sessions_and_their_planned_plus_counted_overtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // 09:00 25 min with 7:12 counted, 10:00 25 min, 11:00 stopped after 10 min.
     store
         .record_pomodoro_session(finished(NOV_10_JAKARTA + 9 * HOUR, 25, 7 * 60 + 12))
@@ -84,9 +93,7 @@ fn a_day_counts_its_finished_sessions_and_their_planned_plus_counted_overtime() 
         .record_pomodoro_session(stopped(NOV_10_JAKARTA + 11 * HOUR, 25, 10))
         .unwrap();
 
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     assert_eq!(page.next_cursor, None);
     assert_eq!(page.items.len(), 1);
     let day = &page.items[0];
@@ -139,8 +146,8 @@ fn a_day_counts_its_finished_sessions_and_their_planned_plus_counted_overtime() 
 
 #[test]
 fn a_session_stays_on_the_day_of_the_clock_it_started_on_whatever_zone_reads_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // 06:30 in Jakarta on 11-10 is still 23:30 on 11-09 in UTC and 18:30 on
     // 11-09 in New York: the person flew there afterwards.
     let early = NOV_10_JAKARTA + 6 * HOUR + 30 * MINUTE;
@@ -148,20 +155,19 @@ fn a_session_stays_on_the_day_of_the_clock_it_started_on_whatever_zone_reads_it(
         .record_pomodoro_session(finished(early, 25, 0))
         .unwrap();
     for zone in [
-        JAKARTA,
-        TimeZone::UTC,
-        TimeZone::Fixed { minutes: -5 * 60 },
-        TimeZone::Fixed { minutes: 14 * 60 },
-        TimeZone::Local,
+        "Asia/Jakarta",
+        "UTC",
+        "America/New_York",
+        "Pacific/Kiritimati",
     ] {
-        let page = store.pomodoro_history(&everything(zone), 10, None).unwrap();
+        set_zone(&store, zone);
+        let page = store.pomodoro_history(&everything(), 10, None).unwrap();
         assert_eq!(dates(&page), ["2026-11-10"], "{zone:?}");
         let session = &page.items[0].sessions[0];
         assert_eq!(session.utc_offset_seconds, JAKARTA_OFFSET, "{zone:?}");
         let one_day = HistoryRange {
             from: Some("2026-11-10".into()),
             to: Some("2026-11-10".into()),
-            zone,
         };
         let only = store.pomodoro_history(&one_day, 10, None).unwrap();
         assert_eq!(dates(&only), ["2026-11-10"], "{zone:?}");
@@ -169,13 +175,12 @@ fn a_session_stays_on_the_day_of_the_clock_it_started_on_whatever_zone_reads_it(
 }
 
 #[test]
-fn a_session_stored_before_offsets_were_kept_goes_on_the_reading_zone() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+fn a_session_stored_before_offsets_were_kept_goes_on_the_accounts_zone() {
+    let path = TestDb::new();
     let store = store_at(&path);
     // As schema v22 stored it: no offset and no time before Stop.
     let early = NOV_10_JAKARTA + 6 * HOUR + 30 * MINUTE;
-    Connection::open(&path)
+    sql(&path)
         .unwrap()
         .execute(
             "INSERT INTO pomodoro_sessions
@@ -185,7 +190,8 @@ fn a_session_stored_before_offsets_were_kept_goes_on_the_reading_zone() {
         )
         .unwrap();
     let read_in = |zone| {
-        let page = store.pomodoro_history(&everything(zone), 10, None).unwrap();
+        set_zone(&store, zone);
+        let page = store.pomodoro_history(&everything(), 10, None).unwrap();
         let day = &page.items[0];
         let session = &day.sessions[0];
         (
@@ -195,16 +201,16 @@ fn a_session_stored_before_offsets_were_kept_goes_on_the_reading_zone() {
         )
     };
     assert_eq!(
-        read_in(JAKARTA),
+        read_in("Asia/Jakarta"),
         ("2026-11-10".into(), JAKARTA_OFFSET, None)
     );
-    assert_eq!(read_in(TimeZone::UTC), ("2026-11-09".into(), 0, None));
+    assert_eq!(read_in("UTC"), ("2026-11-09".into(), 0, None));
 }
 
 #[test]
 fn a_session_that_runs_past_midnight_belongs_to_the_day_it_started() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // 23:50 on 11-10 with 9 min counted: it ends at 00:24 on 11-11.
     let late = NOV_10_JAKARTA + 23 * HOUR + 50 * MINUTE;
     store
@@ -214,9 +220,7 @@ fn a_session_that_runs_past_midnight_belongs_to_the_day_it_started() {
         .record_pomodoro_session(finished(late + HOUR, 25, 0))
         .unwrap();
 
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     let days: Vec<_> = page
         .items
         .iter()
@@ -240,11 +244,11 @@ fn dates(page: &tasknotes_core::pomodoro::PomodoroHistoryPage) -> Vec<&str> {
 
 #[test]
 fn days_come_newest_first_in_pages_that_continue_from_a_cursor() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // 11-10, 11-11, 11-13 and 11-20: days without sessions are not listed.
     one_a_day(&store, [0, 1, 3, 10]);
-    let range = everything(JAKARTA);
+    let range = everything();
 
     let first = store.pomodoro_history(&range, 3, None).unwrap();
     assert_eq!(dates(&first), ["2026-11-20", "2026-11-13", "2026-11-11"]);
@@ -261,13 +265,12 @@ fn days_come_newest_first_in_pages_that_continue_from_a_cursor() {
 
 #[test]
 fn a_range_keeps_the_days_from_its_first_to_its_last_date_both_included() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     one_a_day(&store, [0, 1, 2, 3, 4]);
     let range = |from: Option<&str>, to: Option<&str>| HistoryRange {
         from: from.map(str::to_owned),
         to: to.map(str::to_owned),
-        zone: JAKARTA,
     };
 
     let page = store
@@ -324,8 +327,8 @@ fn for_task(task: &Task, session: EndedSession) -> EndedSession {
 
 #[test]
 fn each_session_names_its_task_no_task_or_a_task_in_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let shown = task(&store, "Synthetic report", None);
     let set_aside = task(&store, "Synthetic old idea", None);
     let list = store
@@ -371,9 +374,7 @@ fn each_session_names_its_task_no_task_or_a_task_in_removed() {
         })
         .unwrap();
 
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     let tasks: Vec<_> = page.items[0]
         .sessions
         .iter()
@@ -399,8 +400,8 @@ fn each_session_names_its_task_no_task_or_a_task_in_removed() {
 
 #[test]
 fn the_day_total_is_the_sum_of_the_minutes_its_sessions_show() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // Each counts 0:40 of Overtime, shown as "25 + 1 min" like its Progress
     // Entry; 0:20 rounds to nothing ("25 min").
     for (hour, overtime) in [(9, 40), (10, 40), (11, 40), (12, 20)] {
@@ -409,7 +410,7 @@ fn the_day_total_is_the_sum_of_the_minutes_its_sessions_show() {
             .unwrap();
     }
     let day = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items
         .remove(0);
@@ -424,13 +425,13 @@ fn the_day_total_is_the_sum_of_the_minutes_its_sessions_show() {
 
 #[test]
 fn a_day_of_only_stopped_sessions_is_listed_with_nothing_counted() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     store
         .record_pomodoro_session(stopped(NOV_10_JAKARTA + 9 * HOUR, 50, 12))
         .unwrap();
     let day = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items
         .remove(0);
@@ -461,8 +462,8 @@ fn ended_early(started_at: i64, planned: i64, after_seconds: i64) -> EndedSessio
 
 #[test]
 fn a_focus_ended_early_adds_its_minutes_to_the_day_but_is_not_a_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     store
         .record_pomodoro_session(finished(NOV_10_JAKARTA + 9 * HOUR, 25, 0))
         .unwrap();
@@ -474,7 +475,7 @@ fn a_focus_ended_early_adds_its_minutes_to_the_day_but_is_not_a_session() {
         .record_pomodoro_session(stopped(NOV_10_JAKARTA + 11 * HOUR, 25, 12))
         .unwrap();
     let day = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items
         .remove(0);
@@ -493,8 +494,8 @@ fn a_focus_ended_early_adds_its_minutes_to_the_day_but_is_not_a_session() {
 
 #[test]
 fn the_all_time_totals_count_as_the_days_do() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     assert_eq!(
         store.pomodoro_totals().unwrap(),
         PomodoroTotals {
@@ -524,7 +525,7 @@ fn the_all_time_totals_count_as_the_days_do() {
         }
     );
     let days = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
+        .pomodoro_history(&everything(), 10, None)
         .unwrap()
         .items;
     assert_eq!(
@@ -533,30 +534,27 @@ fn the_all_time_totals_count_as_the_days_do() {
     );
     // Every interface may read them: sessions hold no user text.
     for interface in [Interface::Cli, Interface::Mcp] {
-        let other = TaskStore::open_as(&dir.path().join("t.db"), interface).unwrap();
+        let other = open_as(&dir, interface).unwrap();
         assert_eq!(other.pomodoro_totals().unwrap(), totals);
     }
 }
 
 #[test]
 fn an_empty_history_has_no_days() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
-    let page = store
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let dir = TestDb::new();
+    let store = store_at(&dir);
+    let page = store.pomodoro_history(&everything(), 10, None).unwrap();
     assert!(page.items.is_empty());
     assert_eq!(page.next_cursor, None);
 }
 
 #[test]
 fn impossible_dates_sizes_and_cursors_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let range = |from: &str, to: &str| HistoryRange {
         from: Some(from.into()),
         to: Some(to.into()),
-        zone: JAKARTA,
     };
     for (from, to) in [
         ("2026-02-30", "2026-03-01"),
@@ -574,13 +572,13 @@ fn impossible_dates_sizes_and_cursors_are_refused() {
     }
     for limit in [0, 101] {
         let error = store
-            .pomodoro_history(&everything(JAKARTA), limit, None)
+            .pomodoro_history(&everything(), limit, None)
             .unwrap_err();
         assert_eq!(error.code(), "invalid_input", "limit {limit}");
     }
     for cursor in ["", "2026-11-10", "p1|2026-11-31", "h1|5"] {
         let error = store
-            .pomodoro_history(&everything(JAKARTA), 10, Some(cursor))
+            .pomodoro_history(&everything(), 10, Some(cursor))
             .unwrap_err();
         assert_eq!(error.code(), "invalid_cursor", "{cursor:?}");
     }
@@ -588,22 +586,17 @@ fn impossible_dates_sizes_and_cursors_are_refused() {
 
 #[test]
 fn every_interface_reads_the_same_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
+    let path = TestDb::new();
     let desktop = store_at(&path);
     let shown = task(&desktop, "Synthetic shared", None);
     desktop
         .record_pomodoro_session(for_task(&shown, finished(NOV_10_JAKARTA + 9 * HOUR, 25, 0)))
         .unwrap();
-    let seen = desktop
-        .pomodoro_history(&everything(JAKARTA), 10, None)
-        .unwrap();
+    let seen = desktop.pomodoro_history(&everything(), 10, None).unwrap();
     for interface in [Interface::Cli, Interface::Mcp] {
-        let store = TaskStore::open_as(&path, interface).unwrap();
+        let store = open_as(&path, interface).unwrap();
         assert_eq!(
-            store
-                .pomodoro_history(&everything(JAKARTA), 10, None)
-                .unwrap(),
+            store.pomodoro_history(&everything(), 10, None).unwrap(),
             seen,
             "{interface:?}"
         );
@@ -612,8 +605,8 @@ fn every_interface_reads_the_same_history() {
 
 #[test]
 fn the_ends_of_a_range_are_local_midnights_not_utc_ones() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // 06:30 on 11-13 in Jakarta is 23:30 on 11-12 UTC.
     let early = NOV_10_JAKARTA + 3 * 24 * HOUR + 6 * HOUR + 30 * MINUTE;
     store
@@ -626,7 +619,6 @@ fn the_ends_of_a_range_are_local_midnights_not_utc_ones() {
     let one_day = |date: &str| HistoryRange {
         from: Some(date.into()),
         to: Some(date.into()),
-        zone: TimeZone::UTC,
     };
     let starts = |date| -> Vec<i64> {
         let page = store.pomodoro_history(&one_day(date), 10, None).unwrap();
@@ -651,7 +643,7 @@ fn every_page(store: &TaskStore, limit: u32) -> Vec<Vec<(String, Vec<i64>)>> {
             })
             .collect()
     };
-    let range = everything(TimeZone::UTC);
+    let range = everything();
     let whole = shape(&store.pomodoro_history(&range, 100, None).unwrap());
     let mut pages = Vec::new();
     let mut cursor = None;
@@ -671,8 +663,8 @@ fn every_page(store: &TaskStore, limit: u32) -> Vec<Vec<(String, Vec<i64>)>> {
 
 #[test]
 fn paging_never_splits_or_skips_a_day_when_the_clock_goes_back_past_midnight() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // UTC-5 with daylight saving (UTC-4) that ends on 2026-11-01 at 00:30,
     // when the clock goes back to 23:30 of 10-31: for that hour the local
     // date is a day earlier than a moment before it.
@@ -705,8 +697,8 @@ fn paging_never_splits_or_skips_a_day_when_the_clock_goes_back_past_midnight() {
 
 #[test]
 fn paging_never_misses_a_session_whose_clock_was_two_days_ahead() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // Kiritimati (UTC+14) at 00:10 on 11-13; ten minutes later the Mac is
     // set to Pago Pago (UTC-11), where it is 23:20 on 11-11; then back to
     // Kiritimati, 02:00 on 11-13. Going back in time, the date jumps two
@@ -739,8 +731,8 @@ fn paging_never_misses_a_session_whose_clock_was_two_days_ahead() {
 
 #[test]
 fn a_capped_page_keeps_whole_days_and_continues_after_the_last_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // Three sessions on 11-13, two on 11-12, one on 11-11 and on 11-10.
     for (day, count) in [(3, 3), (2, 2), (1, 1), (0, 1)] {
         for n in 0..count {
@@ -753,7 +745,7 @@ fn a_capped_page_keeps_whole_days_and_continues_after_the_last_one() {
                 .unwrap();
         }
     }
-    let range = everything(JAKARTA);
+    let range = everything();
     let page = store.pomodoro_history(&range, 10, None).unwrap();
     assert_eq!(page.clone().capped(100), page, "nothing to cut");
 

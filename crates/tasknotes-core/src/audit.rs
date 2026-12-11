@@ -5,7 +5,7 @@
 //! error code and a revision. It never holds a title, description, note or
 //! any other user text, so reading the audit log cannot leak content.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -17,6 +17,8 @@ use crate::tasks::{TaskError, TaskStore, current_millis};
 pub enum Interface {
     #[default]
     Desktop,
+    /// The website (batch 6): the person's own window in a browser.
+    Web,
     Cli,
     Mcp,
 }
@@ -27,14 +29,35 @@ impl Interface {
     /// No wildcard arm: a new interface must decide.
     pub fn may_restore(self) -> bool {
         match self {
-            Self::Desktop | Self::Cli => true,
+            Self::Desktop | Self::Web | Self::Cli => true,
             Self::Mcp => false,
         }
+    }
+
+    /// Whether this is the person's own window, on the Mac or in a browser:
+    /// it sees private Notes and decides Bulk Changes. No wildcard arm.
+    pub fn is_persons_own(self) -> bool {
+        match self {
+            Self::Desktop | Self::Web => true,
+            Self::Cli | Self::Mcp => false,
+        }
+    }
+
+    /// The person's own interfaces as an SQL list, `('desktop', 'web')`:
+    /// whose Audit Entries record a person's decisions.
+    pub(crate) fn persons_own_sql() -> String {
+        let own: Vec<String> = [Self::Desktop, Self::Web, Self::Cli, Self::Mcp]
+            .into_iter()
+            .filter(|i| i.is_persons_own())
+            .map(|i| format!("'{}'", i.as_str()))
+            .collect();
+        format!("({})", own.join(", "))
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Desktop => "desktop",
+            Self::Web => "web",
             Self::Cli => "cli",
             Self::Mcp => "mcp",
         }
@@ -43,6 +66,7 @@ impl Interface {
     pub(crate) fn from_sql(value: &str) -> Option<Self> {
         match value {
             "desktop" => Some(Self::Desktop),
+            "web" => Some(Self::Web),
             "cli" => Some(Self::Cli),
             "mcp" => Some(Self::Mcp),
             _ => None,
@@ -187,6 +211,8 @@ pub struct AuditEntry {
     /// For a change the person approved in the desktop (`interface` is
     /// then `desktop`): the AI interface that asked for it.
     pub requested_by: Option<Interface>,
+    /// The Account that acted (batch 6); `None` on a file used without one.
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -246,18 +272,21 @@ struct NewAuditEntry<'a> {
 
 /// Who an entry is recorded under: the interface, and for an approved Bulk
 /// Change the AI interface that asked for it.
-type Recorder = (Interface, Option<Interface>);
+/// Who acts: the interface, the AI interface whose request is being
+/// applied, and the signed-in Account.
+type Recorder<'a> = (Interface, Option<Interface>, Option<&'a str>);
 
 fn insert(
     conn: &Connection,
-    (interface, requested_by): Recorder,
+    (interface, requested_by, account): Recorder,
     entry: &NewAuditEntry,
 ) -> Result<(), TaskError> {
     conn.execute(
         &format!(
             "INSERT INTO audit_entries (id, created_at, interface, action, entity_id, outcome,
-                                        error_code, revision, requested_by, hidden_from_ai)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {})",
+                                        error_code, revision, requested_by, hidden_from_ai,
+                                        account_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {}, ?10)",
             crate::privacy::hidden_at_record_sql("?4", "?5")
         ),
         params![
@@ -270,21 +299,126 @@ fn insert(
             entry.error_code,
             entry.revision,
             requested_by.map(Interface::as_str),
+            account,
         ],
     )?;
     Ok(())
 }
 
+/// Schema v33 (batch 6, ADR 0017): the website is an interface, and every
+/// Audit Entry may name the Account that acted. SQLite cannot change a
+/// CHECK in place, so `audit_entries` and `bulk_requests` are rebuilt with
+/// `web` in their interface lists, keeping every row, its append number,
+/// and the table's indexes and triggers (append-only, feed).
+pub(crate) fn migrate_v33(migration: &Transaction) -> Result<(), TaskError> {
+    rebuild_with(
+        migration,
+        "audit_entries",
+        &[
+            (
+                "CHECK(interface IN ('desktop', 'cli', 'mcp'))",
+                "CHECK(interface IN ('desktop', 'web', 'cli', 'mcp'))",
+            ),
+            (
+                "CHECK(requested_by IS NULL OR requested_by IN ('cli', 'mcp'))",
+                "CHECK(requested_by IS NULL OR requested_by IN ('web', 'cli', 'mcp'))",
+            ),
+        ],
+    )?;
+    rebuild_with(
+        migration,
+        "bulk_requests",
+        &[(
+            "CHECK(requested_by IN ('desktop', 'cli', 'mcp'))",
+            "CHECK(requested_by IN ('desktop', 'web', 'cli', 'mcp'))",
+        )],
+    )?;
+    // A file set back to an older version keeps the column it gained.
+    let has_account: bool = migration.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('audit_entries')
+                       WHERE name = 'account_id')",
+        params![],
+        |row| row.get(0),
+    )?;
+    if !has_account {
+        migration.execute_batch(
+            "ALTER TABLE audit_entries ADD COLUMN account_id TEXT
+               CHECK(account_id IS NULL OR length(account_id) BETWEEN 1 AND 64);",
+        )?;
+    }
+    crate::db::set_schema_version(migration, 33)?;
+    Ok(())
+}
+
+/// Rebuilds `table` with each `(from, to)` replaced once in its definition:
+/// rows (and so append numbers) copied as they are, then its indexes and
+/// triggers made again from their own SQL. A definition that already holds
+/// `to` keeps it; one that holds neither `to` nor exactly one `from` is
+/// refused, so a schema that drifted is not guessed at.
+fn rebuild_with(
+    migration: &Transaction,
+    table: &str,
+    replacements: &[(&str, &str)],
+) -> Result<(), TaskError> {
+    let mut definition: String = migration.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![table],
+        |row| row.get(0),
+    )?;
+    let mut changed = false;
+    for (from, to) in replacements {
+        if definition.contains(to) {
+            continue;
+        }
+        changed = true;
+        if definition.matches(from).count() != 1 {
+            return Err(TaskError::InvalidCommand(format!(
+                "{table} is not the schema this upgrade expects"
+            )));
+        }
+        definition = definition.replacen(from, to, 1);
+    }
+    if !changed {
+        return Ok(());
+    }
+    let rebuilt = format!("{table}_rebuilt");
+    // From the column list on: SQLite may have quoted the name.
+    let Some(rest) = definition.find('(').map(|at| &definition[at..]) else {
+        return Err(TaskError::InvalidCommand(format!(
+            "{table} is not the schema this upgrade expects"
+        )));
+    };
+    let mut statement = migration.prepare(
+        "SELECT sql FROM sqlite_master
+         WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL
+         ORDER BY type, name",
+    )?;
+    let dependents = statement
+        .query_map(params![table], |row| row.get::<_, String>(0))?
+        .collect::<crate::db::Result<Vec<_>>>()?;
+    migration.execute_batch(&format!(
+        "CREATE TABLE {rebuilt}{rest};
+         INSERT INTO {rebuilt} SELECT * FROM {table};
+         DROP TABLE {table};
+         ALTER TABLE {rebuilt} RENAME TO {table};"
+    ))?;
+    for sql in dependents {
+        migration.execute_batch(&format!("{sql};"))?;
+    }
+    Ok(())
+}
+
 /// Record, in the data a restore brings back, that it was restored: which
-/// Backup (its id is the entity) and through which interface. No user text.
+/// Backup or Snapshot (its id is the entity) and through which interface.
+/// No user text.
 pub(crate) fn record_restore(
     conn: &Connection,
-    interface: Interface,
+    store: &TaskStore,
     backup_id: &str,
 ) -> Result<(), TaskError> {
     insert(
         conn,
-        (interface, None),
+        (store.interface(), None, store.account()),
         &NewAuditEntry {
             action: AuditAction::BackupRestore,
             entity_id: backup_id,
@@ -368,8 +502,8 @@ impl Revisioned for crate::notes::MoveNote {
 }
 
 impl TaskStore {
-    fn recorder(&self) -> Recorder {
-        (self.interface(), self.requested_by())
+    fn recorder(&self) -> Recorder<'_> {
+        (self.interface(), self.requested_by(), self.account())
     }
 
     /// Whether the CLI or an MCP client changed something after `seen`: an
@@ -379,7 +513,7 @@ impl TaskStore {
     /// `seen`, so its cost does not grow with the log. It also names the Tasks
     /// those entries created, which the window marks as new.
     pub fn outside_changes(&self, seen: Option<i64>) -> Result<OutsideChanges, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let conn = self.connect()?;
         let latest = conn.query_row(
             "SELECT coalesce(max(sequence), 0) FROM audit_entries",
@@ -513,16 +647,11 @@ impl TaskStore {
             error_code: Some(error.code()),
             revision,
         };
-        // Through `begin_write` like every write, so a refusal racing
+        // Through `write` like every write, so a refusal racing
         // a restore is either in the live data before the restore
         // fences writers (and carried into the restored data) or
         // refused, never written into data that is being replaced.
-        let recorded = self.connect().and_then(|mut conn| {
-            let tx = self.begin_write(&mut conn)?;
-            insert_rejection(&tx, self.recorder(), &entry)?;
-            tx.commit()?;
-            Ok(())
-        });
+        let recorded = self.write(|tx| insert_rejection(tx, self.recorder(), &entry));
         match recorded {
             Ok(()) => error,
             Err(_) => TaskError::AuditUnrecorded(Box::new(error)),
@@ -565,7 +694,7 @@ impl TaskStore {
         let private = self.ai_audit_filter_sql();
         let mut statement = conn.prepare(&format!(
             "SELECT id, created_at, interface, action, entity_id, outcome, error_code, revision,
-                    requested_by
+                    requested_by, account_id
              FROM audit_entries
              WHERE (?1 IS NULL OR entity_id = ?1) AND (?2 IS NULL OR sequence < ?2) {private}
              ORDER BY sequence DESC LIMIT ?3"
@@ -594,9 +723,10 @@ impl TaskStore {
                                 .ok_or_else(|| crate::tasks::invalid_db_text(8, value))?,
                         ),
                     },
+                    account_id: row.get(9)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         let next_cursor = if items.len() > limit as usize {
             items.pop();
             items.last().map(|e| format!("a2|{}", e.id))

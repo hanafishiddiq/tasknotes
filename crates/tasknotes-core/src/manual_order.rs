@@ -4,7 +4,7 @@
 //! all. Siblings keep the order of their `position`, the id settling ties;
 //! one in Removed keeps its place, so restoring it brings it back there.
 
-use rusqlite::{Connection, Transaction, params};
+use crate::db::{Connection, Transaction, params};
 
 use crate::tasks::{TaskError, WorkStatus};
 use crate::tree::Tree;
@@ -83,7 +83,7 @@ impl<'a> Siblings<'a> {
 
     /// Every sibling, in order, Removed ones in their places.
     fn rows(self, conn: &Connection) -> Result<Vec<Sibling>, TaskError> {
-        let read = |row: &rusqlite::Row<'_>| {
+        let read = |row: &crate::db::Row<'_>| {
             Ok(Sibling {
                 id: row.get(0)?,
                 position: row.get(1)?,
@@ -99,7 +99,7 @@ impl<'a> Siblings<'a> {
                     tree.table()
                 ))?
                 .query_map(params![parent_id], read)?
-                .collect::<rusqlite::Result<_>>()?,
+                .collect::<crate::db::Result<_>>()?,
             Self::Tasks { list_id, status } => conn
                 .prepare(
                     "SELECT id, position, removed_at IS NULL AND status = ?2, 0 FROM tasks
@@ -111,7 +111,7 @@ impl<'a> Siblings<'a> {
                      ORDER BY 2, 1",
                 )?
                 .query_map(params![list_id, status.as_sql()], read)?
-                .collect::<rusqlite::Result<_>>()?,
+                .collect::<crate::db::Result<_>>()?,
         };
         Ok(rows)
     }

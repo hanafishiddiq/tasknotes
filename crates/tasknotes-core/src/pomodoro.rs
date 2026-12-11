@@ -14,7 +14,7 @@
 //! the Mac's time zone changes later (travel, daylight saving), and a
 //! Stopped one keeps how long it was focused before Stop.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use crate::db::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -360,7 +360,7 @@ pub(crate) const SESSION_COLUMNS: &str = "id, task_id, started_at, planned_secon
 /// The most sessions one listing returns; a day holds far fewer.
 const MAX_LISTED: i64 = 1000;
 
-pub(crate) fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<PomodoroSession> {
+pub(crate) fn read_session(row: &crate::db::Row<'_>) -> crate::db::Result<PomodoroSession> {
     let outcome: String = row.get(5)?;
     Ok(PomodoroSession {
         id: row.get(0)?,
@@ -389,74 +389,73 @@ impl TaskStore {
         &self,
         input: EndedSession,
     ) -> Result<RecordedSession, TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         input.check()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let current: Option<Task> = match &input.task_id {
-            Some(id) => match self.get_task_in(&tx, id) {
-                Ok(task) => Some(task),
-                Err(TaskError::NotFound) => None,
-                Err(error) => return Err(error),
-            },
-            None => None,
-        };
-        let task_id = current.as_ref().map(|task| task.id.clone());
-        let id = Uuid::new_v4().to_string();
-        let session = tx.query_row(
-            &format!(
-                "INSERT INTO pomodoro_sessions
-                   (id, task_id, started_at, planned_seconds, overtime_seconds, outcome,
-                    ended_at, utc_offset_seconds, stopped_after_seconds, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 RETURNING {SESSION_COLUMNS}"
-            ),
-            params![
-                id,
-                task_id,
-                input.started_at,
-                input.planned_seconds,
-                input.overtime_seconds,
-                input.outcome.as_sql(),
-                input.ended_at,
-                input.utc_offset_seconds,
-                input.stopped_after_seconds,
-                current_millis()?
-            ],
-            read_session,
-        )?;
-        // The focus time it counts, as its Progress Entry names it; a Stopped
-        // session counts none and adds no entry.
-        let note = match input.outcome {
-            SessionOutcome::Finished => {
-                Some(progress_note(input.planned_seconds, input.overtime_seconds))
-            }
-            SessionOutcome::EndedEarly => input
-                .stopped_after_seconds
-                .map(|focused| progress_note(focused, 0)),
-            SessionOutcome::Stopped => None,
-        };
-        let task = match (current, note) {
-            (Some(task), Some(note))
-                if crate::removed::require_writable_task(&tx, &task.id).is_ok() =>
-            {
-                Some(self.apply_task_change_in(
-                    &tx,
-                    AuditAction::TaskProgress,
-                    ChangeTask {
-                        id: task.id.clone(),
-                        expected_revision: task.revision,
-                        ..ChangeTask::default()
-                    },
-                    None,
-                    note,
-                )?)
-            }
-            (other, _) => other,
-        };
-        self.audit_applied(&tx, AuditAction::PomodoroRecord, &session.id, None)?;
-        tx.commit()?;
-        Ok(RecordedSession { session, task })
+        self.write(|tx| {
+            let current: Option<Task> = match &input.task_id {
+                Some(id) => match self.get_task_in(tx, id) {
+                    Ok(task) => Some(task),
+                    Err(TaskError::NotFound) => None,
+                    Err(error) => return Err(error),
+                },
+                None => None,
+            };
+            let task_id = current.as_ref().map(|task| task.id.clone());
+            let id = Uuid::new_v4().to_string();
+            let session = tx.query_row(
+                &format!(
+                    "INSERT INTO pomodoro_sessions
+                       (id, task_id, started_at, planned_seconds, overtime_seconds, outcome,
+                        ended_at, utc_offset_seconds, stopped_after_seconds, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     RETURNING {SESSION_COLUMNS}"
+                ),
+                params![
+                    id,
+                    task_id,
+                    input.started_at,
+                    input.planned_seconds,
+                    input.overtime_seconds,
+                    input.outcome.as_sql(),
+                    input.ended_at,
+                    input.utc_offset_seconds,
+                    input.stopped_after_seconds,
+                    current_millis()?
+                ],
+                read_session,
+            )?;
+            // The focus time it counts, as its Progress Entry names it; a Stopped
+            // session counts none and adds no entry.
+            let note = match input.outcome {
+                SessionOutcome::Finished => {
+                    Some(progress_note(input.planned_seconds, input.overtime_seconds))
+                }
+                SessionOutcome::EndedEarly => input
+                    .stopped_after_seconds
+                    .map(|focused| progress_note(focused, 0)),
+                SessionOutcome::Stopped => None,
+            };
+            let task = match (current, note) {
+                (Some(task), Some(note))
+                    if crate::removed::require_writable_task(tx, &task.id).is_ok() =>
+                {
+                    Some(self.apply_task_change_in(
+                        tx,
+                        AuditAction::TaskProgress,
+                        ChangeTask {
+                            id: task.id.clone(),
+                            expected_revision: task.revision,
+                            ..ChangeTask::default()
+                        },
+                        None,
+                        note,
+                    )?)
+                }
+                (other, _) => other,
+            };
+            self.audit_applied(tx, AuditAction::PomodoroRecord, &session.id, None)?;
+            Ok(RecordedSession { session, task })
+        })
     }
 
     /// Sessions that started in `[from, to)` (Unix milliseconds), oldest

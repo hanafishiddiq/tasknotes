@@ -1,0 +1,29 @@
+# The Tasknotes Worker (batch 6, Ticket 01). Runs in `wrangler dev`
+# (Miniflare) only until the owner says "ya" to a deploy: no route, no
+# workers.dev address. Sign-in is a stub (TASKNOTES_DEV_TOKEN in a local
+# `.dev.vars`, never committed); Ticket 02 replaces it.
+name = "tasknotes"
+# The panic guard (src/entry.mjs) wraps the Rust Worker and Durable Object.
+main = "src/entry.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[build]
+# The tests add `--features panic-probe` through this variable.
+command = "worker-build --release $TASKNOTES_WORKER_BUILD_FLAGS"
+
+[[durable_objects.bindings]]
+name = "ACCOUNT"
+class_name = "Account"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Account"]
+
+# Image bytes and Snapshots (ADR 0020). In `wrangler dev` this is
+# Miniflare's local bucket on disk; nothing reaches Cloudflare until the
+# owner says "ya" to a deploy.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "tasknotes-files"

@@ -19,10 +19,10 @@
 //! link to it, recorded while that Note was excluded, even after the Note is
 //! shared again. Entries carry `hidden_from_ai`, fixed when they are written.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 
-use crate::audit::{AuditAction, Interface};
+use crate::audit::AuditAction;
 use crate::notes::{COLUMNS, Note, read_note};
 use crate::tasks::{TaskError, TaskStore};
 
@@ -87,31 +87,32 @@ pub(crate) fn shared_with_ai_sql(alias: &str) -> String {
 /// True when `entity` (an SQL expression holding an id) names an excluded
 /// Note or a link to one.
 fn about_excluded_note_sql(entity: &str) -> String {
-    about_excluded_note_in("main", entity)
+    about_excluded_note_in("main.", entity)
 }
 
-/// `about_excluded_note_sql` against the database `schema` (`main`, or one
-/// attached under that name).
-fn about_excluded_note_in(schema: &str, entity: &str) -> String {
+/// `about_excluded_note_sql` against the tables named `{prefix}notes` and
+/// `{prefix}task_note_links`: `main.`, `live.` for an attached database, or
+/// `restore_live_` for the live rows a Snapshot restore set aside.
+fn about_excluded_note_in(prefix: &str, entity: &str) -> String {
     format!(
-        "(EXISTS (SELECT 1 FROM {schema}.notes xn WHERE xn.id = {entity} AND {excluded})
-          OR EXISTS (SELECT 1 FROM {schema}.task_note_links xl
-                     JOIN {schema}.notes xn ON xn.id = xl.note_id
+        "(EXISTS (SELECT 1 FROM {prefix}notes xn WHERE xn.id = {entity} AND {excluded})
+          OR EXISTS (SELECT 1 FROM {prefix}task_note_links xl
+                     JOIN {prefix}notes xn ON xn.id = xl.note_id
                      WHERE xl.id = {entity} AND {excluded}))",
         excluded = excluded_sql("xn"),
     )
 }
 
 /// 1 when an existing Audit Entry (its `hidden_from_ai`, action and entity
-/// id given as SQL expressions) is hidden from AI right now in the database
-/// `schema`, else 0: `ai_audit_filter_sql` as one value. A restore freezes
+/// id given as SQL expressions) is hidden from AI right now in the tables
+/// named with `prefix` (see `about_excluded_note_in`), else 0: `ai_audit_filter_sql` as one value. A restore freezes
 /// it into the entries it carries over, since the Note that hides them may
 /// be missing, or shared, in the restored data.
-pub(crate) fn hidden_now_sql(schema: &str, hidden: &str, action: &str, entity: &str) -> String {
+pub(crate) fn hidden_now_sql(prefix: &str, hidden: &str, action: &str, entity: &str) -> String {
     format!(
         "CASE WHEN {hidden} = 1 OR {action} = '{privacy}' OR {about} THEN 1 ELSE 0 END",
         privacy = AuditAction::NotePrivacy.as_str(),
-        about = about_excluded_note_in(schema, entity),
+        about = about_excluded_note_in(prefix, entity),
     )
 }
 
@@ -138,7 +139,7 @@ impl TaskStore {
     /// for (whatever the person approved, the AI's request cannot reach a
     /// Note it may not see).
     pub(crate) fn hides_private(&self) -> bool {
-        self.interface() != Interface::Desktop || self.requested_by().is_some()
+        !self.interface().is_persons_own() || self.requested_by().is_some()
     }
 
     /// SQL that is true when the Note aliased `alias` may be shown to this
@@ -205,29 +206,31 @@ impl TaskStore {
     /// Only the desktop may change it: to an AI interface an excluded Note
     /// is missing, and a shared one cannot be hidden or shown by an AI.
     pub fn set_note_exclude_from_ai(&self, input: SetNoteExcludeFromAi) -> Result<Note, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        self.require_note_shown(&tx, &input.id)?;
-        if self.hides_private() {
-            return Err(TaskError::DesktopOnly);
-        }
-        let note = tx
-            .query_row(
-                &format!("UPDATE notes SET exclude_from_ai = ?1 WHERE id = ?2 RETURNING {COLUMNS}"),
-                params![input.exclude_from_ai, input.id],
-                read_note,
-            )
-            .optional()?
-            .ok_or(TaskError::NoteNotFound)?;
-        self.audit_applied(&tx, AuditAction::NotePrivacy, &note.id, note.revision)?;
-        tx.commit()?;
-        Ok(note)
+        self.write(|tx| {
+            self.require_note_shown(tx, &input.id)?;
+            if self.hides_private() {
+                return Err(TaskError::DesktopOnly);
+            }
+            let note = tx
+                .query_row(
+                    &format!(
+                        "UPDATE notes SET exclude_from_ai = ?1 WHERE id = ?2 RETURNING {COLUMNS}"
+                    ),
+                    params![input.exclude_from_ai, input.id],
+                    read_note,
+                )
+                .optional()?
+                .ok_or(TaskError::NoteNotFound)?;
+            self.audit_applied(tx, AuditAction::NotePrivacy, &note.id, note.revision)?;
+            Ok(note)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::Interface;
     use crate::notes::{CreateNote, NoteQuery, UpdateNote};
     use crate::tasks::CreateTask;
 

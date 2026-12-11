@@ -3,8 +3,8 @@
 //! is inside it without touching their own disposition, so restoring the
 //! container leaves anything Removed on its own in Removed.
 
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+use crate::db::Value;
+use crate::db::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditAction;
@@ -17,7 +17,7 @@ const HIDDEN_FOLDERS: &str = hidden_folders!();
 /// Schema v9: Removed for Notes and Note Folders (Tasks and Lists have had it
 /// since v5 and v4). Folder names stay unique among active siblings only, as
 /// List names are among active Lists. Partial indexes feed the Removed view.
-pub(crate) fn migrate_v9(migration: &rusqlite::Transaction) -> Result<(), TaskError> {
+pub(crate) fn migrate_v9(migration: &crate::db::Transaction) -> Result<(), TaskError> {
     migration.execute_batch(
         "ALTER TABLE notes ADD COLUMN removed_at INTEGER;
          ALTER TABLE note_folders ADD COLUMN removed_at INTEGER;
@@ -225,8 +225,9 @@ impl TaskStore {
         // To an AI interface an excluded Note is not in Removed either.
         let mut note = format!(" AND {}", self.note_shown_sql("n"));
         for term in &terms {
-            // A term is a quoted FTS prefix (`"word"*`); names match its bare word,
-            // which holds only letters and digits, so LIKE sees no wildcards.
+            // A term is a quoted FTS prefix (`"word"*`); names match its bare word
+            // anywhere, ASCII letters in either case, as LIKE did. Not LIKE: a
+            // Durable Object refuses a pattern over 50 bytes (ADR 0015).
             let word = bind(Value::Text(term.trim_matches(['"', '*']).to_owned()));
             let term = bind(Value::Text(term.clone()));
             task.push_str(&format!(
@@ -236,8 +237,8 @@ impl TaskStore {
             note.push_str(&format!(
                 " AND n.rowid IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH {term})"
             ));
-            list.push_str(&format!(" AND l.name LIKE '%' || {word} || '%'"));
-            folder.push_str(&format!(" AND f.name LIKE '%' || {word} || '%'"));
+            list.push_str(&format!(" AND instr(lower(l.name), lower({word})) > 0"));
+            folder.push_str(&format!(" AND instr(lower(f.name), lower({word})) > 0"));
         }
         let page_filter = match after {
             None => "1".to_owned(),
@@ -272,7 +273,7 @@ impl TaskStore {
                     in_removed_container: row.get(5)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         let next_cursor = if items.len() > limit as usize {
             items.pop();
             items
@@ -300,11 +301,10 @@ impl TaskStore {
         input: SetRemoved,
         action: AuditAction,
     ) -> Result<Task, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let changed = self.set_task_removed_in(&tx, input, action)?;
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let changed = self.set_task_removed_in(tx, input, action)?;
+            Ok(changed)
+        })
     }
 
     /// The change inside the caller's write transaction (also used by bulk
@@ -373,11 +373,10 @@ impl TaskStore {
         input: SetRemoved,
         action: AuditAction,
     ) -> Result<Note, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let changed = self.set_note_removed_in(&tx, input, action)?;
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let changed = self.set_note_removed_in(tx, input, action)?;
+            Ok(changed)
+        })
     }
 
     /// The change inside the caller's write transaction (also used by bulk

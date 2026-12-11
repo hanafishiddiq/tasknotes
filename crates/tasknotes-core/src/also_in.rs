@@ -7,7 +7,7 @@
 //! taking it out of its own List makes the oldest other List its own. Both
 //! change the Task: they name its revision and are audited.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+use crate::db::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use serde::Deserialize;
 
 use crate::audit::AuditAction;
@@ -73,7 +73,7 @@ pub(crate) fn top_of(conn: &Connection, list_id: &str) -> Result<i64, TaskError>
 
 /// Fills each Task's `also_in`: the shown Lists it is also in, oldest first.
 pub(crate) fn hydrate_also_in(conn: &Connection, tasks: &mut [Task]) -> Result<(), TaskError> {
-    for chunk in tasks.chunks_mut(500) {
+    for chunk in tasks.chunks_mut(crate::db::MAX_PARAMETERS) {
         let marks = vec!["?"; chunk.len()].join(", ");
         // A List in Removed (or inside one) shows nothing, so it is left out
         // until it is restored: never a chip, never the List it moves to.
@@ -115,24 +115,24 @@ impl TaskStore {
     /// in the place it had when it is shown there again.
     pub fn show_task_in(&self, input: ShowTaskIn) -> Result<Task, TaskError> {
         self.audited(AuditAction::TaskShowIn, input, |input| {
-            let mut conn = self.connect()?;
-            let tx = self.begin_write(&mut conn)?;
-            let task = self.task_for_write(&tx, &input)?;
-            crate::organization::require_active_list(&tx, &input.list_id)?;
-            if task.list_id.as_deref() == Some(input.list_id.as_str())
-                || task.also_in.contains(&input.list_id)
-            {
-                return Err(TaskError::TaskUnchanged);
-            }
-            let now = current_millis()?;
-            let top = top_of(&tx, &input.list_id)?;
-            tx.execute(
-                "INSERT INTO task_list_links (task_id, list_id, position, linked_at)
+            self.write(|tx| {
+                let task = self.task_for_write(tx, &input)?;
+                crate::organization::require_active_list(tx, &input.list_id)?;
+                if task.list_id.as_deref() == Some(input.list_id.as_str())
+                    || task.also_in.contains(&input.list_id)
+                {
+                    return Err(TaskError::TaskUnchanged);
+                }
+                let now = current_millis()?;
+                let top = top_of(tx, &input.list_id)?;
+                tx.execute(
+                    "INSERT INTO task_list_links (task_id, list_id, position, linked_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(task_id, list_id) DO UPDATE SET unlinked_at = NULL, linked_at = ?4",
-                params![task.id, input.list_id, top, now],
-            )?;
-            self.finish(tx, AuditAction::TaskShowIn, &input, now)
+                    params![task.id, input.list_id, top, now],
+                )?;
+                self.finish(tx, AuditAction::TaskShowIn, &input, now)
+            })
         })
     }
 
@@ -141,9 +141,8 @@ impl TaskStore {
     /// in one List only stays: Move to Removed is for that.
     pub fn hide_task_from(&self, input: ShowTaskIn) -> Result<Task, TaskError> {
         self.audited(AuditAction::TaskHideFrom, input, |input| {
-            let mut conn = self.connect()?;
-            let tx = self.begin_write(&mut conn)?;
-            let task = self.task_for_write(&tx, &input)?;
+            self.write(|tx| {
+            let task = self.task_for_write(tx, &input)?;
             let now = current_millis()?;
             if task.also_in.contains(&input.list_id) {
                 tx.execute(
@@ -159,7 +158,7 @@ impl TaskStore {
                     params![task.id, next],
                     |row| row.get(0),
                 )?;
-                forget_link(&tx, &task.id, next)?;
+                forget_link(tx, &task.id, next)?;
                 tx.execute(
                     "UPDATE tasks SET list_id = ?2, position = ?3 WHERE id = ?1",
                     params![task.id, next, position],
@@ -168,6 +167,7 @@ impl TaskStore {
                 return Err(TaskError::TaskUnchanged);
             }
             self.finish(tx, AuditAction::TaskHideFrom, &input, now)
+            })
         })
     }
 
@@ -192,7 +192,7 @@ impl TaskStore {
     /// The new revision of the Task, audited, committed and read back whole.
     fn finish(
         &self,
-        tx: Transaction,
+        tx: &Transaction,
         action: AuditAction,
         input: &ShowTaskIn,
         now: i64,
@@ -205,9 +205,8 @@ impl TaskStore {
             params![now, input.id, input.expected_revision],
             read_task,
         )?;
-        self.audit_applied(&tx, action, &updated.id, updated.revision)?;
-        crate::tasks::hydrate(&tx, std::slice::from_mut(&mut updated))?;
-        tx.commit()?;
+        self.audit_applied(tx, action, &updated.id, updated.revision)?;
+        crate::tasks::hydrate(tx, std::slice::from_mut(&mut updated))?;
         Ok(updated)
     }
 }

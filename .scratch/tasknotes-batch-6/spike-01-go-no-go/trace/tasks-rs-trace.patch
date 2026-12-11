@@ -1,0 +1,25 @@
+--- a/crates/tasknotes-core/src/tasks.rs
++++ b/crates/tasknotes-core/src/tasks.rs
+@@ -1013,9 +1013,22 @@
+ pub(crate) fn open_connection(path: &Path) -> Result<Connection, TaskError> {
+     let connection = Connection::open(path)?;
+     connection.busy_timeout(BUSY_TIMEOUT)?;
++    connection.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(spike_trace));
+     Ok(connection)
+ }
+ 
++fn spike_trace(event: rusqlite::trace::TraceEvent<'_>) {
++    use std::io::Write;
++    if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
++        if sql.starts_with("--") { return; }
++        if let Ok(path) = std::env::var("SPIKE_TRACE") {
++            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++                let line = format!("{}\n", serde_json::to_string(sql).unwrap()); let _ = f.write_all(line.as_bytes());
++            }
++        }
++    }
++}
++
+ fn database_version(connection: &Connection) -> Result<i64, TaskError> {
+     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+ }

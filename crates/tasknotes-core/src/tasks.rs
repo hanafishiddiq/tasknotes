@@ -1,10 +1,11 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{
-    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, types::Type,
-};
+use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -21,7 +22,8 @@ pub use crate::search::{TaskQuery, TaskScope, UnfinishedCounts};
 /// One stable interface for desktop commands today and CLI/MCP adapters later.
 #[derive(Debug, Clone)]
 pub struct TaskStore {
-    path: PathBuf,
+    /// A file (native) or a Durable Object's storage (ADR 0015).
+    db: crate::db::Database,
     interface: Interface,
     /// Set only while the desktop applies a Bulk Change an AI interface
     /// asked for: the person approved it, so changes are recorded under the
@@ -30,6 +32,9 @@ pub struct TaskStore {
     /// The Restore Epoch this store last saw (`backup` module). Shared by
     /// clones, so a restore made through one clone keeps the others usable.
     epoch: Arc<Mutex<String>>,
+    /// The signed-in Account acting through this store, named in every
+    /// Audit Entry it writes (batch 6). `None` on a file used without one.
+    account: Option<Arc<str>>,
 }
 
 #[derive(Debug, Error)]
@@ -144,6 +149,14 @@ pub enum TaskError {
     InvalidTaskImage,
     #[error("Image not found")]
     TaskImageNotFound,
+    #[error("This image's bytes are kept outside the database")]
+    TaskImageElsewhere,
+    #[error("An Account id is 1–64 letters, digits, '-' or '_'")]
+    InvalidAccountId,
+    #[error("A Snapshot can only be loaded into an Account that holds nothing yet")]
+    AccountNotEmpty,
+    #[error("This Snapshot is not one this version of Tasknotes can restore")]
+    SnapshotNotUsable,
     #[error("This Task is in this List only; move it to Removed instead")]
     TaskInOneListOnly,
     #[error("Invalid Note Link page cursor")]
@@ -209,6 +222,16 @@ pub enum TaskError {
         "Tasknotes data was restored from a backup since this was opened; reload Tasknotes to continue"
     )]
     DatabaseRestored,
+    #[error("This command cannot run: {0}")]
+    InvalidCommand(String),
+    #[error("That feed position does not exist")]
+    InvalidFeedPosition,
+    #[error("Unknown time zone: use an IANA name such as Asia/Jakarta")]
+    InvalidTimeZone,
+    #[error("This database's time zone {0:?} is not known to this version of Tasknotes")]
+    StoredTimeZoneUnknown(String),
+    #[error("The settings changed elsewhere; reload before saving")]
+    SettingsRevisionConflict,
     #[error("Backup not found")]
     BackupNotFound,
     #[error("This backup cannot be restored: {0}. Your current data was not changed")]
@@ -232,7 +255,7 @@ pub enum TaskError {
     #[error("Unable to open local storage: {0}")]
     Io(#[from] std::io::Error),
     #[error("Local storage failed: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[from] crate::db::Error),
     #[error("System clock is unavailable")]
     Clock,
 }
@@ -295,6 +318,10 @@ impl TaskError {
             | InvalidListCursor => "invalid_cursor",
             NotFound | ListNotFound | NoteNotFound | NoteFolderNotFound | LinkNotFound
             | SubtaskNotFound | TaskImageNotFound | BulkRequestNotFound => "not_found",
+            TaskImageElsewhere => "image_elsewhere",
+            AccountNotEmpty => "account_not_empty",
+            InvalidAccountId => "invalid_input",
+            SnapshotNotUsable => "snapshot_not_usable",
             RevisionConflict
             | NoteRevisionConflict
             | NoteFolderRevisionConflict
@@ -314,6 +341,11 @@ impl TaskError {
             NotAuthorized => "not_trusted",
             DesktopOnly | RestoreNotAllowed | PrivateExportDesktopOnly => "desktop_only",
             DatabaseRestored => "database_restored",
+            InvalidCommand(_) => "invalid_input",
+            InvalidFeedPosition => "invalid_cursor",
+            InvalidTimeZone => "invalid_input",
+            StoredTimeZoneUnknown(_) => "unsupported_schema",
+            SettingsRevisionConflict => "revision_conflict",
             BackupNotFound => "not_found",
             InvalidBackup(_) => "invalid_backup",
             ExportDestinationExists | InvalidExportDestination => "invalid_input",
@@ -595,7 +627,8 @@ pub struct UpdateTask {
 
 /// A partial title/description edit: `None` keeps the current value. The
 /// AI adapters (CLI, MCP) use it so neither re-implements the merge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PatchTask {
     pub id: String,
     pub expected_revision: i64,
@@ -791,11 +824,17 @@ pub(crate) fn checked_change(
 }
 
 pub(crate) fn current_millis() -> Result<i64, TaskError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| TaskError::Clock)?
-        .as_millis();
-    i64::try_from(millis).map_err(|_| TaskError::Clock)
+    // `SystemTime::now` panics on wasm32; a Durable Object has `Date.now()`.
+    #[cfg(target_arch = "wasm32")]
+    return Ok(js_sys::Date::now() as i64);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| TaskError::Clock)?
+            .as_millis();
+        i64::try_from(millis).map_err(|_| TaskError::Clock)
+    }
 }
 
 pub(crate) fn validated_text(
@@ -938,18 +977,14 @@ fn next_work_state(
     })
 }
 
-pub(crate) fn invalid_db_text(index: usize, value: String) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
+pub(crate) fn invalid_db_text(index: usize, value: String) -> crate::db::Error {
+    crate::db::Error::FromValueFailure {
         index,
-        Type::Text,
-        Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Unknown database value {value}"),
-        )),
-    )
+        message: format!("Unknown database value {value}"),
+    }
 }
 
-pub(crate) fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
+pub(crate) fn read_task(row: &Row<'_>) -> crate::db::Result<Task> {
     let status: String = row.get(3)?;
     let priority: String = row.get(4)?;
     let difficulty: Option<String> = row.get(DIFFICULTY_COLUMN)?;
@@ -1003,11 +1038,12 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 33;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Every connection the core opens: it waits out another process holding
 /// the database lock for up to `BUSY_TIMEOUT`.
 pub(crate) fn open_connection(path: &Path) -> Result<Connection, TaskError> {
@@ -1016,15 +1052,18 @@ pub(crate) fn open_connection(path: &Path) -> Result<Connection, TaskError> {
     Ok(connection)
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn database_version(connection: &Connection) -> Result<i64, TaskError> {
-    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    Ok(crate::db::schema_version(connection)?)
 }
 
 /// How long a process waits for another's upgrade before saying so. Longer than
 /// the upgrade of 60,000 records takes, and a stopped process can hold the lock.
+#[cfg(not(target_arch = "wasm32"))]
 const UPGRADE_WAIT: Duration = Duration::from_secs(30);
 
 /// Held for one upgrade; the operating system releases it even if the process dies.
+#[cfg(not(target_arch = "wasm32"))]
 fn lock_upgrades(database: &Path, wait: Duration) -> Result<std::fs::File, TaskError> {
     let lock = std::fs::File::options()
         .read(true)
@@ -1054,8 +1093,9 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         return Err(TaskError::UnsupportedSchema(version));
     }
 
-    connection.pragma_update(None, "foreign_keys", true)?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.enable_foreign_keys()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    connection.use_wal()?;
     if version < 2 {
         let migration = connection.transaction()?;
         if version == 0 {
@@ -1274,6 +1314,42 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), TaskError> {
         crate::search::migrate_v28(&migration)?;
         migration.commit()?;
     }
+    if version < 29 {
+        let migration = connection.transaction()?;
+        migrate_v29(&migration)?;
+        migration.commit()?;
+    }
+    if version < 30 {
+        let migration = connection.transaction()?;
+        crate::commands::migrate_v30(&migration)?;
+        migration.commit()?;
+    }
+    if version < 31 {
+        let migration = connection.transaction()?;
+        crate::account_settings::migrate_v31(&migration)?;
+        migration.commit()?;
+    }
+    if version < 32 {
+        let migration = connection.transaction()?;
+        crate::task_images::migrate_v32(&migration)?;
+        migration.commit()?;
+    }
+    if version < 33 {
+        let migration = connection.transaction()?;
+        crate::audit::migrate_v33(&migration)?;
+        migration.commit()?;
+    }
+    Ok(())
+}
+
+/// Schema v29 (batch 6, ADR 0015): the version moves into `schema_meta`,
+/// because a Durable Object refuses `PRAGMA user_version`. Files keep
+/// `user_version` in step, so an older Tasknotes still refuses a newer file.
+/// No row of the user's data changes.
+fn migrate_v29(migration: &Transaction) -> Result<(), TaskError> {
+    migration.execute_batch(crate::db::SCHEMA_META_SQL)?;
+    migration.execute("INSERT INTO schema_meta (id, version) VALUES (1, 29)", ())?;
+    crate::db::set_schema_version(migration, 29)?;
     Ok(())
 }
 
@@ -1318,6 +1394,7 @@ fn migrate_v17(migration: &Transaction) -> Result<(), TaskError> {
 
 impl TaskStore {
     /// Opens an on-disk database for the desktop interface and applies transactional, forward-only migrations.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &Path) -> Result<Self, TaskError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -1335,15 +1412,38 @@ impl TaskStore {
         migrate(&mut connection)?;
         let epoch = crate::backup::settled_epoch(path, &connection)?;
         Ok(Self {
-            path: path.to_path_buf(),
+            db: crate::db::Database::at(path),
             interface: Interface::Desktop,
             requested_by: None,
             epoch: Arc::new(Mutex::new(epoch)),
+            account: None,
+        })
+    }
+
+    /// The database of one Account: its Durable Object's `ctx.storage`
+    /// (ADR 0015). Brings the schema up to date in one transaction, so a
+    /// stopped upgrade leaves the database as it was.
+    #[cfg(target_arch = "wasm32")]
+    pub fn on_durable_object(
+        storage: wasm_bindgen::JsValue,
+        interface: Interface,
+    ) -> Result<Self, TaskError> {
+        let db = crate::db::Database::from_storage(storage);
+        let mut connection = db.connect()?;
+        db.boundary(|| migrate(&mut connection))?;
+        let epoch = crate::backup::read_epoch(&connection)?;
+        Ok(Self {
+            db,
+            interface,
+            requested_by: None,
+            epoch: Arc::new(Mutex::new(epoch)),
+            account: None,
         })
     }
 
     /// Opens the database for one official interface; its changes are
     /// recorded in Audit Entries under that interface.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_as(path: &Path, interface: Interface) -> Result<Self, TaskError> {
         Ok(Self {
             interface,
@@ -1351,8 +1451,34 @@ impl TaskStore {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn db(&self) -> &crate::db::Database {
+        &self.db
+    }
+
     pub fn interface(&self) -> Interface {
         self.interface
+    }
+
+    /// This store, acting for the signed-in Account `id`: every Audit Entry
+    /// it writes names it. The Worker sets it from the sign-in.
+    pub fn acting_account(self, id: &str) -> Result<Self, TaskError> {
+        let valid = (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !valid {
+            return Err(TaskError::InvalidAccountId);
+        }
+        Ok(Self {
+            account: Some(id.into()),
+            ..self
+        })
+    }
+
+    /// The Account acting through this store, if one signed in.
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
     }
 
     /// The AI interface whose approved Bulk Change this store is applying.
@@ -1363,25 +1489,35 @@ impl TaskStore {
     /// This desktop store, applying what `requester` asked for.
     pub(crate) fn acting_for(&self, requester: Interface) -> Self {
         Self {
-            requested_by: (requester != Interface::Desktop).then_some(requester),
+            requested_by: (!requester.is_persons_own()).then_some(requester),
             ..self.clone()
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        self.db.path()
     }
 
     /// A connection for one operation. Refuses with `DatabaseRestored` when
     /// the data was restored from a backup after this store was opened.
     /// It is read-only (`query_only`) until `begin_write` opens a checked
     /// write transaction on it, so no write can skip the Restore Epoch.
-    pub(crate) fn connect(&self) -> Result<Connection, TaskError> {
-        let connection = open_connection(&self.path)?;
-        connection.pragma_update(None, "foreign_keys", true)?;
-        connection.pragma_update(None, "query_only", true)?;
+    pub(crate) fn connect(&self) -> Result<crate::db::Conn, TaskError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pinned) = self.db.pinned() {
+            // A command's own connection, already in its write transaction.
+            self.require_current_epoch(&pinned)?;
+            return Ok(pinned);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let connection = open_connection(self.path())?;
+        #[cfg(target_arch = "wasm32")]
+        let connection = self.db.connect()?;
+        connection.enable_foreign_keys()?;
+        connection.set_query_only(true)?;
         self.require_current_epoch(&connection)?;
-        Ok(connection)
+        Ok(connection.into())
     }
 
     /// Every write transaction starts here: it takes the write lock first
@@ -1392,20 +1528,74 @@ impl TaskStore {
     /// What it does not: once a `begin_write` transaction has ended, its
     /// connection stays writable; the core drops each connection at the end
     /// of the operation and does not write on it again.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn begin_write<'c>(
         &self,
-        conn: &'c mut Connection,
+        conn: &'c Connection,
     ) -> Result<Transaction<'c>, TaskError> {
         // Taking the write lock is itself a write to a `query_only`
         // connection. If it fails, the caller returns the error and drops
         // the connection.
-        conn.pragma_update(None, "query_only", false)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        conn.set_query_only(false)?;
+        let tx = conn.transaction_with_behavior(crate::db::TransactionBehavior::Immediate)?;
         if let Err(stale) = self.require_current_epoch(&tx) {
-            tx.pragma_update(None, "query_only", true)?;
+            tx.set_query_only(true)?;
             return Err(stale);
         }
         Ok(tx)
+    }
+
+    /// Runs one write: `body` in a checked write transaction (`begin_write`)
+    /// that commits when it succeeds and rolls back when it fails. Every
+    /// change goes through here, because a Durable Object can only run a
+    /// transaction around a closure (`transactionSync`).
+    pub(crate) fn write<T>(
+        &self,
+        body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
+        let conn = self.connect()?;
+        self.write_on(&conn, body)
+    }
+
+    /// Runs `body` in a checked write transaction and always rolls it back:
+    /// what a change would do, without doing it (a Bulk Change's preview).
+    pub(crate) fn rehearse<T>(
+        &self,
+        body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
+        let conn = self.connect()?;
+        #[cfg(target_arch = "wasm32")]
+        return conn.rehearse_transaction(|tx| {
+            self.require_current_epoch(tx)?;
+            body(tx)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tx = self.begin_write(&conn)?;
+            let value = body(&tx);
+            tx.rollback()?;
+            value
+        }
+    }
+
+    /// As `write`, on a connection the caller already holds.
+    pub(crate) fn write_on<T>(
+        &self,
+        conn: &Connection,
+        body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
+    ) -> Result<T, TaskError> {
+        #[cfg(target_arch = "wasm32")]
+        return conn.write_transaction(|tx| {
+            self.require_current_epoch(tx)?;
+            body(tx)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tx = self.begin_write(conn)?;
+            let value = body(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        }
     }
 
     fn require_current_epoch(&self, conn: &Connection) -> Result<(), TaskError> {
@@ -1434,9 +1624,10 @@ impl TaskStore {
     /// caller must drop everything it read before (the desktop reloads its
     /// window), or stale revisions could be written over the restored data.
     /// While a restore is under way it is refused with `RestoreInProgress`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn adopt_restored_data(&self) -> Result<(), TaskError> {
-        let connection = open_connection(&self.path)?;
-        *self.epoch() = crate::backup::settled_epoch(&self.path, &connection)?;
+        let connection = open_connection(self.path())?;
+        *self.epoch() = crate::backup::settled_epoch(self.path(), &connection)?;
         Ok(())
     }
 
@@ -1452,11 +1643,10 @@ impl TaskStore {
     ) -> Result<Task, TaskError> {
         let (title, description) = validated_text(&input.title, &input.description)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let task = self.insert_new_task(&tx, title, description, list_id, now)?;
-        tx.commit()?;
-        Ok(task)
+        self.write(|tx| {
+            let task = self.insert_new_task(tx, title, description, list_id, now)?;
+            Ok(task)
+        })
     }
 
     /// Writes a new Ready Task, at the top of its List or Inbox, with its audit
@@ -1521,7 +1711,7 @@ impl TaskStore {
     }
 
     pub fn get_task(&self, id: &str) -> Result<Option<Task>, TaskError> {
-        read_task_with_tags(&self.connect()?, id)
+        read_task_with_tags(&*self.connect()?, id)
     }
 
     /// The Task inside the caller's transaction, or `NotFound`.
@@ -1538,26 +1728,25 @@ impl TaskStore {
     fn update_task_inner(&self, input: UpdateTask) -> Result<Task, TaskError> {
         let (title, description) = validated_text(&input.title, &input.description)?;
         let now = current_millis()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        crate::removed::require_writable_task(&tx, &input.id)?;
-        let sql = format!(
-            "UPDATE tasks SET title = ?1, description = ?2,
-              revision = revision + 1, updated_at = max(updated_at + 1, ?5)
-             WHERE id = ?3 AND revision = ?4 RETURNING {COLUMNS}"
-        );
-        let mut task = tx
-            .query_row(
-                &sql,
-                params![title, description, input.id, input.expected_revision, now],
-                read_task,
-            )
-            .optional()?
-            .ok_or(TaskError::RevisionConflict)?;
-        hydrate(&tx, std::slice::from_mut(&mut task))?;
-        self.audit_applied(&tx, AuditAction::TaskUpdate, &task.id, task.revision)?;
-        tx.commit()?;
-        Ok(task)
+        self.write(|tx| {
+            crate::removed::require_writable_task(tx, &input.id)?;
+            let sql = format!(
+                "UPDATE tasks SET title = ?1, description = ?2,
+                  revision = revision + 1, updated_at = max(updated_at + 1, ?5)
+                 WHERE id = ?3 AND revision = ?4 RETURNING {COLUMNS}"
+            );
+            let mut task = tx
+                .query_row(
+                    &sql,
+                    params![title, description, input.id, input.expected_revision, now],
+                    read_task,
+                )
+                .optional()?
+                .ok_or(TaskError::RevisionConflict)?;
+            hydrate(tx, std::slice::from_mut(&mut task))?;
+            self.audit_applied(tx, AuditAction::TaskUpdate, &task.id, task.revision)?;
+            Ok(task)
+        })
     }
 
     /// Edit only the named fields. The merge reads the current Task, but the
@@ -1618,18 +1807,14 @@ impl TaskStore {
         note: Option<String>,
     ) -> Result<Task, TaskError> {
         let note = checked_change(&input, next_step.as_deref(), note)?;
-        let mut conn = self.connect()?;
-        let transaction = self.begin_write(&mut conn)?;
-        let updated = self.apply_task_change_in(&transaction, action, input, next_step, note)?;
-        transaction.commit()?;
-        Ok(updated)
+        self.write(|tx| self.apply_task_change_in(tx, action, input, next_step, note))
     }
 
     /// The change inside the caller's write transaction (also used by bulk
     /// changes), after the checks that need no data; the caller commits.
     pub(crate) fn apply_task_change_in(
         &self,
-        transaction: &rusqlite::Transaction,
+        transaction: &crate::db::Transaction,
         action: AuditAction,
         input: ChangeTask,
         next_step: Option<String>,

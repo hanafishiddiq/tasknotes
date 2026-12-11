@@ -7,7 +7,6 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tasknotes_cli::contract;
-use tasknotes_core::calendar::TimeZone;
 use tasknotes_core::pomodoro::HistoryRange;
 
 use crate::tools::{Kind, ToolDef, tool};
@@ -45,7 +44,6 @@ pub fn tools() -> Vec<ToolDef> {
             let range = HistoryRange {
                 from: a.from,
                 to: a.to,
-                zone: TimeZone::Local,
             };
             let page = c
                 .store

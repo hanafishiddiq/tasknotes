@@ -1,6 +1,6 @@
 # Screens answer from a Device Copy; the Account online confirms
 
-Status: accepted (2026-12-09, batch 6 design, owner decision Q2); not built yet.
+Status: accepted (2026-12-09, batch 6 design, owner decision Q2). The server half, commands and the change feed, is built in Ticket 01 (see Implementation); Device Copies come with Tickets 03 and 04.
 
 The owner chose online-first (ADR 0015) on one condition: Tasknotes must stay responsive and never look laggy. A round trip to the server on every click or list page cannot meet that. From Indonesia to the nearest Cloudflare location is tens of milliseconds at best, and worse on a phone.
 
@@ -32,3 +32,35 @@ Tasknotes uses a server-authoritative design with client prediction, the model R
   - a way to apply feed rows to a Device Copy without re-running the rules.
 - **Offline writes later.** Full offline editing becomes a matter of extending the Offline window, since Pending Changes already rebase. It needs its own decision on conflicts before it is enabled.
 - **Two documents change.** The desktop's in-process data path (ADR 0001) remains for the Device Copy, and "Restore … windows must reload" becomes "every Device Copy of the restored database resyncs".
+
+## Implementation
+
+Ticket 01, 2026-12-10: the server half, in `tasknotes-core` (`src/commands.rs`, schema v30). It runs the same on a file and inside a Durable Object; the Miniflare conformance scenario proves it.
+
+- **The envelope.** `{command, args, read_revision, client_change_id}`.
+  - `command` names one of the core's writes as the window names them (`create_task`, `change_task`, …; 46 in `COMMANDS`). File Backups, restore and export are not commands; Snapshots replace them (ADR 0020).
+  - `args` is the JSON the window sends today (camelCase).
+  - `read_revision` is the last **feed sequence** the client's data includes. Item revisions stay in `args` (`expectedRevision`), as now. A command read before a Restore is refused with `database_restored` and changes nothing.
+  - `client_change_id` is 1–100 characters.
+- **One transaction.** `TaskStore::run_command` runs the command inside one write transaction, and the core's own writes nest in it as savepoints. On a file the command pins one connection for its length. On a Durable Object, nested `transactionSync` calls are savepoints already. A Bulk Change's rehearsal is rolled back inside it as before.
+- **Refusals are answers.** A refusal by the core (`revision_conflict`, `removed`, …) is an outcome that is not `ok`. Like an applied change, it is kept and fed, with the rejected Audit Entry the core writes today. Storage failures and `database_restored` are not kept, so the same change can run later.
+- **The feed.**
+  - **Capture.** Triggers on the 16 data tables note each changed key while a command runs (`feed_state.capturing`). Writes outside a command note nothing, so the desktop pays one lookup per row.
+  - **The entry.** The command reads the noted rows as they are now and appends them as one entry with the next sequence number. `last_seq` is kept in `feed_state`, so numbers never repeat, even after pruning.
+  - **Rows.** Each row is `{table, key, row}`; `row` is `null` when the row is gone. Rows are listed parents first.
+  - **Left out:** search tables (each copy's triggers rebuild them), the feed's own tables, the Restore Epoch, and blob columns (an image's bytes; ADR 0020).
+  - **No change, no entry.** A command that changed nothing gets none.
+- **Repeats.** The outcome is kept under `client_change_id` for 30 days. The same id again returns it with `replayed: true`, and nothing runs.
+- **Retention and Restore.**
+  - Each command forgets feed entries and kept outcomes older than 30 days.
+  - `feed_after(after, limit)` answers `resync` to a reader whose next entry is gone, or who read before the last Restore.
+  - `mark_feed_restored` marks a Restore. The Snapshot restore (ADR 0020) must call it, and must keep `last_seq` from before the restore.
+- **Checked.**
+  - The native suite has 14 tests for commands and the feed, among them a test that every table is fed or named as kept apart, with all its triggers.
+  - The conformance scenario sends commands on both backends and compares the feed entry by entry.
+  - A mutation that stops a Durable Object rehearsal from rolling back makes the harness fail.
+- **Later in Ticket 01 (2026-12-10).**
+  - The Account's settings (`account_settings`, schema v31) are fed too, as the first table, which makes 17.
+  - An image added online is the command `add_stored_task_image`, sent by the Worker once the bytes are in R2. Its feed row carries the size and SHA-256, never the bytes.
+  - A Snapshot restore and a load into an empty Account call `mark_feed_restored` inside their own transaction, and keep `last_seq`. Every copy then gets `resync`, as the Worker test of a restore shows.
+

@@ -1,13 +1,13 @@
-use std::path::Path;
+mod support;
+use support::*;
 
-use rusqlite::Connection;
 use tasknotes_core::links::{LinkedNote, LinkedTask};
 use tasknotes_core::notes::{CreateNote, Note};
 
 use tasknotes_core::tasks::{CreateList, CreateTask, SetListRemoved, Task, TaskError, TaskStore};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -38,8 +38,8 @@ fn task_titles(items: &[LinkedTask]) -> Vec<&str> {
 
 #[test]
 fn a_note_links_to_several_tasks_and_a_task_to_several_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let hotel = task(&store, "Book the hotel");
     let plan = note(&store, "# Trip plan");
@@ -62,8 +62,8 @@ fn a_note_links_to_several_tasks_and_a_task_to_several_notes() {
 
 #[test]
 fn linking_the_same_pair_again_keeps_one_link_with_its_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan");
 
@@ -78,8 +78,8 @@ fn linking_the_same_pair_again_keeps_one_link_with_its_id() {
 
 #[test]
 fn unlinking_removes_only_the_relationship_and_undo_brings_back_the_same_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan\n\nLeave at 9");
     let link = store.link_note(&ferry.id, &plan.id).unwrap();
@@ -114,8 +114,8 @@ fn unlinking_removes_only_the_relationship_and_undo_brings_back_the_same_link() 
 
 #[test]
 fn unlinking_a_link_that_is_not_active_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan");
     let link = store.link_note(&ferry.id, &plan.id).unwrap();
@@ -133,8 +133,8 @@ fn unlinking_a_link_that_is_not_active_is_refused() {
 
 #[test]
 fn a_link_to_a_missing_task_or_note_is_refused_and_nothing_is_stored() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan");
     let missing = "00000000-0000-4000-8000-000000000000";
@@ -164,16 +164,15 @@ fn a_link_to_a_missing_task_or_note_is_refused_and_nothing_is_stored() {
 }
 
 /// Another writer of the same SQLite file (a later CLI, a script) uses SQL directly.
-fn other_writer(db: &Path) -> Connection {
-    let conn = Connection::open(db).unwrap();
-    conn.pragma_update(None, "foreign_keys", true).unwrap();
+fn other_writer(db: &TestDb) -> Connection {
+    let conn = sql(db).unwrap();
+    conn.enable_foreign_keys().unwrap();
     conn
 }
 
 #[test]
 fn the_database_refuses_dangling_links_from_any_writer() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("links.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan");
@@ -214,8 +213,7 @@ fn the_database_refuses_dangling_links_from_any_writer() {
 
 #[test]
 fn links_survive_reopening_and_join_tasks_in_different_lists() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("links.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let travel = store
         .create_list(CreateList {
@@ -259,8 +257,8 @@ fn links_survive_reopening_and_join_tasks_in_different_lists() {
 
 #[test]
 fn linked_notes_come_in_bounded_pages_without_repeats() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     for n in 1..=5 {
         let each = note(&store, &format!("Note {n}"));
@@ -289,26 +287,25 @@ fn linked_notes_come_in_bounded_pages_without_repeats() {
     ));
 }
 
-fn version(db: &Path) -> i64 {
-    Connection::open(db)
-        .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap()
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
+fn version(db: &TestDb) -> i64 {
+    user_version(db)
 }
 
 /// A database exactly as schema v6 left it, holding one Task and one Note.
-fn v6_database(db: &Path) -> (Task, Note) {
+fn v6_database(db: &TestDb) -> (Task, Note) {
     let store = store_at(db);
     let kept = (
         task(&store, "Existing Task"),
         note(&store, "# Existing Note"),
     );
-    Connection::open(db)
+    sql(db)
         .unwrap()
         // Undo v7 (links), v8 (folders, pins, Note search) and v9 (Removed
         // indexes): notes back in its v6 shape.
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts;
              CREATE TABLE notes_v6 (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -328,16 +325,17 @@ fn v6_database(db: &Path) -> (Task, Note) {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version = 6;",
+             {BEFORE_V29} PRAGMA user_version = 6;"),
         )
         .unwrap();
     kept
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v6_database_gains_links_without_touching_its_tasks_or_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("v6.db");
+    let db = TestDb::new();
     let (old_task, old_note) = v6_database(&db);
 
     let store = store_at(&db);
@@ -350,20 +348,21 @@ fn a_v6_database_gains_links_without_touching_its_tasks_or_notes() {
     assert_eq!(note_titles(&notes.items), ["Existing Note"]);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_v7_migration_rolls_back_and_keeps_the_v6_database_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("collision.db");
+    let db = TestDb::new();
     let (old_task, old_note) = v6_database(&db);
     // The links table is created first; the second index name then collides.
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("CREATE TABLE task_note_links_note_order(collision INTEGER);")
         .unwrap();
 
-    assert!(TaskStore::open(&db).is_err());
+    assert!(open(&db).is_err());
     assert_eq!(version(&db), 6);
-    let half_done: bool = Connection::open(&db)
+    let half_done: bool = sql(&db)
         .unwrap()
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'task_note_links')",
@@ -376,7 +375,7 @@ fn a_failed_v7_migration_rolls_back_and_keeps_the_v6_database_usable() {
         "the links table must roll back with the failed migration"
     );
 
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("DROP TABLE task_note_links_note_order;")
         .unwrap();
@@ -388,8 +387,8 @@ fn a_failed_v7_migration_rolls_back_and_keeps_the_v6_database_usable() {
 
 #[test]
 fn linking_an_unlinked_pair_again_is_a_fresh_link_first_in_the_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan");
     let budget = note(&store, "# Budget");
@@ -407,8 +406,8 @@ fn linking_an_unlinked_pair_again_is_a_fresh_link_first_in_the_list() {
 
 #[test]
 fn undo_restores_the_original_place_and_refuses_unknown_links() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("links.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let ferry = task(&store, "Book the ferry");
     let plan = note(&store, "# Trip plan");
     let budget = note(&store, "# Budget");
@@ -429,8 +428,7 @@ fn undo_restores_the_original_place_and_refuses_unknown_links() {
 
 #[test]
 fn a_note_lists_no_task_hidden_by_removed_and_shows_it_again_on_restore() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("links.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let travel = store
         .create_list(CreateList {

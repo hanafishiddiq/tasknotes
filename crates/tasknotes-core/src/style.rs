@@ -7,7 +7,7 @@
 
 use std::sync::OnceLock;
 
-use rusqlite::{Row, Transaction, params};
+use crate::db::{Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditAction;
@@ -27,7 +27,7 @@ pub struct Style {
 
 impl Style {
     /// The `icon` and `color` columns, selected next to each other from `first`.
-    pub(crate) fn read(row: &Row<'_>, first: usize) -> rusqlite::Result<Self> {
+    pub(crate) fn read(row: &Row<'_>, first: usize) -> crate::db::Result<Self> {
         Ok(Self {
             icon: row.get(first)?,
             color: row.get(first + 1)?,
@@ -161,20 +161,19 @@ impl TaskStore {
 
     fn set_list_style_inner(&self, input: SetStyle) -> Result<List, TaskError> {
         input.check()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let old = get_list(&tx, &input.id)?;
-        if old.revision != input.expected_revision {
-            return Err(TaskError::RevisionConflict);
-        }
-        if crate::organization::list_hidden(&tx, &old.id)? {
-            return Err(TaskError::ListRemoved);
-        }
-        restyle(&tx, "lists", &input, &old.style, TaskError::ListUnchanged)?;
-        let styled = get_list(&tx, &old.id)?;
-        self.audit_applied(&tx, AuditAction::ListStyle, &styled.id, styled.revision)?;
-        tx.commit()?;
-        Ok(styled)
+        self.write(|tx| {
+            let old = get_list(tx, &input.id)?;
+            if old.revision != input.expected_revision {
+                return Err(TaskError::RevisionConflict);
+            }
+            if crate::organization::list_hidden(tx, &old.id)? {
+                return Err(TaskError::ListRemoved);
+            }
+            restyle(tx, "lists", &input, &old.style, TaskError::ListUnchanged)?;
+            let styled = get_list(tx, &old.id)?;
+            self.audit_applied(tx, AuditAction::ListStyle, &styled.id, styled.revision)?;
+            Ok(styled)
+        })
     }
 
     pub fn set_note_folder_style(&self, input: SetStyle) -> Result<NoteFolder, TaskError> {
@@ -185,20 +184,19 @@ impl TaskStore {
 
     fn set_note_folder_style_inner(&self, input: SetStyle) -> Result<NoteFolder, TaskError> {
         input.check()?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        // Refuses a stale revision and a Removed folder.
-        let old = current_folder(&tx, &input.id, input.expected_revision)?;
-        restyle(
-            &tx,
-            "note_folders",
-            &input,
-            &old.style,
-            TaskError::NoteFolderUnchanged,
-        )?;
-        let styled = get_folder(&tx, &old.id)?.ok_or(TaskError::NoteFolderNotFound)?;
-        self.audit_applied(&tx, AuditAction::FolderStyle, &styled.id, styled.revision)?;
-        tx.commit()?;
-        Ok(styled)
+        self.write(|tx| {
+            // Refuses a stale revision and a Removed folder.
+            let old = current_folder(tx, &input.id, input.expected_revision)?;
+            restyle(
+                tx,
+                "note_folders",
+                &input,
+                &old.style,
+                TaskError::NoteFolderUnchanged,
+            )?;
+            let styled = get_folder(tx, &old.id)?.ok_or(TaskError::NoteFolderNotFound)?;
+            self.audit_applied(tx, AuditAction::FolderStyle, &styled.id, styled.revision)?;
+            Ok(styled)
+        })
     }
 }

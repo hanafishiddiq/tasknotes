@@ -82,13 +82,19 @@ macro_rules! note_visible {
     };
 }
 
+pub mod account_settings;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ai_access;
 pub mod also_in;
 pub mod audit;
 pub mod backup;
 pub mod bulk;
 pub mod calendar;
+pub mod commands;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 mod custom_order;
+pub mod db;
 pub mod export;
 pub mod links;
 mod manual_order;
@@ -99,7 +105,9 @@ pub mod pomodoro;
 mod pomodoro_history;
 pub mod privacy;
 pub mod removed;
+mod restore_rules;
 mod search;
+pub mod snapshot;
 pub mod style;
 pub mod subtasks;
 pub mod task_images;

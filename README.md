@@ -52,6 +52,42 @@ See [planning decisions](docs/planning/DECISIONS.md) and [domain terms](GLOSSARY
 
 **Planning complete:** [Approved v1 specification](.scratch/tasknotes-v1/spec.md) · [18 implementation tickets](.scratch/tasknotes-v1/README.md) · [Architectural decisions](docs/adr/). Tickets 01, 02 and 03 were separately authorized and merged to `main` on 2026-10-13 in dependency order; see [integration evidence](docs/qa/tickets-01-03-postmerge-2026-10-13.md). Additional feature tickets require separate implementation authorization.
 
+## The Worker (batch 6, in development)
+
+Online Accounts (ADR 0015, 0016) run each Account's database as a SQLite-backed Cloudflare Durable Object holding `tasknotes-core`, compiled to wasm. The Worker in `crates/tasknotes-worker` only routes; every rule stays in the core. It runs locally in `wrangler dev` and is **not deployed**: its `wrangler.toml` has no route and no workers.dev address, and a deploy waits for the owner's "ya".
+
+| Address | What it does |
+|---|---|
+| `POST /v1/db/<id>/commands` | Runs one command envelope `{command, args, read_revision, client_change_id}` in one transaction, and answers its outcome. A repeated `client_change_id` is answered from the first result. |
+| `GET /v1/db/<id>/rows` | Lists the tables a copy is built from, with the current feed sequence. |
+| `GET /v1/db/<id>/rows?table=<t>&after=<key>&limit=<n>` | Reads one page of a table, in key order. |
+| `GET /v1/db/<id>/feed?after=<seq>` | A hibernating WebSocket. It sends every change-feed entry after `seq`, then `caught_up`, then each new entry as it is applied. A reader that is too far behind, or that read before a Restore, gets `resync`. |
+| `POST /v1/db/<id>/images?task=&id=&client_change_id=&read_revision=` | Takes an image's bytes (PNG, JPEG, GIF or WebP, at most 10 MB), keeps them in R2 and records the image once. |
+| `GET /v1/db/<id>/images/<image>` | An image's bytes. `PUT` gives the bytes of an image a loaded Snapshot names, taken only when they match it exactly. |
+| `GET /v1/db/<id>/export.json` | The JSON export, with every image in Base64. |
+| `GET` / `POST /v1/db/<id>/snapshots` | Lists the Snapshots, or takes a Manual one. A Daily one is taken before each day's first change. |
+| `GET /v1/db/<id>/snapshots/<snapshot>` | Downloads one Snapshot. |
+| `POST /v1/db/<id>/snapshots/<snapshot>/restore` | Keeps a Pre-restore Snapshot, then restores, under the glossary's Restore rules. Every copy rebuilds. |
+| `POST /v1/db/<id>/import` | Loads a Snapshot into an Account that holds nothing yet, byte for byte. |
+
+Until Ticket 02 brings Google sign-in, sign-in is a stub:
+- a bearer token equal to the `TASKNOTES_DEV_TOKEN` secret, kept in a local `.dev.vars` that is never committed;
+- an `X-Tasknotes-Interface` header: `desktop` (the default), `web`, `cli` or `mcp`. `web` is the website, with the same rights as the Mac app.
+
+Every Audit Entry names the Account that acted; until Ticket 02 that is the database's own.
+
+Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` and `web` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
+
+A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}}` at once and saves nothing (`src/entry.mjs`); the next request runs normally. Each database keeps the Account's IANA time zone (`set_time_zone`), which decides its calendar days.
+
+Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo install worker-build --version 0.9.0`) and Node.js.
+
+```bash
+cd crates/tasknotes-worker && npm install && npm test   # the API, in wrangler dev
+npm run bench                                          # the 5,000-Task numbers, in wrangler dev
+cd ../tasknotes-do-harness && npm install && npm test   # the core inside a Durable Object, compared with a file
+```
+
 ## Privacy
 
 This repository is public, **but user tasks, notes, SQLite databases, backups, private exports, secrets, and ambient audio assets with unverified redistribution rights must never be committed**. Never use real personal content in fixtures or screenshots. Development samples must be synthetic.

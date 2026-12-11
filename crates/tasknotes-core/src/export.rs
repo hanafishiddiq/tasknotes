@@ -16,11 +16,14 @@
 //! like backups) and synced, then moved into place without replacing
 //! anything (`publish`).
 
+// Exports are written to files on native targets only.
+#![cfg_attr(target_arch = "wasm32", allow(unused_imports, dead_code))]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, params_from_iter};
+use crate::db::{Connection, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -222,6 +225,7 @@ struct LinkRecord {
 }
 
 impl TaskStore {
+    #[cfg(not(target_arch = "wasm32"))]
     /// Write every Task, List, Note Folder, Note and Note Link this
     /// interface may read to a new file or directory.
     pub fn export_data(&self, request: ExportRequest) -> Result<ExportSummary, TaskError> {
@@ -237,11 +241,12 @@ impl TaskStore {
         if destination.symlink_metadata().is_ok() {
             return Err(TaskError::ExportDestinationExists);
         }
-        let mut conn = self.connect()?;
+        let conn = self.connect()?;
         let document = {
             // One read transaction: the whole export is one consistent state.
             let tx = conn.transaction()?;
-            let document = self.read_document(&tx, request.include_private_notes)?;
+            let document =
+                self.read_document(&tx, request.include_private_notes, &|_: &str| None)?;
             tx.commit()?;
             document
         };
@@ -280,10 +285,30 @@ impl TaskStore {
         Ok(summary)
     }
 
+    /// The JSON export as bytes, for a host that has no files: the Worker,
+    /// which reads each image the database does not hold from R2 and gives
+    /// it through `images` (ADR 0020). Every image is embedded; one whose
+    /// bytes neither holds is `TaskImageElsewhere`, and nothing is exported.
+    pub fn export_json(
+        &self,
+        include_private_notes: bool,
+        images: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, TaskError> {
+        if include_private_notes && self.hides_private() {
+            return Err(TaskError::PrivateExportDesktopOnly);
+        }
+        let conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let document = self.read_document(&tx, include_private_notes, images)?;
+        tx.commit()?;
+        serde_json::to_vec_pretty(&document).map_err(|e| TaskError::InvalidCommand(e.to_string()))
+    }
+
     fn read_document(
         &self,
         conn: &Connection,
         include_private: bool,
+        images: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<Document, TaskError> {
         // An AI interface never gets here with `include_private` (refused
         // above), so it always reads only what is shared with AI.
@@ -327,7 +352,7 @@ impl TaskStore {
         .into_iter()
         .unzip();
         // Bounded statements, well below SQLite's variable limit.
-        for chunk in tasks.chunks_mut(500) {
+        for chunk in tasks.chunks_mut(crate::db::MAX_PARAMETERS) {
             crate::organization::hydrate_tags(conn, chunk)?;
             crate::also_in::hydrate_also_in(conn, chunk)?;
         }
@@ -467,21 +492,30 @@ impl TaskStore {
             "SELECT id, task_id, media_type, created_at, bytes FROM task_images
              ORDER BY created_at, id",
             |row| {
-                let bytes: Vec<u8> = row.get(4)?;
-                Ok(ImageRecord {
-                    id: row.get(0)?,
-                    task_id: row.get(1)?,
-                    media_type: row.get(2)?,
-                    created_at: row.get(3)?,
-                    data_base64: base64(&bytes),
-                    bytes,
-                })
+                let id: String = row.get(0)?;
+                let bytes: Option<Vec<u8>> = row.get(4)?;
+                Ok((id, bytes, row.get(1)?, row.get(2)?, row.get(3)?))
             },
-        )?;
+        )?
+        .into_iter()
+        .map(|(id, bytes, task_id, media_type, created_at)| {
+            let bytes = bytes
+                .or_else(|| images(&id))
+                .ok_or(TaskError::TaskImageElsewhere)?;
+            Ok(ImageRecord {
+                id,
+                task_id,
+                media_type,
+                created_at,
+                data_base64: base64(&bytes),
+                bytes,
+            })
+        })
+        .collect::<Result<Vec<_>, TaskError>>()?;
         Ok(Document {
             format: "tasknotes-export",
             format_version: EXPORT_FORMAT_VERSION,
-            schema_version: conn.pragma_query_value(None, "user_version", |r| r.get(0))?,
+            schema_version: crate::db::schema_version(conn)?,
             exported_at: current_millis()?,
             includes_private_notes: include_private,
             lists,
@@ -497,13 +531,14 @@ impl TaskStore {
 fn collect<T>(
     conn: &Connection,
     sql: &str,
-    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    read: impl FnMut(&crate::db::Row<'_>) -> crate::db::Result<T>,
 ) -> Result<Vec<T>, TaskError> {
     let mut statement = conn.prepare(sql)?;
     let rows = statement.query_map(params_from_iter(std::iter::empty::<i64>()), read)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(rows.collect::<crate::db::Result<_>>()?)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `Tasks/<List>.md` (Inbox for Tasks in no List), `Notes/<folder tree>/
 /// <Note title>.md` with a front-matter header, and a README.
 fn write_markdown(doc: &Document, root: &Path) -> std::io::Result<()> {
@@ -790,6 +825,7 @@ struct Placed<'a> {
     label: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A unique `<dir>/<label>.md` for each item, its children under
 /// `<dir>/<label>/`, in the order given. Parents come before children; a
 /// damaged (cyclic) tree is cut at `root`.
@@ -823,6 +859,7 @@ fn place_tree<'a>(items: &[Placed<'a>], root: &Path, names: &mut Names) -> Vec<(
     placed
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// File names unique per directory as macOS file systems compare them:
 /// ignoring case and Unicode form, so a precomposed "Café" and one with a
 /// combining accent are one name.
@@ -831,6 +868,7 @@ struct Names {
     taken: HashMap<PathBuf, std::collections::HashSet<String>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Names {
     /// A safe, unused `<dir>/<name>.md` for a title.
     fn file(&mut self, dir: &Path, title: &str) -> PathBuf {
@@ -846,6 +884,7 @@ impl Names {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A new file only the person's account can read, written and synced.
 /// `create_new`: an existing file is an error, never overwritten.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -855,6 +894,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A new directory only the person's account can open.
 fn private_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -863,6 +903,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Move a finished export into place without replacing anything. A file
 /// is hard-linked to its name, which fails if the name is taken, then the
 /// partial name is removed; a file system without hard links falls back

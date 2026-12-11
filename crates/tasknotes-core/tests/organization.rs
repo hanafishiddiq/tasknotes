@@ -1,20 +1,21 @@
-use std::path::Path;
+mod support;
+use support::BEFORE_V29;
+use support::*;
 
-use rusqlite::Connection;
 use tasknotes_core::tasks::{
     CreateList, CreateTask, MoveTask, RenameList, SetListRemoved, SortMode, TaskError, TaskStore,
     TaskView, UpdateTaskDetails,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 #[test]
 fn lists_can_be_created_renamed_and_reopened_without_losing_tasks() {
-    let folder = tempfile::tempdir().unwrap();
-    let db = folder.path().join("ticket04.db");
-    let store = store_at(&db);
+    let folder = TestDb::new();
+    let db = &folder;
+    let store = store_at(db);
     let first = store
         .create_list(CreateList {
             name: "Projects".into(),
@@ -50,7 +51,7 @@ fn lists_can_be_created_renamed_and_reopened_without_losing_tasks() {
     );
 
     drop(store);
-    let store = store_at(&db);
+    let store = store_at(db);
     assert_eq!(
         store.get_task(&task.id).unwrap().unwrap().title,
         "Old Task remains"
@@ -60,9 +61,11 @@ fn lists_can_be_created_renamed_and_reopened_without_losing_tasks() {
         "Work"
     );
     assert_eq!(
-        Connection::open(&db)
+        sql(db)
             .unwrap()
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .query_row("SELECT version FROM schema_meta WHERE id = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap(),
         tasknotes_core::tasks::SCHEMA_VERSION
     );
@@ -70,8 +73,8 @@ fn lists_can_be_created_renamed_and_reopened_without_losing_tasks() {
 
 #[test]
 fn inbox_and_scoped_lists_return_bounded_unique_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("view.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let list = store
         .create_list(CreateList {
             name: "Work".into(),
@@ -211,8 +214,8 @@ fn inbox_and_scoped_lists_return_bounded_unique_tasks() {
 
 #[test]
 fn scoped_cursor_rejects_cross_view_reuse() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("page.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let one = store
         .create_list(CreateList { name: "One".into() })
         .unwrap();
@@ -260,8 +263,7 @@ fn scoped_cursor_rejects_cross_view_reuse() {
 
 #[test]
 fn tags_and_deadline_roundtrip_and_can_be_cleared_without_duplicates() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("metadata.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let created = store
         .create_task(CreateTask {
@@ -315,8 +317,8 @@ fn tags_and_deadline_roundtrip_and_can_be_cleared_without_duplicates() {
 
 #[test]
 fn invalid_tag_and_impossible_local_deadline_do_not_mutate_a_task() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("invalid.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let task = store
         .create_task(CreateTask {
             title: "Keep".into(),
@@ -362,8 +364,8 @@ fn invalid_tag_and_impossible_local_deadline_do_not_mutate_a_task() {
 
 #[test]
 fn list_name_collision_and_reversible_removal_are_safe() {
-    let folder = tempfile::tempdir().unwrap();
-    let store = store_at(&folder.path().join("ticket04.db"));
+    let folder = TestDb::new();
+    let store = store_at(&folder);
     let list = store
         .create_list(CreateList {
             name: "Work".into(),
@@ -397,13 +399,14 @@ fn list_name_collision_and_reversible_removal_are_safe() {
     assert!(!restored.removed);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v3_database_upgrades_to_v4_without_changing_task_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("historical-v3.db");
+    let db = TestDb::new();
     let id = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
     {
-        let c = Connection::open(&db).unwrap();
+        let c = sql(&db).unwrap();
         c.execute_batch(&format!(
             "PRAGMA foreign_keys=ON;
              CREATE TABLE tasks(
@@ -448,9 +451,11 @@ fn a_v3_database_upgrades_to_v4_without_changing_task_history() {
     assert_eq!(notes.items[0].note, "Historic note");
     drop(store);
     assert_eq!(
-        Connection::open(&db)
+        sql(&db)
             .unwrap()
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .query_row("SELECT version FROM schema_meta WHERE id = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap(),
         tasknotes_core::tasks::SCHEMA_VERSION
     );
@@ -459,8 +464,8 @@ fn a_v3_database_upgrades_to_v4_without_changing_task_history() {
 #[test]
 fn tag_and_due_metadata_survive_title_edit_progress_change_and_list_move() {
     use tasknotes_core::tasks::{ChangeTask, UpdateTask, WorkStatus};
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("mutations.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let list = store
         .create_list(CreateList {
             name: "Group".into(),
@@ -512,8 +517,8 @@ fn tag_and_due_metadata_survive_title_edit_progress_change_and_list_move() {
 
 #[test]
 fn list_cursor_is_bound_to_removed_visibility() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("lists-page.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     for i in 0..6 {
         let list = store
             .create_list(CreateList {
@@ -546,8 +551,8 @@ fn list_cursor_is_bound_to_removed_visibility() {
 #[test]
 fn large_list_pages_are_bounded_without_cross_list_leakage() {
     use std::collections::HashSet;
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("large-list.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let target = store
         .create_list(CreateList {
             name: "Target".into(),
@@ -626,15 +631,16 @@ fn large_list_pages_are_bounded_without_cross_list_leakage() {
     );
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn v3_to_v4_migration_failure_rolls_back_ddl_and_preserves_task_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("migration-fault.db");
+    let path = TestDb::new();
     let id = "00000000-0000-4000-8000-000000000004";
     let note_id = "00000000-0000-4000-8000-000000000005";
 
     {
-        let conn = Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         conn.execute_batch(&format!(
             "CREATE TABLE tasks(
                  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
@@ -661,18 +667,15 @@ fn v3_to_v4_migration_failure_rolls_back_ddl_and_preserves_task_history() {
              -- and ALTER TABLE in the transaction, to prove that partial writes roll back.
              CREATE TABLE tags(name TEXT PRIMARY KEY);
              DROP TABLE IF EXISTS audit_entries; DROP TABLE IF EXISTS bulk_requests; DROP TABLE IF EXISTS retired_revisions; DROP TABLE IF EXISTS pomodoro_sessions;
-             PRAGMA user_version = 3;"
+             {BEFORE_V29} PRAGMA user_version = 3;"
         )).unwrap();
     }
 
-    assert!(
-        TaskStore::open(&path).is_err(),
-        "collision must reject the migration"
-    );
+    assert!(open(&path).is_err(), "collision must reject the migration");
     {
-        let conn = Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         let version: i64 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, 3, "schema version must not advance on failure");
         let lists_exist: i64 = conn
@@ -687,7 +690,7 @@ fn v3_to_v4_migration_failure_rolls_back_ddl_and_preserves_task_history() {
         let columns = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<SqlResult<Vec<_>>>()
             .unwrap();
         assert!(
             !columns
@@ -709,8 +712,7 @@ fn v3_to_v4_migration_failure_rolls_back_ddl_and_preserves_task_history() {
         conn.execute("DROP TABLE tags", []).unwrap();
     }
 
-    let reopened =
-        TaskStore::open(&path).expect("retry should succeed once fixture collision removed");
+    let reopened = open(&path).expect("retry should succeed once fixture collision removed");
     let saved = reopened.get_task(id).unwrap().unwrap();
     assert_eq!(saved.title, "Preserved Task");
     assert_eq!(saved.progress, 42);
@@ -720,9 +722,9 @@ fn v3_to_v4_migration_failure_rolls_back_ddl_and_preserves_task_history() {
     let entries = reopened.list_progress_entries(id, 10, None).unwrap();
     assert_eq!(entries.items.len(), 1);
     assert_eq!(entries.items[0].note, "Immutable Progress Note");
-    let final_version: i64 = Connection::open(&path)
+    let final_version: i64 = sql(&path)
         .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(final_version, tasknotes_core::tasks::SCHEMA_VERSION);
 }
@@ -746,8 +748,8 @@ fn tag_task(store: &TaskStore, title: &str, tags: &[&str]) -> tasknotes_core::ta
 
 #[test]
 fn first_tag_spelling_is_canonical_across_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("canonical-tags.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let first = tag_task(&store, "First", &["Work"]);
     let second = tag_task(&store, "Second", &["work", "iOS"]);
     assert_eq!(first.tags, vec!["Work"]);
@@ -760,8 +762,8 @@ fn first_tag_spelling_is_canonical_across_tasks() {
 
 #[test]
 fn same_list_move_reports_no_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("no-change.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let task = tag_task(&store, "Plan", &["Work"]);
     let same_list = store.move_task(MoveTask {
         id: task.id.clone(),
@@ -789,17 +791,17 @@ fn same_list_move_reports_no_change() {
     );
 }
 
-fn tag_rows(db: &Path) -> Vec<String> {
-    let conn = Connection::open(db).unwrap();
+fn tag_rows(db: &TestDb) -> Vec<String> {
+    let conn = sql(db).unwrap();
     let mut rows = conn.prepare("SELECT name FROM tags ORDER BY name").unwrap();
     rows.query_map([], |row| row.get(0))
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
+        .collect::<SqlResult<_>>()
         .unwrap()
 }
 
-fn foreign_key_problems(db: &Path) -> usize {
-    let conn = Connection::open(db).unwrap();
+fn foreign_key_problems(db: &TestDb) -> usize {
+    let conn = sql(db).unwrap();
     let mut check = conn.prepare("PRAGMA foreign_key_check").unwrap();
     check.query_map([], |_| Ok(())).unwrap().count()
 }
@@ -808,8 +810,7 @@ fn foreign_key_problems(db: &Path) -> usize {
 /// one Task saves, and every Task carrying the Tag shows the new spelling.
 #[test]
 fn recasing_a_tag_on_a_task_corrects_it_on_every_task() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("recase.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let first = tag_task(&store, "Images in Admin Twin", &["Admin TWin", "Work"]);
     let other = tag_task(&store, "Another one", &["Admin TWin"]);
@@ -860,12 +861,13 @@ fn recasing_a_tag_on_a_task_corrects_it_on_every_task() {
     );
 }
 
+// Native only: it needs the clock to move between two writes, and a Durable Object's clock stands still while one request runs (online, each write is a request of its own).
+#[cfg(not(target_arch = "wasm32"))]
 /// One save that corrects several Tags another Task carries moves that Task
 /// on once, and its Updated time with it (review of PR #65).
 #[test]
 fn correcting_several_tags_moves_each_other_task_on_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("several.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let first = tag_task(&store, "First", &["Alpha", "Beta"]);
     let other = tag_task(&store, "Other", &["Alpha", "Beta"]);
@@ -886,8 +888,7 @@ fn correcting_several_tags_moves_each_other_task_on_once() {
 
 #[test]
 fn recasing_works_for_letters_beyond_ascii() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("recase-unicode.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let task = tag_task(&store, "Plan", &["Ärger"]);
     let saved = store
@@ -907,8 +908,7 @@ fn recasing_works_for_letters_beyond_ascii() {
 /// typing "work" never renames "Work" on other Tasks behind their back.
 #[test]
 fn adding_a_tag_other_tasks_carry_keeps_their_spelling() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("keep.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let owner = tag_task(&store, "Owner", &["Work"]);
     let added = tag_task(&store, "Added by AI", &["work"]);
@@ -921,8 +921,7 @@ fn adding_a_tag_other_tasks_carry_keeps_their_spelling() {
 /// A Tag no Task carries any more takes the spelling typed next.
 #[test]
 fn a_tag_no_task_carries_takes_the_new_spelling() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("orphan.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let first = tag_task(&store, "Once", &["Admin TWin"]);
     store
@@ -940,8 +939,7 @@ fn a_tag_no_task_carries_takes_the_new_spelling() {
 
 #[test]
 fn non_ascii_tags_share_one_canonical_spelling_and_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("unicode-tags.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     tag_task(&store, "First", &["Ärger"]);
     let second = tag_task(&store, "Second", &["ärger", "Äb", "äa"]);
@@ -950,7 +948,7 @@ fn non_ascii_tags_share_one_canonical_spelling_and_order() {
         store.get_task(&second.id).unwrap().unwrap().tags,
         second.tags
     );
-    let tag_rows: i64 = Connection::open(&db)
+    let tag_rows: i64 = sql(&db)
         .unwrap()
         .query_row("SELECT count(*) FROM tags", [], |row| row.get(0))
         .unwrap();
@@ -959,12 +957,11 @@ fn non_ascii_tags_share_one_canonical_spelling_and_order() {
 
 #[test]
 fn reads_show_the_canonical_spelling_for_older_task_tag_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("legacy-tag-row.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let task = tag_task(&store, "Plan", &["Work"]);
     // A pre-canonical build could store the typed spelling on the association.
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute("UPDATE task_tags SET tag_name='work'", [])
         .unwrap();
@@ -976,8 +973,8 @@ fn reads_show_the_canonical_spelling_for_older_task_tag_rows() {
 
 #[test]
 fn tags_match_with_full_case_folding_in_any_unicode_form() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("fold-tags.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     tag_task(&store, "Street names", &["Straße", "école"]);
     let later = tag_task(&store, "Shouted", &["STRASSE", "e\u{301}cole"]);
     // ß folds to ss; a precomposed é and e + combining accent are one Tag.
@@ -994,10 +991,11 @@ fn tags_match_with_full_case_folding_in_any_unicode_form() {
     assert_eq!(store.query_tasks(&query, 10, None).unwrap().items.len(), 2);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn opening_a_v7_database_merges_tags_that_now_fold_alike() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("v7-tags.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let first = tag_task(&store, "First", &["Straße"]);
     let second = store
@@ -1009,7 +1007,7 @@ fn opening_a_v7_database_merges_tags_that_now_fold_alike() {
     let both = tag_task(&store, "Both", &["Straße"]);
     drop(store);
     // As v7 stored them: lower-cased only, so "STRASSE" was a Tag of its own.
-    let conn = Connection::open(&db).unwrap();
+    let conn = sql(&db).unwrap();
     conn.execute_batch(&format!(
         "UPDATE tags SET fold = 'straße' WHERE name = 'Straße';
          INSERT INTO tags(name, fold) VALUES ('STRASSE', 'strasse');
@@ -1036,7 +1034,7 @@ fn opening_a_v7_database_merges_tags_that_now_fold_alike() {
          ALTER TABLE progress_entries DROP COLUMN wont_do;
          DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version = 7;",
+             {BEFORE_V29} PRAGMA user_version = 7;",
         second.id, both.id
     ))
     .unwrap();
@@ -1062,7 +1060,7 @@ fn opening_a_v7_database_merges_tags_that_now_fold_alike() {
     };
     assert_eq!(store.query_tasks(&query, 10, None).unwrap().items.len(), 3);
     // The upgrade through v17 leaves every Task with No Difficulty (NULL).
-    let with_difficulty: i64 = rusqlite::Connection::open(&db)
+    let with_difficulty: i64 = sql(&db)
         .unwrap()
         .query_row(
             "SELECT count(*) FROM tasks WHERE difficulty IS NOT NULL",

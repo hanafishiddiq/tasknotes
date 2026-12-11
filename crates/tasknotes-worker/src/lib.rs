@@ -1,0 +1,918 @@
+//! The Tasknotes Worker (batch 6, ADR 0015 and 0016): each Account's
+//! database is a SQLite-backed Durable Object running `tasknotes-core`.
+//! The Worker only routes; every rule is the core's.
+//!
+//! - `POST /v1/db/<id>/commands` runs one command envelope and answers its
+//!   outcome (`tasknotes_core::commands`).
+//! - `GET /v1/db/<id>/rows` lists the tables a copy is built from, and
+//!   `GET /v1/db/<id>/rows?table=<t>&after=<key>&limit=<n>` reads one page.
+//! - `GET /v1/db/<id>/feed?after=<seq>` is a hibernating WebSocket that sends
+//!   every feed entry after `seq`, one message each, then each new one.
+//! - `POST /v1/db/<id>/images?task=&id=&client_change_id=&read_revision=`
+//!   takes an image's bytes (ADR 0012 checks), keeps them in R2 under
+//!   `accounts/<id>/images/<image>` and records the image as a command.
+//!   `GET /v1/db/<id>/images/<image>` reads them back; `PUT` gives the bytes
+//!   of an image a loaded Snapshot names, when they are exactly its own.
+//! - `GET /v1/db/<id>/export.json[?private=true]` is the JSON export, with
+//!   the images' bytes from R2.
+//! - `GET /v1/db/<id>/snapshots` lists the Snapshots (ADR 0020), `POST` takes
+//!   a Manual one, `GET /v1/db/<id>/snapshots/<snapshot>` downloads one,
+//!   `POST /v1/db/<id>/snapshots/<snapshot>/restore` restores
+//!   one after taking a Pre-restore one, and `POST /v1/db/<id>/import` loads
+//!   a Snapshot into an Account that holds nothing yet. A Daily Snapshot is
+//!   taken before the first change of each day on the Account's calendar.
+//!
+//! Sign-in is a stub until Ticket 02: a bearer token equal to the
+//! `TASKNOTES_DEV_TOKEN` secret, and the interface named by the
+//! `X-Tasknotes-Interface` header (`desktop`, the default, `web`, `cli` or
+//! `mcp`). Every Audit Entry names the database's own Account until then.
+//! Rows and the feed hold every Note, those excluded from AI too, so only
+//! the person's own windows (`desktop` and `web`) may read them.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tasknotes_core::audit::Interface;
+use tasknotes_core::commands::{Envelope, FeedRead, fed_tables};
+use tasknotes_core::snapshot::{Snapshot, SnapshotEntry, SnapshotKind, daily_due, to_prune};
+use tasknotes_core::task_images::{StoredImage, TASK_IMAGE_BYTES};
+use tasknotes_core::tasks::{TaskError, TaskStore};
+use wasm_bindgen::JsValue;
+use worker::*;
+
+/// How many feed entries one read takes while catching a socket up.
+const FEED_READ: u32 = 500;
+/// The largest command envelope taken, in bytes.
+const ENVELOPE_MAX: usize = 2 * 1024 * 1024;
+/// The largest Snapshot `import` takes, in bytes.
+const IMPORT_MAX: usize = 64 * 1024 * 1024;
+/// The R2 bucket that keeps image bytes and Snapshots.
+const FILES: &str = "FILES";
+
+#[event(fetch)]
+async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    let path = req.path();
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let ["v1", "db", id, rest @ ..] = parts.as_slice() else {
+        return refuse(404, "not_found", "No such address");
+    };
+    if Route::of(rest).is_none() {
+        return refuse(404, "not_found", "No such address");
+    }
+    if !valid_account_id(id) {
+        return refuse(404, "not_found", "No such database");
+    }
+    if let Some(refusal) = signed_in(&req, &env) {
+        return refusal;
+    }
+    let stub = env.durable_object("ACCOUNT")?.get_by_name(id)?;
+    stub.fetch_with_request(req).await
+}
+
+/// 1–64 letters, digits, `-` or `_`.
+fn valid_account_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The sign-in stub: `None` when the request carries the dev token.
+fn signed_in(req: &Request, env: &Env) -> Option<Result<Response>> {
+    let Ok(secret) = env.secret("TASKNOTES_DEV_TOKEN") else {
+        return Some(refuse(
+            503,
+            "not_configured",
+            "Sign-in is not configured on this Worker",
+        ));
+    };
+    let expected = secret.to_string();
+    if expected.len() < 32 {
+        return Some(refuse(
+            503,
+            "not_configured",
+            "The sign-in token is too short",
+        ));
+    }
+    let given = req
+        .headers()
+        .get("Authorization")
+        .ok()
+        .flatten()
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+        .unwrap_or_default();
+    if same_secret(given.as_bytes(), expected.as_bytes()) {
+        None
+    } else {
+        Some(refuse(401, "not_signed_in", "Sign in to continue"))
+    }
+}
+
+/// Compares in time that depends only on the lengths.
+fn same_secret(given: &[u8], expected: &[u8]) -> bool {
+    given.len() == expected.len()
+        && given
+            .iter()
+            .zip(expected)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+/// Where a request inside one Account goes: the path after `/v1/db/<id>/`.
+#[derive(Debug, PartialEq, Eq)]
+enum Route<'a> {
+    Commands,
+    Rows,
+    Feed,
+    Images,
+    Image(&'a str),
+    Export,
+    Snapshots,
+    Snapshot(&'a str),
+    Restore(&'a str),
+    Import,
+    #[cfg(feature = "panic-probe")]
+    Panic,
+}
+
+impl<'a> Route<'a> {
+    fn of(rest: &[&'a str]) -> Option<Self> {
+        Some(match rest {
+            ["commands"] => Self::Commands,
+            ["rows"] => Self::Rows,
+            ["feed"] => Self::Feed,
+            ["images"] => Self::Images,
+            ["images", image] => Self::Image(image),
+            ["export.json"] => Self::Export,
+            ["snapshots"] => Self::Snapshots,
+            ["snapshots", snapshot] => Self::Snapshot(snapshot),
+            ["snapshots", snapshot, "restore"] => Self::Restore(snapshot),
+            ["import"] => Self::Import,
+            #[cfg(feature = "panic-probe")]
+            ["panic"] => Self::Panic,
+            _ => return None,
+        })
+    }
+}
+
+fn refuse(status: u16, code: &str, message: &str) -> Result<Response> {
+    Ok(
+        Response::from_json(&json!({"ok": false, "error": {"code": code, "message": message}}))?
+            .with_status(status),
+    )
+}
+
+/// A refusal from the core, with the HTTP status that fits its code.
+fn refused(error: &TaskError) -> Result<Response> {
+    let status = match error.code() {
+        "not_found" => 404,
+        "database_restored" | "revision_conflict" | "stale_preview" | "account_not_empty" => 409,
+        "desktop_only" | "not_trusted" => 403,
+        "storage_unavailable" | "unsupported_schema" | "image_elsewhere" => 503,
+        _ => 400,
+    };
+    refuse(status, error.code(), &error.to_string())
+}
+
+/// Where a feed socket has read to. Kept on the socket, so it survives the
+/// Durable Object hibernating between messages.
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    after: i64,
+}
+
+#[derive(Deserialize)]
+struct RowsQuery {
+    table: Option<String>,
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct FeedQuery {
+    after: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    task: String,
+    id: String,
+    client_change_id: String,
+    read_revision: i64,
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    private: Option<bool>,
+}
+
+fn image_key(account: &str, image: &str) -> String {
+    format!("accounts/{account}/images/{image}")
+}
+
+fn snapshots_prefix(account: &str) -> String {
+    format!("accounts/{account}/snapshots/")
+}
+
+fn snapshot_key(account: &str, snapshot: &str) -> String {
+    format!("{}{snapshot}.json", snapshots_prefix(account))
+}
+
+/// A Worker error as a 503 with no detail: R2 or the runtime failed.
+fn unavailable(what: &str) -> Result<Response> {
+    refuse(503, "storage_unavailable", what)
+}
+
+/// Set while a Restore runs: every change waits until it is done.
+struct Restoring<'a>(&'a Cell<bool>);
+
+impl Drop for Restoring<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+#[durable_object]
+pub struct Account {
+    state: State,
+    env: Env,
+    /// A Restore is running: changes are refused with `restoring` (503).
+    restoring: Cell<bool>,
+    /// Image ids whose bytes are on their way to R2: a second upload of the
+    /// same id waits for the first.
+    uploading: RefCell<HashSet<String>>,
+    /// The Account's day (`TimeZone::day_of`) whose Daily Snapshot exists.
+    daily_done: Cell<Option<i64>>,
+}
+
+impl Account {
+    /// The Account's database, for `interface`, acting for `account`. Until
+    /// Ticket 02 the signed-in Account is the database's own.
+    fn store(
+        &self,
+        interface: Interface,
+        account: &str,
+    ) -> std::result::Result<TaskStore, TaskError> {
+        let storage: JsValue = self.state.storage().as_raw().into();
+        TaskStore::on_durable_object(storage, interface)?.acting_account(account)
+    }
+
+    /// What reads the feed for the open sockets: those belong to the
+    /// person's own windows, whoever sent the change they are told about.
+    fn feed_reader(&self) -> std::result::Result<TaskStore, TaskError> {
+        let storage: JsValue = self.state.storage().as_raw().into();
+        TaskStore::on_durable_object(storage, Interface::Web)
+    }
+
+    fn files(&self) -> Result<Bucket> {
+        self.env.bucket(FILES)
+    }
+
+    /// Takes today's Daily Snapshot if the Account has none yet, before the
+    /// day's first change. A failure only means the next change tries again.
+    async fn daily_snapshot(&self, account: &str) {
+        let Ok(store) = self.store(Interface::Desktop, account) else {
+            return;
+        };
+        let Ok(zone) = store.time_zone() else {
+            return;
+        };
+        let now = Date::now().as_millis() as i64;
+        let today = zone.day_of(now);
+        if self.daily_done.get() == Some(today) {
+            return;
+        }
+        let Ok(taken) = self.list_snapshots(account).await else {
+            return;
+        };
+        if daily_due(&taken, now, &zone)
+            && self
+                .keep_snapshot(account, &store, SnapshotKind::Daily)
+                .await
+                .is_err()
+        {
+            return;
+        }
+        self.daily_done.set(Some(today));
+    }
+
+    /// Takes a Snapshot of `kind`, stores it, then prunes what retention no
+    /// longer keeps.
+    async fn keep_snapshot(
+        &self,
+        account: &str,
+        store: &TaskStore,
+        kind: SnapshotKind,
+    ) -> std::result::Result<SnapshotEntry, String> {
+        let snapshot = store.take_snapshot().map_err(|e| e.to_string())?;
+        let entry = SnapshotEntry::new(kind, snapshot.taken_at);
+        let body = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+        self.files()
+            .map_err(|e| e.to_string())?
+            .put(snapshot_key(account, &entry.id), body)
+            .http_metadata(HttpMetadata {
+                content_type: Some("application/json".into()),
+                ..HttpMetadata::default()
+            })
+            .execute()
+            .await
+            .map_err(|e| e.to_string())?;
+        if kind != SnapshotKind::PreRestore {
+            let zone = store.time_zone().map_err(|e| e.to_string())?;
+            let all = self
+                .list_snapshots(account)
+                .await
+                .map_err(|e| e.to_string())?;
+            let pruned: Vec<String> = to_prune(&all, &zone)
+                .iter()
+                .map(|id| snapshot_key(account, id))
+                .collect();
+            if !pruned.is_empty() {
+                let files = self.files().map_err(|e| e.to_string())?;
+                files
+                    .delete_multiple(pruned)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(entry)
+    }
+
+    /// Every stored Snapshot, oldest first.
+    async fn list_snapshots(&self, account: &str) -> Result<Vec<SnapshotEntry>> {
+        let files = self.files()?;
+        let prefix = snapshots_prefix(account);
+        let mut entries = Vec::new();
+        let mut cursor = None;
+        loop {
+            let mut list = files.list().prefix(prefix.clone());
+            if let Some(cursor) = cursor.take() {
+                list = list.cursor(cursor);
+            }
+            let page = list.execute().await?;
+            for object in page.objects() {
+                let key = object.key();
+                let id = key
+                    .strip_prefix(&prefix)
+                    .and_then(|name| name.strip_suffix(".json"));
+                if let Some(entry) = id.and_then(SnapshotEntry::parse) {
+                    entries.push(entry);
+                }
+            }
+            if !page.truncated() {
+                break;
+            }
+            cursor = page.cursor();
+        }
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(entries)
+    }
+
+    async fn snapshots(&self, req: &Request, account: &str, store: &TaskStore) -> Result<Response> {
+        if req.method() == Method::Get {
+            return Response::from_json(&json!({"snapshots": self.list_snapshots(account).await?}));
+        }
+        match self
+            .keep_snapshot(account, store, SnapshotKind::Manual)
+            .await
+        {
+            Ok(entry) => Ok(Response::from_json(&entry)?.with_status(201)),
+            Err(_) => unavailable("The Snapshot could not be stored"),
+        }
+    }
+
+    /// One stored Snapshot, as it is kept.
+    async fn download_snapshot(&self, account: &str, id: &str) -> Result<Response> {
+        let Some(entry) = SnapshotEntry::parse(id) else {
+            return refuse(404, "not_found", "No such Snapshot");
+        };
+        let Some(object) = self
+            .files()?
+            .get(snapshot_key(account, &entry.id))
+            .execute()
+            .await?
+        else {
+            return refuse(404, "not_found", "No such Snapshot");
+        };
+        let Some(body) = object.body() else {
+            return unavailable("The Snapshot could not be read");
+        };
+        let headers = Headers::new();
+        headers.set("Content-Type", "application/json")?;
+        Ok(Response::from_bytes(body.bytes().await?)?.with_headers(headers))
+    }
+
+    /// Restores Snapshot `id` after keeping a Pre-restore one, while every
+    /// change waits; then every copy rebuilds.
+    async fn restore(&self, account: &str, id: &str, store: &TaskStore) -> Result<Response> {
+        // Refused before the restore holds every change or reads R2.
+        if !store.interface().may_restore() {
+            return refused(&TaskError::RestoreNotAllowed);
+        }
+        let Some(entry) = SnapshotEntry::parse(id) else {
+            return refuse(404, "not_found", "No such Snapshot");
+        };
+        let _restoring = Restoring(&self.restoring);
+        self.restoring.set(true);
+        let Some(object) = self
+            .files()?
+            .get(snapshot_key(account, &entry.id))
+            .execute()
+            .await?
+        else {
+            return refuse(404, "not_found", "No such Snapshot");
+        };
+        let Some(body) = object.body() else {
+            return unavailable("The Snapshot could not be read");
+        };
+        let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body.bytes().await?) else {
+            return refused(&TaskError::SnapshotNotUsable);
+        };
+        if let Err(error) = store.check_restorable(&snapshot) {
+            return refused(&error);
+        }
+        let desktop = match self.store(Interface::Desktop, account) {
+            Ok(desktop) => desktop,
+            Err(error) => return refused(&error),
+        };
+        let pre_restore = match self
+            .keep_snapshot(account, &desktop, SnapshotKind::PreRestore)
+            .await
+        {
+            Ok(pre_restore) => pre_restore,
+            Err(_) => return unavailable("The Pre-restore Snapshot could not be stored"),
+        };
+        match store.restore_snapshot(&snapshot, &entry.id) {
+            Ok(seq) => {
+                self.send_new_entries();
+                Response::from_json(&json!({"ok": true, "seq": seq, "pre_restore": pre_restore}))
+            }
+            Err(error) => refused(&error),
+        }
+    }
+
+    /// Loads a Snapshot into an Account that holds nothing yet; its images'
+    /// bytes follow with `PUT images/<id>`.
+    async fn import(&self, mut req: Request, store: &TaskStore) -> Result<Response> {
+        let body = req.bytes().await?;
+        if body.len() > IMPORT_MAX {
+            return refuse(413, "invalid_input", "The Snapshot is too large");
+        }
+        let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body) else {
+            return refused(&TaskError::SnapshotNotUsable);
+        };
+        match store.load_snapshot_into_empty(&snapshot) {
+            Ok(()) => {
+                self.send_new_entries();
+                let images: Vec<&str> = snapshot.images.iter().map(|i| i.id.as_str()).collect();
+                Response::from_json(&json!({"ok": true, "images": images}))
+            }
+            Err(error) => refused(&error),
+        }
+    }
+
+    /// Takes an image's bytes into R2, then records it as a command. Bytes
+    /// no row names afterwards (a refusal, or a replay that kept another
+    /// id) are taken out again; images are never deleted otherwise.
+    async fn add_image(
+        &self,
+        mut req: Request,
+        account: &str,
+        store: &TaskStore,
+    ) -> Result<Response> {
+        let Ok(query) = req.query::<ImageQuery>() else {
+            return refuse(
+                400,
+                "invalid_input",
+                "task, id, client_change_id and read_revision are needed",
+            );
+        };
+        let media_type = req.headers().get("Content-Type")?.unwrap_or_default();
+        let bytes = req.bytes().await?;
+        if bytes.len() > TASK_IMAGE_BYTES {
+            return refused(&TaskError::InvalidTaskImage);
+        }
+        let image = match StoredImage::of(&query.id, &query.task, &media_type, &bytes) {
+            Ok(image) => image,
+            Err(error) => return refused(&error),
+        };
+        if !self.uploading.borrow_mut().insert(image.id.clone()) {
+            return refuse(409, "image_busy", "This image is already being stored");
+        }
+        let outcome = self
+            .store_and_record(account, store, image.clone(), bytes, query)
+            .await;
+        self.uploading.borrow_mut().remove(&image.id);
+        match outcome {
+            Ok(Ok(outcome)) => {
+                if outcome.seq.is_some() {
+                    self.send_new_entries();
+                }
+                Response::from_json(&outcome)
+            }
+            Ok(Err(error)) => refused(&error),
+            Err(_) => unavailable("The image could not be stored"),
+        }
+    }
+
+    async fn store_and_record(
+        &self,
+        account: &str,
+        store: &TaskStore,
+        image: StoredImage,
+        bytes: Vec<u8>,
+        query: ImageQuery,
+    ) -> Result<std::result::Result<tasknotes_core::commands::Outcome, TaskError>> {
+        let files = self.files()?;
+        let key = image_key(account, &image.id);
+        // An id a row already names keeps the bytes it has.
+        let known = store.task_image(&image.id).is_ok();
+        if !known {
+            files
+                .put(key.clone(), bytes)
+                .http_metadata(HttpMetadata {
+                    content_type: Some(image.media_type.clone()),
+                    ..HttpMetadata::default()
+                })
+                .execute()
+                .await?;
+        }
+        let id = image.id.clone();
+        let outcome = store.run_stored_image(image, query.read_revision, query.client_change_id);
+        if !known && store.task_image(&id).is_err() {
+            files.delete(key).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// `GET`: an image's bytes. `PUT`: the bytes of an image a loaded
+    /// Snapshot names, taken only when they are exactly its own.
+    async fn image(
+        &self,
+        mut req: Request,
+        account: &str,
+        id: &str,
+        store: &TaskStore,
+    ) -> Result<Response> {
+        let image = match store.task_image(id) {
+            Ok(image) => image,
+            Err(error) => return refused(&error),
+        };
+        let files = self.files()?;
+        let key = image_key(account, &image.id);
+        if req.method() == Method::Put {
+            let bytes = req.bytes().await?;
+            if !image.holds(&bytes) {
+                return refused(&TaskError::InvalidTaskImage);
+            }
+            files
+                .put(key, bytes)
+                .http_metadata(HttpMetadata {
+                    content_type: Some(image.media_type.clone()),
+                    ..HttpMetadata::default()
+                })
+                .execute()
+                .await?;
+            return Ok(Response::empty()?.with_status(204));
+        }
+        let Some(object) = files.get(key).execute().await? else {
+            return refused(&TaskError::TaskImageElsewhere);
+        };
+        let Some(body) = object.body() else {
+            return unavailable("The image could not be read");
+        };
+        let headers = Headers::new();
+        headers.set("Content-Type", &image.media_type)?;
+        headers.set("X-Content-Type-Options", "nosniff")?;
+        headers.set("Cache-Control", "private, max-age=31536000, immutable")?;
+        Ok(Response::from_bytes(body.bytes().await?)?.with_headers(headers))
+    }
+
+    /// The JSON export, with every image's bytes read from R2. An image
+    /// added while they are read is fetched on the next round.
+    async fn export(&self, req: &Request, account: &str, store: &TaskStore) -> Result<Response> {
+        let private = req
+            .query::<ExportQuery>()
+            .ok()
+            .and_then(|q| q.private)
+            .unwrap_or(false);
+        let files = self.files()?;
+        let mut bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for _round in 0..3 {
+            let images = match store.list_task_images() {
+                Ok(images) => images,
+                Err(error) => return refused(&error),
+            };
+            for image in images {
+                if bytes.contains_key(&image.id) {
+                    continue;
+                }
+                if let Some(object) = files.get(image_key(account, &image.id)).execute().await?
+                    && let Some(body) = object.body()
+                {
+                    bytes.insert(image.id, body.bytes().await?);
+                }
+            }
+            match store.export_json(private, &|id| bytes.get(id).cloned()) {
+                Ok(document) => {
+                    let headers = Headers::new();
+                    headers.set("Content-Type", "application/json")?;
+                    headers.set(
+                        "Content-Disposition",
+                        "attachment; filename=\"tasknotes-export.json\"",
+                    )?;
+                    return Ok(Response::from_bytes(document)?.with_headers(headers));
+                }
+                Err(TaskError::TaskImageElsewhere) => continue,
+                Err(error) => return refused(&error),
+            }
+        }
+        refused(&TaskError::TaskImageElsewhere)
+    }
+
+    async fn command(&self, mut req: Request, store: &TaskStore) -> Result<Response> {
+        let text = req.text().await?;
+        if text.len() > ENVELOPE_MAX {
+            return refuse(413, "invalid_input", "The command is too large");
+        }
+        let envelope: Envelope = match serde_json::from_str(&text) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                return refuse(
+                    400,
+                    "invalid_input",
+                    &format!("Not a command envelope: {error}"),
+                );
+            }
+        };
+        match store.run_command(envelope) {
+            Ok(outcome) => {
+                if outcome.seq.is_some() {
+                    self.send_new_entries();
+                }
+                Response::from_json(&outcome)
+            }
+            Err(error) => refused(&error),
+        }
+    }
+
+    fn rows(&self, req: &Request, store: &TaskStore) -> Result<Response> {
+        let query: RowsQuery = match req.query() {
+            Ok(query) => query,
+            Err(_) => return refuse(400, "invalid_input", "Unreadable query"),
+        };
+        let Some(table) = query.table else {
+            let last_seq = match store.feed_last_seq() {
+                Ok(seq) => seq,
+                Err(error) => return refused(&error),
+            };
+            return Response::from_json(&json!({"tables": fed_tables(), "last_seq": last_seq}));
+        };
+        let after: Option<Value> = match query.after.as_deref().map(serde_json::from_str) {
+            None => None,
+            Some(Ok(key)) => Some(key),
+            Some(Err(_)) => return refuse(400, "invalid_cursor", "after must be a key in JSON"),
+        };
+        match store.rows_page(&table, after.as_ref(), query.limit.unwrap_or(100)) {
+            Ok(page) => Response::from_json(&page),
+            Err(error) => refused(&error),
+        }
+    }
+
+    /// Accepts a hibernating socket and sends it every entry after `after`
+    /// before this request ends: no command runs in between, so the next
+    /// entry it gets is exactly the one after.
+    fn feed(&self, req: &Request, store: &TaskStore) -> Result<Response> {
+        let is_upgrade = req
+            .headers()
+            .get("Upgrade")
+            .ok()
+            .flatten()
+            .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+        if !is_upgrade {
+            return refuse(426, "invalid_input", "The feed is a WebSocket");
+        }
+        let after = match req.query::<FeedQuery>() {
+            Ok(FeedQuery { after: Some(after) }) => after,
+            Ok(FeedQuery { after: None }) => 0,
+            Err(_) => return refuse(400, "invalid_cursor", "after must be a feed sequence"),
+        };
+        // Refuse a position the feed never gave before upgrading.
+        if let Err(error) = store.feed_after(after, 1) {
+            return refused(&error);
+        }
+        let pair = WebSocketPair::new()?;
+        self.state.accept_web_socket(&pair.server);
+        pair.server.serialize_attachment(Cursor { after })?;
+        if catch_up(store, &pair.server).is_ok() {
+            let last_seq = store.feed_last_seq().unwrap_or(after);
+            let _ = pair
+                .server
+                .send_with_str(json!({"type": "caught_up", "last_seq": last_seq}).to_string());
+        } else {
+            let _ = pair
+                .server
+                .close(Some(1011), Some("The feed could not be read"));
+        }
+        Response::from_websocket(pair.client)
+    }
+
+    /// After a command: every open socket gets what it has not had yet.
+    fn send_new_entries(&self) {
+        let reader = self.feed_reader();
+        for socket in self.state.get_websockets() {
+            let sent = match &reader {
+                Ok(reader) => catch_up(reader, &socket),
+                Err(error) => Err(Error::RustError(error.to_string())),
+            };
+            if sent.is_err() {
+                let _ = socket.close(Some(1011), Some("The feed could not be read"));
+            }
+        }
+    }
+}
+
+/// Sends `socket` every entry after its cursor, one message each, moving
+/// the cursor as it goes. A reader that is too far behind, or from before a
+/// Restore, gets `resync` and the socket closes: it rebuilds its copy from
+/// `rows` and opens the feed again.
+fn catch_up(store: &TaskStore, socket: &WebSocket) -> Result<()> {
+    let Some(Cursor { mut after }) = socket.deserialize_attachment::<Cursor>()? else {
+        return Err(Error::RustError("a feed socket without a cursor".into()));
+    };
+    loop {
+        let read = store
+            .feed_after(after, FEED_READ)
+            .map_err(|error| Error::RustError(error.to_string()))?;
+        match read {
+            FeedRead::Entries { entries, last_seq } => {
+                let Some(last) = entries.last().map(|entry| entry.seq) else {
+                    return Ok(());
+                };
+                for entry in &entries {
+                    let mut message = serde_json::to_value(entry)
+                        .map_err(|error| Error::RustError(error.to_string()))?;
+                    message["type"] = json!("entry");
+                    socket.send_with_str(message.to_string())?;
+                }
+                after = last;
+                socket.serialize_attachment(Cursor { after })?;
+                if after >= last_seq {
+                    return Ok(());
+                }
+            }
+            FeedRead::Resync { last_seq } => {
+                socket
+                    .send_with_str(json!({"type": "resync", "last_seq": last_seq}).to_string())?;
+                socket.close(Some(4000), Some("resync"))?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "panic-probe")]
+fn sql_probe(state: &State) -> tasknotes_core::db::Connection {
+    let storage: JsValue = state.storage().as_raw().into();
+    tasknotes_core::db::Database::from_storage(storage)
+        .connect()
+        .expect("a Durable Object connection")
+}
+
+fn interface_of(req: &Request) -> Option<Interface> {
+    match req
+        .headers()
+        .get("X-Tasknotes-Interface")
+        .ok()
+        .flatten()
+        .as_deref()
+    {
+        None | Some("desktop") => Some(Interface::Desktop),
+        Some("web") => Some(Interface::Web),
+        Some("cli") => Some(Interface::Cli),
+        Some("mcp") => Some(Interface::Mcp),
+        Some(_) => None,
+    }
+}
+
+impl DurableObject for Account {
+    fn new(state: State, env: Env) -> Self {
+        Self {
+            state,
+            env,
+            restoring: Cell::new(false),
+            uploading: RefCell::new(HashSet::new()),
+            daily_done: Cell::new(None),
+        }
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        let Some(interface) = interface_of(&req) else {
+            return refuse(400, "invalid_input", "Unknown interface");
+        };
+        let path = req.path();
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let ["v1", "db", account, rest @ ..] = parts.as_slice() else {
+            return refuse(404, "not_found", "No such address");
+        };
+        let Some(route) = Route::of(rest) else {
+            return refuse(404, "not_found", "No such address");
+        };
+        let account = account.to_string();
+        let store = match self.store(interface, &account) {
+            Ok(store) => store,
+            Err(error) => return refused(&error),
+        };
+        // The Mac app and the website: the person's own windows.
+        let own_device = interface.is_persons_own();
+        let method = req.method();
+        let changes = method != Method::Get;
+        if changes && self.restoring.get() {
+            return refuse(
+                503,
+                "restoring",
+                "A Restore is running; try again in a moment",
+            );
+        }
+        if changes && matches!(route, Route::Commands | Route::Images) {
+            self.daily_snapshot(&account).await;
+        }
+        match (method, route) {
+            #[cfg(feature = "panic-probe")]
+            (Method::Post, Route::Panic) => {
+                // Inside a transaction, as a bug in the core would be.
+                let conn = sql_probe(&self.state);
+                conn.write_transaction(|tx| -> std::result::Result<(), TaskError> {
+                    tx.execute(
+                        "UPDATE feed_state SET last_seq = last_seq + 1000 WHERE id = 1",
+                        tasknotes_core::db::params![],
+                    )?;
+                    panic!("panic probe")
+                })
+                .map_or_else(|error| refused(&error), |()| Response::empty())
+            }
+            (Method::Post, Route::Commands) => self.command(req, &store).await,
+            (Method::Post, Route::Images) => self.add_image(req, &account, &store).await,
+            (Method::Get, Route::Export) => self.export(&req, &account, &store).await,
+            (Method::Post, Route::Restore(id)) => self.restore(&account, id, &store).await,
+            // Rows, the feed, image bytes and Snapshots hold every Note,
+            // those excluded from AI too.
+            (
+                Method::Get,
+                Route::Rows | Route::Feed | Route::Image(_) | Route::Snapshots | Route::Snapshot(_),
+            )
+            | (Method::Put, Route::Image(_))
+            | (Method::Post, Route::Snapshots | Route::Import)
+                if !own_device =>
+            {
+                refuse(
+                    403,
+                    "desktop_only",
+                    "Only the person's own devices read or keep every row",
+                )
+            }
+            (Method::Get, Route::Rows) => self.rows(&req, &store),
+            (Method::Get, Route::Feed) => self.feed(&req, &store),
+            (Method::Get | Method::Put, Route::Image(id)) => {
+                let id = id.to_owned();
+                self.image(req, &account, &id, &store).await
+            }
+            (Method::Get | Method::Post, Route::Snapshots) => {
+                self.snapshots(&req, &account, &store).await
+            }
+            (Method::Get, Route::Snapshot(id)) => self.download_snapshot(&account, id).await,
+            (Method::Post, Route::Import) => self.import(req, &store).await,
+            _ => refuse(405, "invalid_input", "That method is not used here"),
+        }
+    }
+
+    async fn websocket_message(
+        &self,
+        _socket: WebSocket,
+        _message: WebSocketIncomingMessage,
+    ) -> Result<()> {
+        // The feed only sends; changes arrive as commands.
+        Ok(())
+    }
+
+    async fn websocket_close(
+        &self,
+        socket: WebSocket,
+        code: usize,
+        _reason: String,
+        _was_clean: bool,
+    ) -> Result<()> {
+        let code = u16::try_from(code)
+            .ok()
+            .filter(|code| (1000..5000).contains(code) && ![1005, 1006, 1015].contains(code))
+            .unwrap_or(1000);
+        let _ = socket.close(Some(code), Some("closed"));
+        Ok(())
+    }
+
+    async fn websocket_error(&self, _socket: WebSocket, _error: Error) -> Result<()> {
+        Ok(())
+    }
+}

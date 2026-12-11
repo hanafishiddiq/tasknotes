@@ -1,13 +1,14 @@
+mod support;
 use std::collections::HashSet;
-use std::path::Path;
+use support::*;
 
 use tasknotes_core::tasks::{
     ChangeTask, CreateList, CreateTask, Priority, SortMode, Task, TaskError, TaskQuery, TaskStore,
     TaskView, UpdateTaskDetails, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn make(
@@ -71,8 +72,8 @@ fn titles(store: &TaskStore, query: &TaskQuery) -> Vec<String> {
 
 #[test]
 fn status_priority_tag_and_list_filters_combine() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("filters.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = store
         .create_list(CreateList {
             name: "Work".into(),
@@ -151,8 +152,8 @@ fn status_priority_tag_and_list_filters_combine() {
 
 #[test]
 fn priority_mixes_unfinished_and_newest_keeps_groups_while_filtering() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("order.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     use Priority::*;
     use WorkStatus::*;
     make(
@@ -210,8 +211,8 @@ fn priority_mixes_unfinished_and_newest_keeps_groups_while_filtering() {
 
 #[test]
 fn search_pages_never_repeat_or_skip_and_keep_group_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("paging.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let statuses = [
         WorkStatus::Ready,
         WorkStatus::InProgress,
@@ -279,8 +280,8 @@ fn search_pages_never_repeat_or_skip_and_keep_group_order() {
 
 #[test]
 fn a_cursor_only_continues_the_query_that_produced_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("cursor.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     for n in 0..5 {
         make(
             &store,
@@ -336,8 +337,8 @@ fn a_cursor_only_continues_the_query_that_produced_it() {
 
 #[test]
 fn a_query_can_check_whether_one_task_matches_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("one.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let lease = make(
         &store,
         "Renew lease",

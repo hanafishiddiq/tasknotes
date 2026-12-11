@@ -1,10 +1,11 @@
-use tasknotes_core::tasks::{ChangeTask, CreateTask, Priority, TaskStore, WorkStatus};
+mod support;
+use support::*;
+use tasknotes_core::tasks::{ChangeTask, CreateTask, Priority, WorkStatus};
 
 #[test]
 fn priority_and_lifecycle_are_persisted_even_while_idle() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
-    let store = TaskStore::open(&path).unwrap();
+    let path = TestDb::new();
+    let store = open(&path).unwrap();
     let task = store
         .create_task(CreateTask {
             title: "Write a report".into(),
@@ -33,14 +34,14 @@ fn priority_and_lifecycle_are_persisted_even_while_idle() {
     assert_eq!(started.status, WorkStatus::InProgress);
     assert_eq!(started.progress, 0);
     drop(store);
-    let reopened = TaskStore::open(&path).unwrap();
+    let reopened = open(&path).unwrap();
     assert_eq!(reopened.get_task(&started.id).unwrap().unwrap(), started);
 }
 
 #[test]
 fn percent_and_status_transitions_preserve_last_incomplete_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let ready = store
         .create_task(CreateTask {
             title: "Finish outline".into(),
@@ -83,8 +84,8 @@ fn percent_and_status_transitions_preserve_last_incomplete_progress() {
 
 #[test]
 fn contradicting_status_and_progress_are_rejected_without_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let ready = store
         .create_task(CreateTask {
             title: "Do work".into(),
@@ -160,12 +161,13 @@ fn contradicting_status_and_progress_are_rejected_without_changes() {
     assert_eq!(store.get_task(&ready.id).unwrap().unwrap(), completed);
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn v1_database_migrates_without_losing_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
+    let path = TestDb::new();
     {
-        let db = rusqlite::Connection::open(&path).unwrap();
+        let db = sql(&path).unwrap();
         db.execute_batch(
             "CREATE TABLE tasks(
                 id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL,
@@ -184,7 +186,7 @@ fn v1_database_migrates_without_losing_tasks() {
         )
         .unwrap();
     }
-    let store = TaskStore::open(&path).unwrap();
+    let store = open(&path).unwrap();
     let old = store
         .get_task("00000000-0000-4000-8000-000000000001")
         .unwrap()
@@ -217,9 +219,9 @@ fn v1_database_migrates_without_losing_tasks() {
         "migration must preserve old in-progress progress"
     );
     drop(store);
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = sql(&path).unwrap();
     let version: i64 = db
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, tasknotes_core::tasks::SCHEMA_VERSION);
 }
@@ -229,8 +231,8 @@ fn priority_across_unfinished_and_cursor_preserve_all_records() {
     use std::collections::HashSet;
     use tasknotes_core::tasks::SortMode;
 
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
 
     let add = |title: &str, status: Option<WorkStatus>, priority: Priority| {
         let created = store
@@ -347,9 +349,8 @@ fn priority_across_unfinished_and_cursor_preserve_all_records() {
 #[test]
 fn equal_priority_tasks_have_a_deterministic_order_across_pages_and_restarts() {
     use tasknotes_core::tasks::SortMode;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
-    let store = TaskStore::open(&path).unwrap();
+    let path = TestDb::new();
+    let store = open(&path).unwrap();
     let mut created = Vec::new();
     for i in 0..8 {
         let task = store
@@ -378,7 +379,7 @@ fn equal_priority_tasks_have_a_deterministic_order_across_pages_and_restarts() {
     assert!(first_pass.windows(2).all(|pair| pair[0] > pair[1]));
     drop(store);
 
-    let store = TaskStore::open(&path).unwrap();
+    let store = open(&path).unwrap();
     let after_restart = store
         .list_tasks_sorted(20, None, SortMode::Priority)
         .unwrap();

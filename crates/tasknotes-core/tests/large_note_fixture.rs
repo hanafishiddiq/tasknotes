@@ -2,10 +2,11 @@
 //! on a large synthetic collection. Timing is printed, not asserted: the
 //! measured release benchmark belongs to Ticket 17.
 
-use std::collections::HashSet;
-use std::time::Instant;
+mod support;
+use support::*;
 
-use rusqlite::{Connection, params};
+use std::collections::HashSet;
+
 use tasknotes_core::notes::{CreateNote, NoteQuery, NoteScope};
 use tasknotes_core::tasks::TaskStore;
 
@@ -25,9 +26,9 @@ fn pinned(n: usize) -> bool {
     n.is_multiple_of(97)
 }
 
-fn seed(path: &std::path::Path) {
-    drop(TaskStore::open(path).unwrap());
-    let mut conn = Connection::open(path).unwrap();
+fn seed(path: &TestDb) {
+    drop(open(path).unwrap());
+    let conn = sql(path).unwrap();
     let tx = conn.transaction().unwrap();
     tx.execute(
         "INSERT INTO note_folders(id, parent_id, name, name_fold, revision, created_at, updated_at)
@@ -84,12 +85,11 @@ fn expected(matches: impl Fn(usize) -> bool) -> Vec<String> {
 
 #[test]
 fn large_note_collections_list_and_search_in_bounded_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("large-notes.db");
+    let path = TestDb::new();
     seed(&path);
-    let store = TaskStore::open(&path).unwrap();
+    let store = open(&path).unwrap();
 
-    let started = Instant::now();
+    let started = Stopwatch::start();
     let first = store.query_notes(&NoteQuery::default(), 50, None).unwrap();
     println!("first page of {NOTES} Notes: {:?}", started.elapsed());
     assert_eq!(first.items.len(), 50);
@@ -112,7 +112,7 @@ fn large_note_collections_list_and_search_in_bounded_pages() {
         ),
     ];
     for (query, want) in cases {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         let got = walk(&store, &query);
         println!(
             "{} Notes for {:?} in {:?}",
@@ -124,7 +124,7 @@ fn large_note_collections_list_and_search_in_bounded_pages() {
         assert_eq!(got, want);
     }
 
-    let started = Instant::now();
+    let started = Stopwatch::start();
     let search = store
         .query_notes(
             &NoteQuery {
@@ -145,15 +145,14 @@ fn large_note_collections_list_and_search_in_bounded_pages() {
 #[test]
 fn search_snippets_cost_the_page_not_every_match() {
     const LONG_NOTES: usize = 150;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("long-notes.db");
-    drop(TaskStore::open(&path).unwrap());
+    let path = TestDb::new();
+    drop(open(&path).unwrap());
     // About 100 KB per Note, the matched word near the end of each.
     let body = format!(
         "{} lease renewal",
         "filler words for a long body ".repeat(3_500)
     );
-    let mut conn = Connection::open(&path).unwrap();
+    let conn = sql(&path).unwrap();
     let tx = conn.transaction().unwrap();
     for n in 0..LONG_NOTES {
         tx.execute(
@@ -169,7 +168,7 @@ fn search_snippets_cost_the_page_not_every_match() {
         .unwrap();
     }
     tx.commit().unwrap();
-    let store = TaskStore::open(&path).unwrap();
+    let store = open(&path).unwrap();
     let query = NoteQuery {
         text: "lease".into(),
         ..NoteQuery::default()
@@ -179,7 +178,7 @@ fn search_snippets_cost_the_page_not_every_match() {
     let timed = |limit: u32| {
         (0..3)
             .map(|_| {
-                let started = Instant::now();
+                let started = Stopwatch::start();
                 let page = store.query_notes(&query, limit, None).unwrap();
                 (started.elapsed(), page)
             })
@@ -212,8 +211,8 @@ fn search_snippets_cost_the_page_not_every_match() {
 /// a page of one costs. A ratio holds in debug and release builds alike.
 #[test]
 fn a_page_of_snippets_repeats_no_search_for_a_short_prefix() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasknotes.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     for note in 0..400 {
         let words: Vec<String> = (0..100).map(|word| format!("b{note}x{word}")).collect();
         store
@@ -230,7 +229,7 @@ fn a_page_of_snippets_repeats_no_search_for_a_short_prefix() {
     let fastest = |limit: u32| {
         (0..5)
             .map(|_| {
-                let started = Instant::now();
+                let started = Stopwatch::start();
                 let page = store.query_notes(&query, limit, None).unwrap();
                 assert_eq!(page.items.len(), limit as usize);
                 assert!(page.items.iter().all(|n| n.snippet.is_some()));

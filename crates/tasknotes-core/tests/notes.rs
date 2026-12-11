@@ -1,12 +1,12 @@
-use std::path::Path;
-
-use rusqlite::Connection;
+mod support;
+use support::BEFORE_V29;
+use support::*;
 
 use tasknotes_core::notes::{CreateNote, Note, UpdateNote};
 use tasknotes_core::tasks::{CreateTask, Task, TaskError, TaskStore};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn note(store: &TaskStore, markdown: &str) -> Note {
@@ -20,8 +20,7 @@ fn note(store: &TaskStore, markdown: &str) -> Note {
 
 #[test]
 fn a_standalone_note_survives_reopening_the_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("notes.db");
+    let db = TestDb::new();
     let markdown = "# Release plan\n\n- [ ] Draft schema\n- [x] Agree table shape";
     let created = note(&store_at(&db), markdown);
     assert_eq!(created.revision, 1);
@@ -35,8 +34,8 @@ fn a_standalone_note_survives_reopening_the_store() {
 
 #[test]
 fn a_stale_revision_is_a_conflict_and_never_overwrites_the_newer_edit() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("conflict.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = note(&store, "Draft");
     let saved = store
         .update_note(UpdateNote {
@@ -77,8 +76,8 @@ fn titles(page: &tasknotes_core::notes::NotePage) -> Vec<&str> {
 
 #[test]
 fn notes_list_most_recently_edited_first_in_bounded_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("list.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let groceries = note(&store, "Groceries");
     note(&store, "Meeting notes");
     note(&store, "Ideas");
@@ -113,8 +112,8 @@ fn notes_list_most_recently_edited_first_in_bounded_pages() {
 
 #[test]
 fn notes_written_within_one_millisecond_keep_their_edit_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("burst.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let written: Vec<String> = (0..30)
         .map(|n| note(&store, &format!("Note {n:02}")).title)
         .collect();
@@ -131,8 +130,8 @@ fn notes_written_within_one_millisecond_keep_their_edit_order() {
 
 #[test]
 fn the_title_is_the_first_line_without_markdown_syntax() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("titles.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let long = "Plan ".repeat(30);
     let cut = "Plan ".repeat(20);
     let cases = [
@@ -159,8 +158,8 @@ fn the_title_is_the_first_line_without_markdown_syntax() {
 
 #[test]
 fn the_title_shows_the_first_line_as_the_editor_does() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("blocks.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let cases = [
         ("> Quoted line", "Quoted line"),
         ("1. First step\n2. Second step", "First step"),
@@ -180,8 +179,8 @@ fn the_title_shows_the_first_line_as_the_editor_does() {
 
 #[test]
 fn an_oversized_write_is_refused_and_the_last_saved_version_stays() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("size.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let largest = "é".repeat(200_000);
     let kept = note(&store, &largest);
     assert_eq!(kept.markdown.chars().count(), 200_000);
@@ -209,13 +208,12 @@ fn an_oversized_write_is_refused_and_the_last_saved_version_stays() {
 
 #[test]
 fn an_interrupted_save_leaves_the_last_saved_version_recoverable() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("interrupted.db");
+    let path = TestDb::new();
     let store = store_at(&path);
     let kept = note(&store, "Trip plan\n\nBook the train");
     // The write fails after SQLite has started changing the row, as a full
     // disk or an I/O error would.
-    let raw = Connection::open(&path).unwrap();
+    let raw = sql(&path).unwrap();
     raw.execute_batch(
         "CREATE TRIGGER interrupt AFTER UPDATE OF revision ON notes
          BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
@@ -247,25 +245,29 @@ fn an_interrupted_save_leaves_the_last_saved_version_recoverable() {
 /// Later schema steps run straight after v6.
 const CURRENT_VERSION: i64 = tasknotes_core::tasks::SCHEMA_VERSION;
 
-fn version(db: &Path) -> i64 {
-    Connection::open(db)
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
+fn version(db: &TestDb) -> i64 {
+    sql(db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// A database exactly as schema v5 left it, holding one Task.
-fn v5_database(db: &Path) -> Task {
+fn v5_database(db: &TestDb) -> Task {
     let task = store_at(db)
         .create_task(CreateTask {
             title: "Existing Task".into(),
             description: "Kept across the upgrade".into(),
         })
         .unwrap();
-    Connection::open(db)
+    sql(db)
         .unwrap()
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts; DROP TABLE notes; DROP TABLE note_folders;
              DROP TABLE IF EXISTS audit_entries; DROP TABLE IF EXISTS bulk_requests; DROP TABLE IF EXISTS retired_revisions; DROP TABLE IF EXISTS pomodoro_sessions;
              DROP INDEX tasks_open_difficulty_order; DROP INDEX tasks_open_priority_order; CREATE INDEX tasks_status_priority_order ON tasks (CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, created_at DESC, id DESC); ALTER TABLE tasks DROP COLUMN difficulty; ALTER TABLE lists DROP COLUMN icon; ALTER TABLE lists DROP COLUMN color;
@@ -273,16 +275,17 @@ fn v5_database(db: &Path) -> Task {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version = 5;",
+             {BEFORE_V29} PRAGMA user_version = 5;"),
         )
         .unwrap();
     task
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v5_database_gains_notes_without_touching_its_tasks() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("v5.db");
+    let db = TestDb::new();
     let task = v5_database(&db);
 
     let store = store_at(&db);
@@ -299,20 +302,21 @@ fn a_v5_database_gains_notes_without_touching_its_tasks() {
     assert_eq!(note(&store, "First Note").title, "First Note");
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_v6_migration_rolls_back_and_keeps_the_v5_database_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("collision.db");
+    let db = TestDb::new();
     let task = v5_database(&db);
     // The notes table is created first; the index name then collides.
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("CREATE TABLE notes_updated_order(collision INTEGER);")
         .unwrap();
 
-    assert!(TaskStore::open(&db).is_err());
+    assert!(open(&db).is_err());
     assert_eq!(version(&db), 5);
-    let half_done: bool = Connection::open(&db)
+    let half_done: bool = sql(&db)
         .unwrap()
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'notes')",
@@ -325,7 +329,7 @@ fn a_failed_v6_migration_rolls_back_and_keeps_the_v5_database_usable() {
         "the notes table must roll back with the failed migration"
     );
 
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("DROP TABLE notes_updated_order;")
         .unwrap();
@@ -339,8 +343,8 @@ fn a_failed_v6_migration_rolls_back_and_keeps_the_v5_database_usable() {
 
 #[test]
 fn the_title_reads_canonical_markdown_escapes_and_marks_as_plain_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("escapes.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let cases = [
         // The editor saves literal * _ ` ~ \ with a backslash.
         ("Budget: 5 \\* 3 = 15", "Budget: 5 * 3 = 15"),

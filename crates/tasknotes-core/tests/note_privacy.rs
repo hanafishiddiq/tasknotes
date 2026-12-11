@@ -2,7 +2,8 @@
 //! every AI-facing interface (CLI, MCP); the desktop is the person themself.
 //! Synthetic data only.
 
-use std::path::PathBuf;
+mod support;
+use support::*;
 
 use tasknotes_core::audit::Interface;
 use tasknotes_core::notes::{CreateNote, Note};
@@ -10,23 +11,20 @@ use tasknotes_core::privacy::SetNoteExcludeFromAi;
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
 struct Fixture {
-    _dir: tempfile::TempDir,
-    db: PathBuf,
+    db: TestDb,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("privacy.db");
-        Self { _dir: dir, db }
+        Self { db: TestDb::new() }
     }
 
     fn desktop(&self) -> TaskStore {
-        TaskStore::open(&self.db).unwrap()
+        open(&self.db).unwrap()
     }
 
     fn ai(&self) -> TaskStore {
-        TaskStore::open_as(&self.db, Interface::Cli).unwrap()
+        open_as(&self.db, Interface::Cli).unwrap()
     }
 }
 
@@ -70,13 +68,15 @@ fn an_excluded_note_reads_as_missing_to_ai_but_stays_open_on_the_desktop() {
     assert_eq!(fx.ai().get_note(&private.id).unwrap(), Some(shared));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v10_database_keeps_its_notes_visible_to_ai_after_gaining_the_flag() {
     let fx = Fixture::new();
     let kept = note(&fx.desktop(), "# Existing synthetic Note");
-    let conn = rusqlite::Connection::open(&fx.db).unwrap();
+    let conn = sql(&fx.db).unwrap();
     conn.execute_batch(
-        "DROP TABLE pomodoro_sessions;
+        &format!("DROP TABLE pomodoro_sessions;
          ALTER TABLE notes DROP COLUMN exclude_from_ai;
          ALTER TABLE audit_entries DROP COLUMN hidden_from_ai;
          ALTER TABLE audit_entries DROP COLUMN requested_by;
@@ -88,15 +88,15 @@ fn a_v10_database_keeps_its_notes_visible_to_ai_after_gaining_the_flag() {
          DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
              DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
-             PRAGMA user_version = 10;",
+             {BEFORE_V29} PRAGMA user_version = 10;"),
     )
     .unwrap();
     drop(conn);
 
     let ai = fx.ai();
-    let version: i64 = rusqlite::Connection::open(&fx.db)
+    let version: i64 = sql(&fx.db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, tasknotes_core::tasks::SCHEMA_VERSION);
     let read = ai.get_note(&kept.id).unwrap().unwrap();
@@ -820,17 +820,14 @@ fn ai_note_and_link_stamps_ignore_excluded_notes() {
     let private = note(&desktop, "# Private synthetic page");
     desktop.link_note(&chore.id, &private.id).unwrap();
     exclude(&desktop, &private, true).unwrap();
-    let conn = rusqlite::Connection::open(&fx.db).unwrap();
+    let conn = sql(&fx.db).unwrap();
     conn.execute(
         "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
-        rusqlite::params![FUTURE, private.id],
+        params![FUTURE, private.id],
     )
     .unwrap();
-    conn.execute(
-        "UPDATE task_note_links SET linked_at = ?1",
-        rusqlite::params![FUTURE],
-    )
-    .unwrap();
+    conn.execute("UPDATE task_note_links SET linked_at = ?1", params![FUTURE])
+        .unwrap();
 
     let ai = fx.ai();
     let mine = note(&ai, "# AI synthetic page");

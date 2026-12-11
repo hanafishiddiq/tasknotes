@@ -2,6 +2,9 @@
 //! include Notes marked Exclude from AI when the person asks; an AI-facing
 //! export never does. Removed items are exported and labeled. Synthetic data.
 
+// Native only: exports are written to files, and a Durable Object has no file system.
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

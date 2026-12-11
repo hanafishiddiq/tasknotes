@@ -21,6 +21,10 @@ pub fn start_daily_backups(store: TaskStore) {
         .name("tasknotes-backups".into())
         .spawn(move || {
             loop {
+                // Today is a day on the Account's zone: this Mac's own.
+                if let Err(error) = store.follow_this_computers_time_zone() {
+                    eprintln!("Tasknotes could not keep this Mac's time zone: {error}");
+                }
                 match store.ensure_daily_backup() {
                     Ok(taken) => log_retention(taken.and_then(|t| t.retention_error)),
                     Err(error) => eprintln!("Tasknotes could not take today's backup: {error}"),
@@ -87,7 +91,7 @@ pub fn export_data(
     store
         .export_data(ExportRequest {
             format,
-            destination: unused_path(folder, &suggested_name(format, now, TimeZone::Local)),
+            destination: unused_path(folder, &suggested_name(format, now, TimeZone::system())),
             include_private_notes,
         })
         .map_err(|error| error.to_string())

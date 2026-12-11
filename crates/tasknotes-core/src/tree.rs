@@ -4,7 +4,7 @@
 //! naming a row of the same table, so one walk serves both; each kind keeps
 //! its own refusals, so an interface still says "List" or "folder".
 
-use rusqlite::{Connection, params};
+use crate::db::{Connection, params};
 
 use crate::tasks::TaskError;
 
@@ -57,7 +57,7 @@ impl Tree {
         ))?;
         let ids = stmt
             .query_map(params![id, WALK_LIMIT], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
+            .collect::<crate::db::Result<Vec<String>>>()?;
         Ok(ids)
     }
 

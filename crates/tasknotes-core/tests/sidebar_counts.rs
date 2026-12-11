@@ -3,6 +3,9 @@
 //! included) and Removed never count, and a List counts only its own Tasks
 //! (GLOSSARY "List"). Synthetic data only.
 
+mod support;
+use support::*;
+
 use tasknotes_core::removed::SetRemoved;
 use tasknotes_core::tasks::{
     ChangeTask, CreateList, CreateSubList, CreateTask, List, SetListRemoved, Task, TaskStore,
@@ -10,14 +13,14 @@ use tasknotes_core::tasks::{
 };
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: TestDb,
     store: TaskStore,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDb::new();
     World {
-        store: TaskStore::open(&dir.path().join("counts.db")).unwrap(),
+        store: open(&dir).unwrap(),
         _dir: dir,
     }
 }

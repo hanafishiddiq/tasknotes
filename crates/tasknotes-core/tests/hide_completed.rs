@@ -2,14 +2,15 @@
 //! Completed Tasks (Won't Do included) out of its pages, and count them with
 //! the same filters, so "Show Completed (N)" says how many are hidden.
 
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::tasks::{
     ChangeTask, CreateList, CreateTask, Priority, Task, TaskQuery, TaskStore, TaskView, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn make(
@@ -57,8 +58,8 @@ fn titles(store: &TaskStore, query: &TaskQuery) -> Vec<String> {
 
 #[test]
 fn a_view_can_leave_its_completed_tasks_out_and_count_them_with_its_filters() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("hide.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = store
         .create_list(CreateList {
             name: "Synthetic work".into(),

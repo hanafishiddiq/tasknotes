@@ -1,6 +1,7 @@
 //! Ticket 09: Removed is a reversible disposition (ADR-0002). Synthetic data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::note_folders::{
     CreateNoteFolder, MoveNoteFolder, NoteFolder, RenameNoteFolder,
@@ -14,8 +15,8 @@ use tasknotes_core::tasks::{
     TaskError, TaskQuery, TaskStore, UpdateTask, UpdateTaskDetails, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -63,8 +64,8 @@ fn visible_titles(store: &TaskStore, text: &str) -> Vec<String> {
 
 #[test]
 fn a_removed_task_leaves_views_and_search_and_restore_brings_back_everything() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = task(&store, "Draft quarterly report");
     let started = store
         .record_progress(RecordProgress {
@@ -130,8 +131,8 @@ fn a_removed_task_leaves_views_and_search_and_restore_brings_back_everything() {
 
 #[test]
 fn removing_a_task_checks_its_revision_and_refuses_a_repeat() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let item = task(&store, "Book the venue");
     assert!(matches!(
         store.set_task_removed(set(&item.id, item.revision + 5, true)),
@@ -180,8 +181,8 @@ fn task_in(store: &TaskStore, title: &str, list: &List) -> Task {
 
 #[test]
 fn restoring_a_list_leaves_a_task_removed_on_its_own_in_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let trip = list(&store, "Trip");
     let pack = task_in(&store, "Pack bags", &trip);
     let alone = task_in(&store, "Cancel hotel", &trip);
@@ -210,8 +211,8 @@ fn restoring_a_list_leaves_a_task_removed_on_its_own_in_removed() {
 
 #[test]
 fn a_task_in_removed_cannot_be_changed_until_it_is_restored() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let item = task(&store, "Renew passport");
     let item = store
         .set_task_removed(set(&item.id, item.revision, true))
@@ -257,15 +258,19 @@ fn a_task_in_removed_cannot_be_changed_until_it_is_restored() {
     );
 }
 
-fn version(db: &Path) -> i64 {
-    rusqlite::Connection::open(db)
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
+fn version(db: &TestDb) -> i64 {
+    sql(db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// A database exactly as schema v8 left it, holding one Note in one folder.
-fn v8_database(db: &Path) -> (String, String) {
+fn v8_database(db: &TestDb) -> (String, String) {
     let store = store_at(db);
     let travel = store
         .create_note_folder(CreateNoteFolder {
@@ -280,10 +285,10 @@ fn v8_database(db: &Path) -> (String, String) {
         })
         .unwrap();
     drop(store);
-    rusqlite::Connection::open(db)
+    sql(db)
         .unwrap()
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX notes_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX notes_removed_order;
              DROP INDEX lists_removed_order; DROP INDEX note_folders_removed_order;
              DROP INDEX note_folders_sibling_name;
              ALTER TABLE notes DROP COLUMN removed_at;
@@ -298,16 +303,17 @@ fn v8_database(db: &Path) -> (String, String) {
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
              DROP INDEX note_folders_manual_order; ALTER TABLE note_folders DROP COLUMN position; ALTER TABLE note_folders DROP COLUMN icon; ALTER TABLE note_folders DROP COLUMN color;
-             PRAGMA user_version = 8;",
+             {BEFORE_V29} PRAGMA user_version = 8;"),
         )
         .unwrap();
     (travel.id, packing.id)
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v8_database_keeps_its_notes_and_folders_and_gains_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("v8.db");
+    let db = TestDb::new();
     let (folder_id, note_id) = v8_database(&db);
     assert_eq!(version(&db), 8);
 
@@ -322,20 +328,21 @@ fn a_v8_database_keeps_its_notes_and_folders_and_gains_removed() {
         .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_v9_migration_rolls_back_and_keeps_the_database_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("collision.db");
+    let db = TestDb::new();
     let (_, note_id) = v8_database(&db);
     // The columns are added first; the index name then collides.
-    rusqlite::Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("CREATE TABLE notes_removed_order(collision INTEGER);")
         .unwrap();
 
-    assert!(TaskStore::open(&db).is_err());
+    assert!(open(&db).is_err());
     assert_eq!(version(&db), 8);
-    let half_done: bool = rusqlite::Connection::open(&db)
+    let half_done: bool = sql(&db)
         .unwrap()
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('notes') WHERE name = 'removed_at')",
@@ -348,7 +355,7 @@ fn a_failed_v9_migration_rolls_back_and_keeps_the_database_usable() {
         "notes.removed_at must roll back with the migration"
     );
 
-    rusqlite::Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("DROP TABLE notes_removed_order;")
         .unwrap();
@@ -369,8 +376,8 @@ fn note_titles(store: &TaskStore, query: NoteQuery) -> Vec<String> {
 
 #[test]
 fn a_removed_note_leaves_lists_search_and_links_and_restore_brings_it_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("n.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = store
         .create_note_folder(CreateNoteFolder {
             name: "Work".into(),
@@ -446,8 +453,8 @@ fn a_removed_note_leaves_lists_search_and_links_and_restore_brings_it_back() {
 
 #[test]
 fn a_note_in_removed_cannot_be_changed_until_it_is_restored() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("n.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let draft = note(&store, "# Letter");
     assert!(matches!(
         store.set_note_removed(set(&draft.id, draft.revision + 1, true)),
@@ -522,8 +529,8 @@ fn all_notes(store: &TaskStore) -> Vec<String> {
 
 #[test]
 fn removing_a_folder_hides_its_subtree_and_restoring_it_keeps_individually_removed_items_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("f.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let meetings = folder(&store, "Meetings", Some(&work));
     let archive = folder(&store, "Archive", Some(&work));
@@ -625,8 +632,8 @@ fn removing_a_folder_hides_its_subtree_and_restoring_it_keeps_individually_remov
 
 #[test]
 fn nothing_can_be_put_into_or_changed_inside_a_removed_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("f.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let home = folder(&store, "Home", None);
     let garden = folder(&store, "Garden", Some(&home));
     let seeds = note_at(&store, "# Seeds", &garden);
@@ -678,8 +685,8 @@ fn nothing_can_be_put_into_or_changed_inside_a_removed_folder() {
 
 #[test]
 fn a_removed_folder_frees_its_name_and_cannot_be_restored_over_an_active_sibling() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("f.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let first = folder(&store, "Ideas", None);
     assert!(matches!(
         store.set_note_folder_removed(set(&first.id, first.revision + 1, true)),
@@ -714,14 +721,18 @@ fn unit<T>(result: Result<T, TaskError>) -> Result<(), TaskError> {
     result.map(|_| ())
 }
 
+// Native only: it needs the clock to move between two writes, and a Durable Object's clock stands still while one request runs (online, each write is a request of its own).
+#[cfg(not(target_arch = "wasm32"))]
 fn pause() {
     std::thread::sleep(std::time::Duration::from_millis(3));
 }
 
+// Native only: it needs the clock to move between two writes, and a Durable Object's clock stands still while one request runs (online, each write is a request of its own).
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_removed_view_lists_every_kind_newest_first_in_bounded_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("r.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let trip = list(&store, "Trip");
     let tickets = task_in(&store, "Buy tickets", &trip);
     task_in(&store, "Pack bags", &trip);
@@ -784,8 +795,8 @@ fn the_removed_view_lists_every_kind_newest_first_in_bounded_pages() {
 
 #[test]
 fn an_unlinked_link_cannot_be_brought_back_onto_a_removed_task_or_note() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("l.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let errand = task(&store, "Return library books");
     let list_note = note(&store, "# Book list");
     let link = store.link_note(&errand.id, &list_note.id).unwrap();
@@ -815,8 +826,8 @@ fn an_unlinked_link_cannot_be_brought_back_onto_a_removed_task_or_note() {
 
 #[test]
 fn an_item_hidden_by_a_removed_container_cannot_be_removed_on_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("h.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let trip = list(&store, "Trip");
     let pack = task_in(&store, "Pack bags", &trip);
     let work = folder(&store, "Work", None);
@@ -854,8 +865,8 @@ fn an_item_hidden_by_a_removed_container_cannot_be_removed_on_its_own() {
 
 #[test]
 fn restoring_a_folder_brings_its_note_back_into_a_tasks_linked_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("k.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let launch = task(&store, "Plan product launch");
     let work = folder(&store, "Work", None);
     let meetings = folder(&store, "Meetings", Some(&work));
@@ -895,8 +906,8 @@ fn removed_titles(store: &TaskStore, text: &str) -> Vec<String> {
 
 #[test]
 fn the_removed_view_can_be_searched_across_every_kind() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("s.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let garden = list(&store, "Garden chores");
     let seeds = task_in(&store, "Order seeds", &garden);
     let pruning = task(&store, "Prune roses");
@@ -953,4 +964,41 @@ fn the_removed_view_can_be_searched_across_every_kind() {
         store.list_removed("roses", 2, first.next_cursor.as_deref()),
         Err(TaskError::InvalidRemovedCursor)
     ));
+}
+
+/// Batch 6, Ticket 01, Step 0 rule 3: a Durable Object refuses LIKE
+/// patterns over 50 bytes, so Removed matches names without LIKE. A word
+/// longer than that still finds the List and the folder it is in.
+#[test]
+fn a_word_longer_than_a_like_pattern_still_finds_removed_names() {
+    let dir = TestDb::new();
+    let store = store_at(&dir);
+    let word = "Synthetictestingwordthatislongerthanfiftybytesforsure";
+    assert!(word.len() > 50);
+    let list = store
+        .create_list(CreateList {
+            name: format!("Archive {word}"),
+        })
+        .unwrap();
+    set_list(&store, &list, true);
+    let folder = store
+        .create_note_folder(CreateNoteFolder {
+            name: format!("{word} notes"),
+            parent_id: None,
+        })
+        .unwrap();
+    store
+        .set_note_folder_removed(SetRemoved {
+            id: folder.id.clone(),
+            expected_revision: folder.revision,
+            removed: true,
+        })
+        .unwrap();
+
+    let mut found = removed_titles(&store, &word.to_lowercase());
+    found.sort();
+    assert_eq!(
+        found,
+        vec![format!("Archive {word}"), format!("{word} notes")]
+    );
 }

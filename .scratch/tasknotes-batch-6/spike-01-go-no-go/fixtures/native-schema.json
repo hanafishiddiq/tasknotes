@@ -1,0 +1,356 @@
+[
+ {
+  "type": "table",
+  "name": "tasks",
+  "tbl_name": "tasks",
+  "sql": "CREATE TABLE tasks (\n                    id TEXT PRIMARY KEY NOT NULL,\n                    title TEXT NOT NULL CHECK (length(trim(title)) > 0),\n                    description TEXT NOT NULL DEFAULT '',\n                    status TEXT NOT NULL DEFAULT 'ready'\n                        CHECK (status IN ('ready', 'in_progress', 'completed')),\n                    priority TEXT NOT NULL DEFAULT 'medium'\n                        CHECK (priority IN ('very_low', 'low', 'medium', 'high', 'very_high')),\n                    progress INTEGER NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),\n                    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n                    created_at INTEGER NOT NULL,\n                    updated_at INTEGER NOT NULL\n                , previous_incomplete_progress\n                 INTEGER NOT NULL DEFAULT 0 CHECK (previous_incomplete_progress BETWEEN 0 AND 99), next_step TEXT NOT NULL DEFAULT '', list_id TEXT REFERENCES lists(id) ON DELETE RESTRICT, due_date TEXT\n                   CHECK(due_date IS NULL OR length(due_date) = 10), removed_at INTEGER, difficulty TEXT CHECK (difficulty IS NULL\n             OR difficulty IN ('very_easy', 'easy', 'medium', 'hard', 'very_hard')), wont_do INTEGER NOT NULL DEFAULT 0\n             CHECK (wont_do IN (0, 1) AND (wont_do = 0 OR status = 'completed')), wont_do_from TEXT\n             CHECK ((wont_do = 0 AND wont_do_from IS NULL)\n                    OR (wont_do = 1 AND wont_do_from IS NOT NULL\n                        AND wont_do_from IN ('ready', 'in_progress'))), position INTEGER NOT NULL DEFAULT 0)"
+ },
+ {
+  "type": "index",
+  "name": "tasks_created_order",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_created_order\n                  ON tasks(created_at DESC, id DESC)"
+ },
+ {
+  "type": "index",
+  "name": "tasks_status_newest_order",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_status_newest_order ON tasks (\n                     CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC,\n                     created_at DESC, id DESC\n                 )"
+ },
+ {
+  "type": "table",
+  "name": "progress_entries",
+  "tbl_name": "progress_entries",
+  "sql": "CREATE TABLE progress_entries (\n                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,\n                    id TEXT NOT NULL UNIQUE,\n                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,\n                    previous_status TEXT NOT NULL CHECK(previous_status IN ('ready', 'in_progress', 'completed')),\n                    status TEXT NOT NULL CHECK(status IN ('ready', 'in_progress', 'completed')),\n                    previous_progress INTEGER NOT NULL CHECK(previous_progress BETWEEN 0 AND 100),\n                    progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 100),\n                    note TEXT NOT NULL DEFAULT '',\n                    next_step TEXT NOT NULL DEFAULT '',\n                    created_at INTEGER NOT NULL\n                 , previous_wont_do INTEGER NOT NULL DEFAULT 0\n             CHECK (previous_wont_do IN (0, 1)), wont_do INTEGER NOT NULL DEFAULT 0\n             CHECK (wont_do IN (0, 1)))"
+ },
+ {
+  "type": "index",
+  "name": "progress_entries_task_sequence",
+  "tbl_name": "progress_entries",
+  "sql": "CREATE INDEX progress_entries_task_sequence ON progress_entries(task_id, sequence DESC)"
+ },
+ {
+  "type": "table",
+  "name": "lists",
+  "tbl_name": "lists",
+  "sql": "CREATE TABLE lists (\n                    id TEXT PRIMARY KEY NOT NULL,\n                    name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 100),\n                    revision INTEGER NOT NULL CHECK(revision >= 1),\n                    created_at INTEGER NOT NULL,\n                    updated_at INTEGER NOT NULL,\n                    removed_at INTEGER\n                 , position INTEGER NOT NULL DEFAULT 0, icon TEXT\n           CHECK (icon IS NULL OR length(icon) BETWEEN 1 AND 64), color TEXT\n           CHECK (color IS NULL OR length(color) BETWEEN 1 AND 32), parent_id TEXT\n           REFERENCES lists(id) ON DELETE RESTRICT\n           CHECK (parent_id IS NULL OR parent_id <> id))"
+ },
+ {
+  "type": "index",
+  "name": "tasks_list_created",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_list_created ON tasks(list_id, created_at DESC, id DESC)"
+ },
+ {
+  "type": "table",
+  "name": "tags",
+  "tbl_name": "tags",
+  "sql": "CREATE TABLE tags (\n                    name TEXT PRIMARY KEY COLLATE NOCASE NOT NULL\n                      CHECK(length(trim(name)) BETWEEN 1 AND 40),\n                    fold TEXT NOT NULL UNIQUE\n                 )"
+ },
+ {
+  "type": "table",
+  "name": "task_tags",
+  "tbl_name": "task_tags",
+  "sql": "CREATE TABLE task_tags (\n                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,\n                    tag_name TEXT NOT NULL REFERENCES tags(name) ON DELETE RESTRICT,\n                    PRIMARY KEY(task_id, tag_name)\n                 )"
+ },
+ {
+  "type": "index",
+  "name": "task_tags_tag_name",
+  "tbl_name": "task_tags",
+  "sql": "CREATE INDEX task_tags_tag_name ON task_tags(tag_name, task_id)"
+ },
+ {
+  "type": "table",
+  "name": "task_fields_fts",
+  "tbl_name": "task_fields_fts",
+  "sql": "CREATE VIRTUAL TABLE task_fields_fts USING fts5(title, description, next_step, tokenize='unicode61 remove_diacritics 2')"
+ },
+ {
+  "type": "table",
+  "name": "progress_fts",
+  "tbl_name": "progress_fts",
+  "sql": "CREATE VIRTUAL TABLE progress_fts USING fts5(note, next_step, task_rowid UNINDEXED, tokenize='unicode61 remove_diacritics 2')"
+ },
+ {
+  "type": "trigger",
+  "name": "tasks_fts_insert",
+  "tbl_name": "tasks",
+  "sql": "CREATE TRIGGER tasks_fts_insert AFTER INSERT ON tasks BEGIN\n           INSERT INTO task_fields_fts(rowid, title, description, next_step)\n           VALUES (new.rowid, new.title, new.description, new.next_step);\n         END"
+ },
+ {
+  "type": "trigger",
+  "name": "tasks_fts_update",
+  "tbl_name": "tasks",
+  "sql": "CREATE TRIGGER tasks_fts_update AFTER UPDATE OF title, description, next_step ON tasks BEGIN\n           DELETE FROM task_fields_fts WHERE rowid = old.rowid;\n           INSERT INTO task_fields_fts(rowid, title, description, next_step)\n           VALUES (new.rowid, new.title, new.description, new.next_step);\n         END"
+ },
+ {
+  "type": "trigger",
+  "name": "tasks_fts_delete",
+  "tbl_name": "tasks",
+  "sql": "CREATE TRIGGER tasks_fts_delete AFTER DELETE ON tasks BEGIN\n           DELETE FROM task_fields_fts WHERE rowid = old.rowid;\n         END"
+ },
+ {
+  "type": "trigger",
+  "name": "progress_fts_insert",
+  "tbl_name": "progress_entries",
+  "sql": "CREATE TRIGGER progress_fts_insert AFTER INSERT ON progress_entries\n           WHEN new.note <> '' OR new.next_step <> '' BEGIN\n           INSERT INTO progress_fts(rowid, note, next_step, task_rowid)\n           VALUES (new.sequence, new.note, new.next_step,\n                   (SELECT rowid FROM tasks WHERE id = new.task_id));\n         END"
+ },
+ {
+  "type": "table",
+  "name": "notes",
+  "tbl_name": "notes",
+  "sql": "CREATE TABLE notes (\n            id TEXT PRIMARY KEY NOT NULL,\n            markdown TEXT NOT NULL,\n            title TEXT NOT NULL,\n            revision INTEGER NOT NULL CHECK(revision >= 1),\n            created_at INTEGER NOT NULL,\n            updated_at INTEGER NOT NULL\n         , folder_id TEXT REFERENCES note_folders(id) ON DELETE RESTRICT, pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)), removed_at INTEGER, exclude_from_ai INTEGER NOT NULL DEFAULT 0\n           CHECK(exclude_from_ai IN (0, 1)))"
+ },
+ {
+  "type": "table",
+  "name": "task_note_links",
+  "tbl_name": "task_note_links",
+  "sql": "CREATE TABLE task_note_links (\n            id TEXT PRIMARY KEY NOT NULL,\n            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,\n            note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE RESTRICT,\n            linked_at INTEGER NOT NULL,\n            unlinked_at INTEGER,\n            UNIQUE(task_id, note_id)\n         )"
+ },
+ {
+  "type": "index",
+  "name": "task_note_links_task_order",
+  "tbl_name": "task_note_links",
+  "sql": "CREATE INDEX task_note_links_task_order\n           ON task_note_links(task_id, linked_at DESC, id DESC) WHERE unlinked_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "task_note_links_note_order",
+  "tbl_name": "task_note_links",
+  "sql": "CREATE INDEX task_note_links_note_order\n           ON task_note_links(note_id, linked_at DESC, id DESC) WHERE unlinked_at IS NULL"
+ },
+ {
+  "type": "table",
+  "name": "note_folders",
+  "tbl_name": "note_folders",
+  "sql": "CREATE TABLE note_folders (\n            id TEXT PRIMARY KEY NOT NULL,\n            parent_id TEXT REFERENCES note_folders(id) ON DELETE RESTRICT,\n            name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 100),\n            name_fold TEXT NOT NULL,\n            revision INTEGER NOT NULL CHECK(revision >= 1),\n            created_at INTEGER NOT NULL,\n            updated_at INTEGER NOT NULL, removed_at INTEGER, position INTEGER NOT NULL DEFAULT 0, icon TEXT\n           CHECK (icon IS NULL OR length(icon) BETWEEN 1 AND 64), color TEXT\n           CHECK (color IS NULL OR length(color) BETWEEN 1 AND 32),\n            CHECK(parent_id IS NULL OR parent_id <> id)\n         )"
+ },
+ {
+  "type": "index",
+  "name": "notes_all_order",
+  "tbl_name": "notes",
+  "sql": "CREATE INDEX notes_all_order ON notes(pinned DESC, updated_at DESC, id DESC)"
+ },
+ {
+  "type": "index",
+  "name": "notes_folder_order",
+  "tbl_name": "notes",
+  "sql": "CREATE INDEX notes_folder_order ON notes(folder_id, pinned DESC, updated_at DESC, id DESC)"
+ },
+ {
+  "type": "table",
+  "name": "notes_fts",
+  "tbl_name": "notes_fts",
+  "sql": "CREATE VIRTUAL TABLE notes_fts USING fts5(\n            markdown, content='notes', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2'\n         )"
+ },
+ {
+  "type": "trigger",
+  "name": "notes_fts_insert",
+  "tbl_name": "notes",
+  "sql": "CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN\n           INSERT INTO notes_fts(rowid, markdown) VALUES (new.rowid, new.markdown);\n         END"
+ },
+ {
+  "type": "trigger",
+  "name": "notes_fts_update",
+  "tbl_name": "notes",
+  "sql": "CREATE TRIGGER notes_fts_update AFTER UPDATE OF markdown ON notes BEGIN\n           INSERT INTO notes_fts(notes_fts, rowid, markdown) VALUES ('delete', old.rowid, old.markdown);\n           INSERT INTO notes_fts(rowid, markdown) VALUES (new.rowid, new.markdown);\n         END"
+ },
+ {
+  "type": "trigger",
+  "name": "notes_fts_delete",
+  "tbl_name": "notes",
+  "sql": "CREATE TRIGGER notes_fts_delete AFTER DELETE ON notes BEGIN\n           INSERT INTO notes_fts(notes_fts, rowid, markdown) VALUES ('delete', old.rowid, old.markdown);\n         END"
+ },
+ {
+  "type": "index",
+  "name": "note_folders_sibling_name",
+  "tbl_name": "note_folders",
+  "sql": "CREATE UNIQUE INDEX note_folders_sibling_name\n           ON note_folders(coalesce(parent_id, ''), name_fold) WHERE removed_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "tasks_removed_order",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_removed_order ON tasks(removed_at DESC, id DESC)\n           WHERE removed_at IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "notes_removed_order",
+  "tbl_name": "notes",
+  "sql": "CREATE INDEX notes_removed_order ON notes(removed_at DESC, id DESC)\n           WHERE removed_at IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "lists_removed_order",
+  "tbl_name": "lists",
+  "sql": "CREATE INDEX lists_removed_order ON lists(removed_at DESC, id DESC)\n           WHERE removed_at IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "note_folders_removed_order",
+  "tbl_name": "note_folders",
+  "sql": "CREATE INDEX note_folders_removed_order ON note_folders(removed_at DESC, id DESC)\n           WHERE removed_at IS NOT NULL"
+ },
+ {
+  "type": "table",
+  "name": "audit_entries",
+  "tbl_name": "audit_entries",
+  "sql": "CREATE TABLE audit_entries (\n            sequence INTEGER PRIMARY KEY AUTOINCREMENT,\n            id TEXT NOT NULL UNIQUE,\n            created_at INTEGER NOT NULL,\n            interface TEXT NOT NULL CHECK(interface IN ('desktop', 'cli', 'mcp')),\n            action TEXT NOT NULL CHECK(length(action) BETWEEN 1 AND 40),\n            entity_id TEXT NOT NULL CHECK(length(entity_id) BETWEEN 1 AND 64),\n            outcome TEXT NOT NULL CHECK(outcome IN ('applied', 'rejected')),\n            error_code TEXT CHECK(error_code IS NULL OR length(error_code) <= 40),\n            revision INTEGER\n         , hidden_from_ai INTEGER NOT NULL DEFAULT 0\n           CHECK(hidden_from_ai IN (0, 1)), requested_by TEXT\n           CHECK(requested_by IS NULL OR requested_by IN ('cli', 'mcp')))"
+ },
+ {
+  "type": "index",
+  "name": "audit_entries_entity",
+  "tbl_name": "audit_entries",
+  "sql": "CREATE INDEX audit_entries_entity ON audit_entries(entity_id, sequence DESC)"
+ },
+ {
+  "type": "trigger",
+  "name": "audit_entries_append_only_update",
+  "tbl_name": "audit_entries",
+  "sql": "CREATE TRIGGER audit_entries_append_only_update BEFORE UPDATE ON audit_entries\n         BEGIN SELECT RAISE(ABORT, 'audit entries are append-only'); END"
+ },
+ {
+  "type": "trigger",
+  "name": "audit_entries_append_only_delete",
+  "tbl_name": "audit_entries",
+  "sql": "CREATE TRIGGER audit_entries_append_only_delete BEFORE DELETE ON audit_entries\n         BEGIN SELECT RAISE(ABORT, 'audit entries are append-only'); END"
+ },
+ {
+  "type": "table",
+  "name": "database_epoch",
+  "tbl_name": "database_epoch",
+  "sql": "CREATE TABLE database_epoch (\n            id INTEGER PRIMARY KEY CHECK(id = 1),\n            epoch TEXT NOT NULL CHECK(length(epoch) BETWEEN 1 AND 64)\n         )"
+ },
+ {
+  "type": "table",
+  "name": "bulk_requests",
+  "tbl_name": "bulk_requests",
+  "sql": "CREATE TABLE bulk_requests (\n            id TEXT PRIMARY KEY NOT NULL,\n            requested_by TEXT NOT NULL CHECK(requested_by IN ('desktop', 'cli', 'mcp')),\n            plan TEXT NOT NULL,\n            item_count INTEGER NOT NULL CHECK(item_count BETWEEN 1 AND 100),\n            created_at INTEGER NOT NULL,\n            expires_at INTEGER NOT NULL,\n            status TEXT NOT NULL DEFAULT 'pending'\n              CHECK(status IN ('pending', 'applied', 'declined', 'stale', 'expired')),\n            decided_at INTEGER\n         )"
+ },
+ {
+  "type": "index",
+  "name": "bulk_requests_pending",
+  "tbl_name": "bulk_requests",
+  "sql": "CREATE INDEX bulk_requests_pending ON bulk_requests(status, created_at DESC)"
+ },
+ {
+  "type": "table",
+  "name": "retired_revisions",
+  "tbl_name": "retired_revisions",
+  "sql": "CREATE TABLE retired_revisions (\n            entity_id TEXT PRIMARY KEY NOT NULL,\n            revision INTEGER NOT NULL\n         ) WITHOUT ROWID"
+ },
+ {
+  "type": "index",
+  "name": "note_folders_manual_order",
+  "tbl_name": "note_folders",
+  "sql": "CREATE INDEX note_folders_manual_order\n           ON note_folders(coalesce(parent_id, ''), position, id)"
+ },
+ {
+  "type": "index",
+  "name": "tasks_custom_order",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_custom_order ON tasks(list_id, CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END, position, id)"
+ },
+ {
+  "type": "table",
+  "name": "view_sorts",
+  "tbl_name": "view_sorts",
+  "sql": "CREATE TABLE view_sorts (\n             view TEXT PRIMARY KEY NOT NULL CHECK (length(view) BETWEEN 1 AND 64),\n             sort TEXT NOT NULL CHECK (sort IN ('priority', 'newest', 'difficulty', 'custom')),\n             custom_kept INTEGER NOT NULL DEFAULT 0 CHECK (custom_kept IN (0, 1))\n         )"
+ },
+ {
+  "type": "index",
+  "name": "lists_sibling_name",
+  "tbl_name": "lists",
+  "sql": "CREATE UNIQUE INDEX lists_sibling_name\n           ON lists(coalesce(parent_id, ''), name COLLATE NOCASE) WHERE removed_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "lists_manual_order",
+  "tbl_name": "lists",
+  "sql": "CREATE INDEX lists_manual_order ON lists(coalesce(parent_id, ''), position, id)"
+ },
+ {
+  "type": "index",
+  "name": "lists_parent",
+  "tbl_name": "lists",
+  "sql": "CREATE INDEX lists_parent ON lists(parent_id) WHERE parent_id IS NOT NULL"
+ },
+ {
+  "type": "table",
+  "name": "pomodoro_sessions",
+  "tbl_name": "pomodoro_sessions",
+  "sql": "CREATE TABLE \"pomodoro_sessions\" (\n            sequence INTEGER PRIMARY KEY AUTOINCREMENT,\n            id TEXT NOT NULL UNIQUE,\n            task_id TEXT REFERENCES tasks(id) ON DELETE RESTRICT,\n            started_at INTEGER NOT NULL,\n            planned_seconds INTEGER NOT NULL CHECK (planned_seconds BETWEEN 60 AND 10800),\n            overtime_seconds INTEGER NOT NULL DEFAULT 0 CHECK (overtime_seconds >= 0),\n            outcome TEXT NOT NULL CHECK (outcome IN ('finished', 'ended_early', 'stopped')),\n            ended_at INTEGER NOT NULL CHECK (ended_at >= started_at),\n            created_at INTEGER NOT NULL,\n            utc_offset_seconds INTEGER CHECK (utc_offset_seconds BETWEEN -64800 AND 64800),\n            stopped_after_seconds INTEGER CHECK (CASE outcome\n                WHEN 'ended_early' THEN stopped_after_seconds IS NOT NULL\n                    AND stopped_after_seconds BETWEEN 60 AND planned_seconds\n                WHEN 'stopped' THEN stopped_after_seconds IS NULL\n                    OR stopped_after_seconds BETWEEN 0 AND planned_seconds\n                ELSE stopped_after_seconds IS NULL END),\n            CHECK (outcome = 'finished' OR overtime_seconds = 0)\n         )"
+ },
+ {
+  "type": "index",
+  "name": "pomodoro_sessions_started",
+  "tbl_name": "pomodoro_sessions",
+  "sql": "CREATE INDEX pomodoro_sessions_started ON pomodoro_sessions(started_at, sequence)"
+ },
+ {
+  "type": "index",
+  "name": "pomodoro_sessions_task",
+  "tbl_name": "pomodoro_sessions",
+  "sql": "CREATE INDEX pomodoro_sessions_task ON pomodoro_sessions(task_id, started_at)\n           WHERE task_id IS NOT NULL"
+ },
+ {
+  "type": "trigger",
+  "name": "pomodoro_sessions_append_only_update",
+  "tbl_name": "pomodoro_sessions",
+  "sql": "CREATE TRIGGER pomodoro_sessions_append_only_update BEFORE UPDATE ON pomodoro_sessions\n         BEGIN SELECT RAISE(ABORT, 'pomodoro sessions are append-only'); END"
+ },
+ {
+  "type": "trigger",
+  "name": "pomodoro_sessions_append_only_delete",
+  "tbl_name": "pomodoro_sessions",
+  "sql": "CREATE TRIGGER pomodoro_sessions_append_only_delete BEFORE DELETE ON pomodoro_sessions\n         BEGIN SELECT RAISE(ABORT, 'pomodoro sessions are append-only'); END"
+ },
+ {
+  "type": "table",
+  "name": "task_subtasks",
+  "tbl_name": "task_subtasks",
+  "sql": "CREATE TABLE task_subtasks (\n            id TEXT PRIMARY KEY NOT NULL,\n            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,\n            text TEXT NOT NULL CHECK(length(trim(text)) BETWEEN 1 AND 10000),\n            done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0, 1)),\n            position INTEGER NOT NULL,\n            revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),\n            created_at INTEGER NOT NULL,\n            updated_at INTEGER NOT NULL,\n            removed_at INTEGER\n         )"
+ },
+ {
+  "type": "index",
+  "name": "task_subtasks_order",
+  "tbl_name": "task_subtasks",
+  "sql": "CREATE INDEX task_subtasks_order ON task_subtasks(task_id, position, id)"
+ },
+ {
+  "type": "table",
+  "name": "task_images",
+  "tbl_name": "task_images",
+  "sql": "CREATE TABLE task_images (\n            id TEXT PRIMARY KEY NOT NULL,\n            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,\n            media_type TEXT NOT NULL\n                CHECK(media_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp')),\n            bytes BLOB NOT NULL CHECK(length(bytes) BETWEEN 1 AND 10485760),\n            created_at INTEGER NOT NULL\n         )"
+ },
+ {
+  "type": "index",
+  "name": "task_images_task",
+  "tbl_name": "task_images",
+  "sql": "CREATE INDEX task_images_task ON task_images(task_id, created_at)"
+ },
+ {
+  "type": "table",
+  "name": "task_list_links",
+  "tbl_name": "task_list_links",
+  "sql": "CREATE TABLE task_list_links (\n            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,\n            list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE RESTRICT,\n            position INTEGER NOT NULL,\n            linked_at INTEGER NOT NULL,\n            unlinked_at INTEGER,\n            PRIMARY KEY (task_id, list_id)\n         )"
+ },
+ {
+  "type": "index",
+  "name": "task_list_links_list",
+  "tbl_name": "task_list_links",
+  "sql": "CREATE INDEX task_list_links_list\n           ON task_list_links(list_id, position) WHERE unlinked_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "tasks_open_priority_order",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_open_priority_order ON tasks (\n             CASE status WHEN 'completed' THEN 1 ELSE 0 END ASC, CASE priority WHEN 'very_high' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC, CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC,\n             created_at DESC, id DESC\n         )"
+ },
+ {
+  "type": "index",
+  "name": "tasks_open_difficulty_order",
+  "tbl_name": "tasks",
+  "sql": "CREATE INDEX tasks_open_difficulty_order ON tasks (\n             CASE status WHEN 'completed' THEN 1 ELSE 0 END ASC, CASE difficulty WHEN 'very_hard' THEN 5 WHEN 'hard' THEN 4 WHEN 'medium' THEN 3\n               WHEN 'easy' THEN 2 WHEN 'very_easy' THEN 1 ELSE 0 END DESC, CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END ASC,\n             created_at DESC, id DESC\n         )"
+ }
+]

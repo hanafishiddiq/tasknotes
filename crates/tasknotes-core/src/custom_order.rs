@@ -7,7 +7,7 @@
 //! only ever places a Task among the shown Tasks of its own group, so it
 //! never changes a Task's status.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use crate::db::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditAction;
@@ -211,60 +211,59 @@ impl TaskStore {
         if input.after_id.is_some() && input.before_id.is_some() {
             return Err(TaskError::InvalidTaskPlace);
         }
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let task = tx
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1"),
-                params![input.id],
-                read_task,
-            )
-            .optional()?
-            .ok_or(TaskError::NotFound)?;
-        crate::removed::require_writable_task(&tx, &task.id)?;
-        if task.revision != input.expected_revision {
-            return Err(TaskError::RevisionConflict);
-        }
-        // The List the move is made in: its own, or one it is also shown in.
-        let mut task = task;
-        crate::also_in::hydrate_also_in(&tx, std::slice::from_mut(&mut task))?;
-        let list_id = match input.list_id.as_deref() {
-            Some(list) if task.also_in.iter().any(|also| also == list) => Some(list),
-            Some(list) if task.list_id.as_deref() != Some(list) => {
-                return Err(TaskError::TaskOrderAnchorChanged);
+        self.write(|tx| {
+            let task = tx
+                .query_row(
+                    &format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1"),
+                    params![input.id],
+                    read_task,
+                )
+                .optional()?
+                .ok_or(TaskError::NotFound)?;
+            crate::removed::require_writable_task(tx, &task.id)?;
+            if task.revision != input.expected_revision {
+                return Err(TaskError::RevisionConflict);
             }
-            _ => task.list_id.as_deref(),
-        };
-        if let Some(sort) = input.shown_sort {
-            seed(&tx, list_id, sort)?;
-        }
-        let siblings = Siblings::Tasks {
-            list_id,
-            status: task.status,
-        };
-        let after_id = match input.before_id {
-            Some(before) if before == task.id => return Err(TaskError::TaskUnchanged),
-            Some(before) => manual_order::after_for_before(&tx, siblings, &task.id, &before)?,
-            None => input.after_id,
-        };
-        // Dropping `tx` on a refusal also undoes the seeding.
-        if !manual_order::place(&tx, siblings, &task.id, after_id.as_deref())? {
-            return Err(TaskError::TaskUnchanged);
-        }
-        store_sort(&tx, &view_of(list_id), SortMode::Custom)?;
-        let now = current_millis()?;
-        let mut updated = tx.query_row(
-            &format!(
-                "UPDATE tasks SET revision = revision + 1, updated_at = max(updated_at + 1, ?1)
-                 WHERE id = ?2 AND revision = ?3 RETURNING {COLUMNS}"
-            ),
-            params![now, task.id, input.expected_revision],
-            read_task,
-        )?;
-        self.audit_applied(&tx, AuditAction::TaskReorder, &updated.id, updated.revision)?;
-        crate::tasks::hydrate(&tx, std::slice::from_mut(&mut updated))?;
-        tx.commit()?;
-        Ok(updated)
+            // The List the move is made in: its own, or one it is also shown in.
+            let mut task = task;
+            crate::also_in::hydrate_also_in(tx, std::slice::from_mut(&mut task))?;
+            let list_id = match input.list_id.as_deref() {
+                Some(list) if task.also_in.iter().any(|also| also == list) => Some(list),
+                Some(list) if task.list_id.as_deref() != Some(list) => {
+                    return Err(TaskError::TaskOrderAnchorChanged);
+                }
+                _ => task.list_id.as_deref(),
+            };
+            if let Some(sort) = input.shown_sort {
+                seed(tx, list_id, sort)?;
+            }
+            let siblings = Siblings::Tasks {
+                list_id,
+                status: task.status,
+            };
+            let after_id = match input.before_id {
+                Some(before) if before == task.id => return Err(TaskError::TaskUnchanged),
+                Some(before) => manual_order::after_for_before(tx, siblings, &task.id, &before)?,
+                None => input.after_id,
+            };
+            // Dropping `tx` on a refusal also undoes the seeding.
+            if !manual_order::place(tx, siblings, &task.id, after_id.as_deref())? {
+                return Err(TaskError::TaskUnchanged);
+            }
+            store_sort(tx, &view_of(list_id), SortMode::Custom)?;
+            let now = current_millis()?;
+            let mut updated = tx.query_row(
+                &format!(
+                    "UPDATE tasks SET revision = revision + 1, updated_at = max(updated_at + 1, ?1)
+                     WHERE id = ?2 AND revision = ?3 RETURNING {COLUMNS}"
+                ),
+                params![now, task.id, input.expected_revision],
+                read_task,
+            )?;
+            self.audit_applied(tx, AuditAction::TaskReorder, &updated.id, updated.revision)?;
+            crate::tasks::hydrate(tx, std::slice::from_mut(&mut updated))?;
+            Ok(updated)
+        })
     }
 
     /// The sort each view remembers; a view not listed opens by Priority.
@@ -275,7 +274,7 @@ impl TaskStore {
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         Ok(rows
             .into_iter()
             .filter_map(|(view, sort)| {
@@ -294,7 +293,7 @@ impl TaskStore {
     /// looks at their Tasks, so it is not audited. Custom needs one List or
     /// Inbox.
     pub fn set_view_sort(&self, view: &TaskView, sort: SortMode) -> Result<(), TaskError> {
-        self.require_desktop()?;
+        self.require_persons_own()?;
         let list_id = match view {
             TaskView::All if sort == SortMode::Custom => {
                 return Err(TaskError::CustomOrderNeedsOneList);
@@ -302,19 +301,18 @@ impl TaskStore {
             TaskView::List(id) => Some(id.as_str()),
             TaskView::All | TaskView::Inbox => None,
         };
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        if let Some(id) = list_id {
-            crate::organization::require_active_list(&tx, id)?;
-        }
-        if sort == SortMode::Custom {
-            let (shown, kept) = remembered(&tx, view)?;
-            if !kept {
-                seed(&tx, list_id, shown)?;
+        self.write(|tx| {
+            if let Some(id) = list_id {
+                crate::organization::require_active_list(tx, id)?;
             }
-        }
-        store_sort(&tx, view, sort)?;
-        tx.commit()?;
-        Ok(())
+            if sort == SortMode::Custom {
+                let (shown, kept) = remembered(tx, view)?;
+                if !kept {
+                    seed(tx, list_id, shown)?;
+                }
+            }
+            store_sort(tx, view, sort)?;
+            Ok(())
+        })
     }
 }

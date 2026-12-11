@@ -1,3 +1,5 @@
+mod support;
+use support::*;
 use tasknotes_core::tasks::{
     ChangeTask, CreateTask, Priority, RecordProgress, TaskError, TaskStore, WorkStatus,
 };
@@ -13,9 +15,8 @@ fn task(store: &TaskStore) -> tasknotes_core::tasks::Task {
 
 #[test]
 fn dated_progress_note_and_next_step_survive_restart_with_an_immutable_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("tasks.db");
-    let store = TaskStore::open(&db).unwrap();
+    let db = TestDb::new();
+    let store = open(&db).unwrap();
     let created = task(&store);
 
     let updated = store
@@ -47,7 +48,7 @@ fn dated_progress_note_and_next_step_survive_restart_with_an_immutable_entry() {
     assert!(entry.created_at >= created.created_at);
 
     drop(store);
-    let store = TaskStore::open(&db).unwrap();
+    let store = open(&db).unwrap();
     assert_eq!(store.get_task(&created.id).unwrap().unwrap(), updated);
     assert_eq!(
         store
@@ -60,8 +61,8 @@ fn dated_progress_note_and_next_step_survive_restart_with_an_immutable_entry() {
 
 #[test]
 fn existing_status_transitions_also_append_entries_and_reopen_at_previous_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let created = task(&store);
     let underway = store
         .change_task(ChangeTask {
@@ -132,8 +133,8 @@ fn existing_status_transitions_also_append_entries_and_reopen_at_previous_progre
 
 #[test]
 fn note_only_update_records_work_without_changing_percentage_and_paginates_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let original = task(&store);
     let mut current = original;
     for i in 0..7 {
@@ -208,8 +209,8 @@ fn note_only_update_records_work_without_changing_percentage_and_paginates_histo
 
 #[test]
 fn invalid_progress_or_stale_revision_cannot_write_task_or_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let original = task(&store);
     let saved = store
         .record_progress(RecordProgress {
@@ -295,8 +296,8 @@ fn invalid_progress_or_stale_revision_cannot_write_task_or_history() {
 
 #[test]
 fn next_step_can_be_edited_and_cleared_with_a_dated_history_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let created = task(&store);
     let with_step = store
         .record_progress(RecordProgress {
@@ -335,9 +336,8 @@ fn next_step_can_be_edited_and_cleared_with_a_dated_history_snapshot() {
 
 #[test]
 fn zero_one_ninety_nine_and_hundred_percent_have_dated_transitions() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
-    let store = TaskStore::open(&path).unwrap();
+    let path = TestDb::new();
+    let store = open(&path).unwrap();
     let initial = task(&store);
     let mut current = initial.clone();
     for (percent, expected_status) in [
@@ -404,7 +404,7 @@ fn zero_one_ninety_nine_and_hundred_percent_have_dated_transitions() {
     );
     assert!(entries.iter().all(|entry| entry.created_at > 0));
     drop(store);
-    let reopened_store = TaskStore::open(&path).unwrap();
+    let reopened_store = open(&path).unwrap();
     assert_eq!(
         reopened_store.get_task(&initial.id).unwrap().unwrap(),
         reopened
@@ -420,8 +420,8 @@ fn zero_one_ninety_nine_and_hundred_percent_have_dated_transitions() {
 
 #[test]
 fn oversized_whitespace_progress_note_cannot_bypass_size_limit() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = TaskStore::open(&dir.path().join("tasks.db")).unwrap();
+    let dir = TestDb::new();
+    let store = open(&dir).unwrap();
     let created = task(&store);
     assert!(
         store
@@ -445,12 +445,13 @@ fn oversized_whitespace_progress_note_cannot_bypass_size_limit() {
     );
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn v2_database_upgrades_without_losing_completed_task_and_previous_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
+    let path = TestDb::new();
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         conn.execute_batch(
             "CREATE TABLE tasks (
                  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
@@ -467,7 +468,7 @@ fn v2_database_upgrades_without_losing_completed_task_and_previous_progress() {
              PRAGMA user_version=2;",
         ).unwrap();
     }
-    let store = TaskStore::open(&path).unwrap();
+    let store = open(&path).unwrap();
     let old = store
         .get_task("00000000-0000-4000-8000-000000000001")
         .unwrap()
@@ -502,21 +503,20 @@ fn v2_database_upgrades_without_losing_completed_task_and_previous_progress() {
         1
     );
     drop(store);
-    let conn = rusqlite::Connection::open(&path).unwrap();
+    let conn = sql(&path).unwrap();
     let version: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, tasknotes_core::tasks::SCHEMA_VERSION);
 }
 
 #[test]
 fn failed_history_insert_rolls_back_progress_and_revision_atomically() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
-    let store = TaskStore::open(&path).unwrap();
+    let path = TestDb::new();
+    let store = open(&path).unwrap();
     let created = task(&store);
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER synthetic_history_failure
              BEFORE INSERT ON progress_entries
@@ -544,7 +544,7 @@ fn failed_history_insert_rolls_back_progress_and_revision_atomically() {
             .is_empty()
     );
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
+        let conn = sql(&path).unwrap();
         conn.execute_batch("DROP TRIGGER synthetic_history_failure;")
             .unwrap();
     }

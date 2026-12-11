@@ -4,12 +4,13 @@
 //! leaves it In Progress (ADR 0006), and any new percentage on a Ready Task
 //! starts it again. Synthetic data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::tasks::{ChangeTask, CreateTask, Task, TaskError, TaskStore, WorkStatus};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str) -> Task {
@@ -49,8 +50,8 @@ fn state(task: &Task) -> (WorkStatus, u8, bool) {
 
 #[test]
 fn an_in_progress_task_goes_back_to_ready_and_keeps_its_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = apply(&store, &task(&store, "Synthetic forty"), progress(40)).unwrap();
     assert_eq!(state(&started), (WorkStatus::InProgress, 40, false));
 
@@ -72,8 +73,8 @@ fn an_in_progress_task_goes_back_to_ready_and_keeps_its_progress() {
 
 #[test]
 fn a_started_task_idle_at_zero_can_go_back_to_ready_but_never_on_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = apply(&store, &task(&store, "Synthetic idle"), progress(30)).unwrap();
     // Lowering to 0% is not a choice of Ready (ADR 0006).
     let lowered = apply(&store, &started, progress(0)).unwrap();
@@ -85,8 +86,8 @@ fn a_started_task_idle_at_zero_can_go_back_to_ready_but_never_on_its_own() {
 
 #[test]
 fn a_new_percentage_on_a_ready_task_starts_it_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = apply(&store, &task(&store, "Synthetic resumed"), progress(40)).unwrap();
     let ready = apply(&store, &started, status(WorkStatus::Ready)).unwrap();
 
@@ -100,8 +101,8 @@ fn a_new_percentage_on_a_ready_task_starts_it_again() {
 
 #[test]
 fn ready_may_be_given_a_percentage_but_never_100() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let fresh = task(&store, "Synthetic set by hand");
     let both = ChangeTask {
         status: Some(WorkStatus::Ready),
@@ -125,8 +126,8 @@ fn ready_may_be_given_a_percentage_but_never_100() {
 
 #[test]
 fn a_completed_task_reopens_to_ready_at_the_progress_it_had() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = apply(&store, &task(&store, "Synthetic finished"), progress(40)).unwrap();
     let done = apply(&store, &started, status(WorkStatus::Completed)).unwrap();
     let ready = apply(&store, &done, status(WorkStatus::Ready)).unwrap();
@@ -142,8 +143,8 @@ fn a_completed_task_reopens_to_ready_at_the_progress_it_had() {
 
 #[test]
 fn a_wont_do_task_goes_back_to_ready_and_keeps_its_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let started = apply(&store, &task(&store, "Synthetic set aside"), progress(30)).unwrap();
     let set_aside = apply(
         &store,

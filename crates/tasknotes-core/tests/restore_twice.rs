@@ -2,6 +2,9 @@
 //! live remembers it then, so what must survive has to come from the Audit
 //! Entries, which every restore keeps. Synthetic data only.
 
+// Native only: restoring goes through file Backups, which stay native until Snapshots replace them (ADR 0020).
+#![cfg(not(target_arch = "wasm32"))]
+
 use tasknotes_core::audit::Interface;
 use tasknotes_core::bulk::{BulkAction, BulkRequestStatus};
 use tasknotes_core::notes::{CreateNote, UpdateNote};

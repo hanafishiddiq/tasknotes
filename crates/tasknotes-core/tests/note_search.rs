@@ -1,4 +1,5 @@
-use std::path::Path;
+mod support;
+use support::*;
 
 use tasknotes_core::note_folders::{CreateNoteFolder, NoteFolder};
 use tasknotes_core::notes::{
@@ -6,8 +7,8 @@ use tasknotes_core::notes::{
 };
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn folder(store: &TaskStore, name: &str, parent: Option<&NoteFolder>) -> NoteFolder {
@@ -60,8 +61,8 @@ fn edit(store: &TaskStore, note: &Note, markdown: &str) -> Note {
 
 #[test]
 fn search_finds_titles_and_markdown_content_in_every_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("search.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let deep = folder(&store, "Archive", Some(&folder(&store, "Old", Some(&work))));
     note_in(
@@ -118,8 +119,7 @@ fn search_finds_titles_and_markdown_content_in_every_folder() {
 
 #[test]
 fn search_reflects_edits_and_never_matches_empty_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("edits.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let note = note_in(&store, "Trip\n\nTake the train", None);
     let empty = note_in(&store, "", None);
@@ -143,8 +143,8 @@ fn search_reflects_edits_and_never_matches_empty_notes() {
 
 #[test]
 fn search_results_keep_the_list_order_in_bounded_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("order.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let mut expected = Vec::new();
     for n in 0..9 {
         let note = note_in(&store, &format!("Plan {n}"), None);

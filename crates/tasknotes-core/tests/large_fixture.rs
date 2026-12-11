@@ -2,10 +2,11 @@
 //! on a large synthetic database. Timing is printed, not asserted: the measured
 //! release benchmark belongs to Ticket 17.
 
-use std::collections::HashSet;
-use std::time::Instant;
+mod support;
+use support::*;
 
-use rusqlite::{Connection, params};
+use std::collections::HashSet;
+
 use tasknotes_core::tasks::{
     Priority, SortMode, Task, TaskQuery, TaskScope, TaskStore, WorkStatus,
 };
@@ -46,9 +47,9 @@ fn active(n: usize) -> bool {
     !removed(n) && list_id(n) != Some(REMOVED_LIST)
 }
 
-fn seed(path: &std::path::Path) {
-    drop(TaskStore::open(path).unwrap());
-    let mut conn = Connection::open(path).unwrap();
+fn seed(path: &TestDb) {
+    drop(open(path).unwrap());
+    let conn = sql(path).unwrap();
     let tx = conn.transaction().unwrap();
     tx.execute_batch(&format!(
         "INSERT INTO lists(id,name,revision,created_at,updated_at,removed_at)
@@ -170,15 +171,14 @@ fn assert_complete(seen: &[Task], expected: &HashSet<String>, sort: SortMode) {
 
 #[test]
 fn search_and_filters_stay_correct_and_bounded_on_a_large_fixture() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("large.db");
-    let started = Instant::now();
+    let db = TestDb::new();
+    let started = Stopwatch::start();
     seed(&db);
     eprintln!("seeded {TASKS} Tasks in {:?}", started.elapsed());
-    let store = TaskStore::open(&db).unwrap();
+    let store = open(&db).unwrap();
 
     // A rare word in a description, a Next Step and an older Progress note.
-    let started = Instant::now();
+    let started = Stopwatch::start();
     let rare = store
         .query_tasks(
             &TaskQuery {
@@ -199,7 +199,7 @@ fn search_and_filters_stay_correct_and_bounded_on_a_large_fixture() {
         .map(id)
         .collect();
     for sort in [SortMode::Priority, SortMode::Newest] {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         let seen = all_pages(
             &store,
             &TaskQuery {

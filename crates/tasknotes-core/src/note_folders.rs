@@ -1,7 +1,7 @@
 //! Nested Note Folders: a tree independent of Task Lists, at most five levels
 //! deep, with case-insensitively unique names among siblings.
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use crate::db::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -167,7 +167,7 @@ const FOLDER_COLUMNS: &str = "f.id, f.parent_id, f.name, f.revision, f.created_a
 /// Where the first column a query selects after `FOLDER_COLUMNS` sits.
 const FIRST_EXTRA_FOLDER_COLUMN: usize = 10;
 
-fn read_folder(row: &Row<'_>) -> rusqlite::Result<NoteFolder> {
+fn read_folder(row: &Row<'_>) -> crate::db::Result<NoteFolder> {
     Ok(NoteFolder {
         id: row.get(0)?,
         parent_id: row.get(1)?,
@@ -312,34 +312,33 @@ impl TaskStore {
     pub fn create_note_folder(&self, input: CreateNoteFolder) -> Result<NoteFolder, TaskError> {
         let name = folder_name(&input.name)?;
         let fold = name_fold(name);
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        if let Some(parent) = input.parent_id.as_deref() {
-            require_folder(&tx, parent)?;
-            Tree::NoteFolders.require_room_under(&tx, parent)?;
-        }
-        require_unique_name(&tx, input.parent_id.as_deref(), &fold, None)?;
-        let now = current_millis()?;
-        let id = Uuid::new_v4().to_string();
-        let position = manual_order::bottom(&tx, Siblings::folders(input.parent_id.as_deref()))?;
-        tx.execute(
-            "INSERT INTO note_folders(id, parent_id, name, name_fold, revision, created_at, updated_at, position)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6)",
-            params![id, input.parent_id, name, fold, now, position],
-        )?;
-        let created = get_folder(&tx, &id)?.ok_or(TaskError::NoteFolderNotFound)?;
-        self.audit_applied(
-            &tx,
-            AuditAction::FolderCreate,
-            &created.id,
-            created.revision,
-        )?;
-        tx.commit()?;
-        Ok(created)
+        self.write(|tx| {
+            if let Some(parent) = input.parent_id.as_deref() {
+                require_folder(tx, parent)?;
+                Tree::NoteFolders.require_room_under(tx, parent)?;
+            }
+            require_unique_name(tx, input.parent_id.as_deref(), &fold, None)?;
+            let now = current_millis()?;
+            let id = Uuid::new_v4().to_string();
+            let position = manual_order::bottom(tx, Siblings::folders(input.parent_id.as_deref()))?;
+            tx.execute(
+                "INSERT INTO note_folders(id, parent_id, name, name_fold, revision, created_at, updated_at, position)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6)",
+                params![id, input.parent_id, name, fold, now, position],
+            )?;
+            let created = get_folder(tx, &id)?.ok_or(TaskError::NoteFolderNotFound)?;
+            self.audit_applied(
+                tx,
+                AuditAction::FolderCreate,
+                &created.id,
+                created.revision,
+            )?;
+            Ok(created)
+        })
     }
 
     pub fn get_note_folder(&self, id: &str) -> Result<Option<NoteFolder>, TaskError> {
-        get_folder(&self.connect()?, id)
+        get_folder(&*self.connect()?, id)
     }
 
     pub fn rename_note_folder(&self, input: RenameNoteFolder) -> Result<NoteFolder, TaskError> {
@@ -350,27 +349,21 @@ impl TaskStore {
 
     fn rename_note_folder_inner(&self, input: RenameNoteFolder) -> Result<NoteFolder, TaskError> {
         let name = folder_name(&input.name)?;
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let old = current_folder(&tx, &input.id, input.expected_revision)?;
-        if old.name == name {
-            return Err(TaskError::NoteFolderUnchanged);
-        }
-        require_unique_name(
-            &tx,
-            old.parent_id.as_deref(),
-            &name_fold(name),
-            Some(&old.id),
-        )?;
-        let renamed = write_folder(&tx, &old, old.parent_id.as_deref(), name)?;
-        self.audit_applied(
-            &tx,
-            AuditAction::FolderRename,
-            &renamed.id,
-            renamed.revision,
-        )?;
-        tx.commit()?;
-        Ok(renamed)
+        self.write(|tx| {
+            let old = current_folder(tx, &input.id, input.expected_revision)?;
+            if old.name == name {
+                return Err(TaskError::NoteFolderUnchanged);
+            }
+            require_unique_name(
+                tx,
+                old.parent_id.as_deref(),
+                &name_fold(name),
+                Some(&old.id),
+            )?;
+            let renamed = write_folder(tx, &old, old.parent_id.as_deref(), name)?;
+            self.audit_applied(tx, AuditAction::FolderRename, &renamed.id, renamed.revision)?;
+            Ok(renamed)
+        })
     }
 
     /// Moves a folder, with its subfolders and Notes, under another folder or
@@ -383,22 +376,21 @@ impl TaskStore {
     }
 
     fn move_note_folder_inner(&self, input: MoveNoteFolder) -> Result<NoteFolder, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let old = current_folder(&tx, &input.id, input.expected_revision)?;
-        if old.parent_id == input.parent_id {
-            return Err(TaskError::NoteFolderUnchanged);
-        }
-        require_destination(&tx, &old, input.parent_id.as_deref())?;
-        let position = manual_order::bottom(&tx, Siblings::folders(input.parent_id.as_deref()))?;
-        tx.execute(
-            "UPDATE note_folders SET position = ?1 WHERE id = ?2",
-            params![position, old.id],
-        )?;
-        let moved = write_folder(&tx, &old, input.parent_id.as_deref(), &old.name)?;
-        self.audit_applied(&tx, AuditAction::FolderMove, &moved.id, moved.revision)?;
-        tx.commit()?;
-        Ok(moved)
+        self.write(|tx| {
+            let old = current_folder(tx, &input.id, input.expected_revision)?;
+            if old.parent_id == input.parent_id {
+                return Err(TaskError::NoteFolderUnchanged);
+            }
+            require_destination(tx, &old, input.parent_id.as_deref())?;
+            let position = manual_order::bottom(tx, Siblings::folders(input.parent_id.as_deref()))?;
+            tx.execute(
+                "UPDATE note_folders SET position = ?1 WHERE id = ?2",
+                params![position, old.id],
+            )?;
+            let moved = write_folder(tx, &old, input.parent_id.as_deref(), &old.name)?;
+            self.audit_applied(tx, AuditAction::FolderMove, &moved.id, moved.revision)?;
+            Ok(moved)
+        })
     }
 
     /// Puts a folder, with its subfolders and Notes, exactly where the person
@@ -428,41 +420,37 @@ impl TaskStore {
         &self,
         input: &ReorderNoteFolder,
     ) -> Result<NoteFolder, (AuditAction, TaskError)> {
-        let unread = |error| (AuditAction::FolderReorder, error);
-        let mut conn = self.connect().map_err(unread)?;
-        let tx = self.begin_write(&mut conn).map_err(unread)?;
-        let old = get_folder(&tx, &input.id)
-            .and_then(|stored| stored.ok_or(TaskError::NoteFolderNotFound))
-            .map_err(unread)?;
-        let parent_id = input.parent.resolve(old.parent_id.as_deref());
-        let action = if parent_id == old.parent_id.as_deref() {
-            AuditAction::FolderReorder
-        } else {
-            AuditAction::FolderMove
-        };
-        self.write_folder_placement(tx, &old, parent_id, input, action)
-            .map_err(|error| (action, error))
+        // Anything refused before the folder is read is refused as a reorder.
+        let mut action = AuditAction::FolderReorder;
+        self.write(|tx| {
+            let old = get_folder(tx, &input.id)?.ok_or(TaskError::NoteFolderNotFound)?;
+            let parent_id = input.parent.resolve(old.parent_id.as_deref());
+            if parent_id != old.parent_id.as_deref() {
+                action = AuditAction::FolderMove;
+            }
+            self.write_folder_placement(tx, &old, parent_id, input, action)
+        })
+        .map_err(|error| (action, error))
     }
 
     fn write_folder_placement(
         &self,
-        tx: Transaction,
+        tx: &Transaction,
         old: &NoteFolder,
         parent_id: Option<&str>,
         input: &ReorderNoteFolder,
         action: AuditAction,
     ) -> Result<NoteFolder, TaskError> {
-        require_current(&tx, old, input.expected_revision)?;
+        require_current(tx, old, input.expected_revision)?;
         if parent_id != old.parent_id.as_deref() {
-            require_destination(&tx, old, parent_id)?;
+            require_destination(tx, old, parent_id)?;
         }
         let after_id = input.after_id.as_deref();
-        if !manual_order::place(&tx, Siblings::folders(parent_id), &old.id, after_id)? {
+        if !manual_order::place(tx, Siblings::folders(parent_id), &old.id, after_id)? {
             return Err(TaskError::NoteFolderUnchanged);
         }
-        let placed = write_folder(&tx, old, parent_id, &old.name)?;
-        self.audit_applied(&tx, action, &placed.id, placed.revision)?;
-        tx.commit()?;
+        let placed = write_folder(tx, old, parent_id, &old.name)?;
+        self.audit_applied(tx, action, &placed.id, placed.revision)?;
         Ok(placed)
     }
 
@@ -527,7 +515,7 @@ impl TaskStore {
         )?;
         let names = stmt
             .query_map(params![id, WALK_LIMIT], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<crate::db::Result<Vec<_>>>()?;
         Ok(names.join("/"))
     }
 
@@ -577,18 +565,18 @@ impl TaskStore {
         input: SetRemoved,
         action: AuditAction,
     ) -> Result<NoteFolder, TaskError> {
-        let mut conn = self.connect()?;
-        let tx = self.begin_write(&mut conn)?;
-        let removing = input.removed;
-        let changed = self.set_note_folder_removed_in(&tx, input, action)?;
-        // Owner decision B: through an AI interface, a folder holding any
-        // subfolder or Note waits for approval (`bulk`). Notes marked Exclude
-        // from AI count too, and the refusal never says how many there are.
-        if removing && self.needs_approval_to_empty() && folder_holds_anything(&tx, &changed.id)? {
-            return Err(TaskError::NeedsApproval);
-        }
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let removing = input.removed;
+            let changed = self.set_note_folder_removed_in(tx, input, action)?;
+            // Owner decision B: through an AI interface, a folder holding any
+            // subfolder or Note waits for approval (`bulk`). Notes marked Exclude
+            // from AI count too, and the refusal never says how many there are.
+            if removing && self.needs_approval_to_empty() && folder_holds_anything(tx, &changed.id)?
+            {
+                return Err(TaskError::NeedsApproval);
+            }
+            Ok(changed)
+        })
     }
 
     /// The change inside the caller's write transaction (also used by an

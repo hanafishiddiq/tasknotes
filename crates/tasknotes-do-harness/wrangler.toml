@@ -1,0 +1,26 @@
+# Test harness for batch 6 Ticket 01: runs in `wrangler dev` (Miniflare)
+# only and is never deployed. Synthetic data only.
+name = "tasknotes-do-harness"
+main = "build/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "worker-build --release"
+
+[[durable_objects.bindings]]
+name = "HARNESS"
+class_name = "Harness"
+
+[[durable_objects.bindings]]
+name = "TESTS"
+class_name = "Tests"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Harness"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Tests"]

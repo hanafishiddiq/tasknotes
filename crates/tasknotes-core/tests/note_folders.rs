@@ -1,14 +1,14 @@
-use std::path::Path;
-
-use rusqlite::Connection;
+mod support;
+use support::BEFORE_V29;
+use support::*;
 
 use tasknotes_core::note_folders::{
     CreateNoteFolder, MoveNoteFolder, NoteFolder, RenameNoteFolder,
 };
 use tasknotes_core::tasks::{TaskError, TaskStore};
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn folder(store: &TaskStore, name: &str, parent: Option<&NoteFolder>) -> NoteFolder {
@@ -30,20 +30,24 @@ fn names(store: &TaskStore, parent: Option<&NoteFolder>) -> Vec<String> {
         .collect()
 }
 
-fn version(db: &Path) -> i64 {
-    Connection::open(db)
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
+fn version(db: &TestDb) -> i64 {
+    sql(db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// A database exactly as schema v6 left it, holding one Note.
-fn v6_database(db: &Path) {
+fn v6_database(db: &TestDb) {
     drop(store_at(db));
-    Connection::open(db)
+    sql(db)
         .unwrap()
         .execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links;
              DROP TRIGGER notes_fts_insert; DROP TRIGGER notes_fts_update;
              DROP TRIGGER notes_fts_delete; DROP TABLE notes_fts;
@@ -66,15 +70,16 @@ fn v6_database(db: &Path) {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version = 6;",
+             {BEFORE_V29} PRAGMA user_version = 6;"),
         )
         .unwrap();
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v6_database_keeps_its_notes_and_gains_folders() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("v6.db");
+    let db = TestDb::new();
     v6_database(&db);
 
     let store = store_at(&db);
@@ -104,21 +109,22 @@ fn a_v6_database_keeps_its_notes_and_gains_folders() {
     assert_eq!(folder(&store, "Travel", None).name, "Travel");
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_v8_migration_rolls_back_and_keeps_the_database_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("collision.db");
+    let db = TestDb::new();
     v6_database(&db);
     // The folders table is created first; the FTS table name then collides.
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("CREATE TABLE notes_fts(collision INTEGER);")
         .unwrap();
 
-    assert!(TaskStore::open(&db).is_err());
+    assert!(open(&db).is_err());
     // The v7 step (Task–Note links) commits on its own; only v8 rolls back.
     assert_eq!(version(&db), 7);
-    let half_done: bool = Connection::open(&db)
+    let half_done: bool = sql(&db)
         .unwrap()
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'note_folders')",
@@ -128,7 +134,7 @@ fn a_failed_v8_migration_rolls_back_and_keeps_the_database_usable() {
         .unwrap();
     assert!(!half_done, "note_folders must roll back with the migration");
 
-    Connection::open(&db)
+    sql(&db)
         .unwrap()
         .execute_batch("DROP TABLE notes_fts;")
         .unwrap();
@@ -144,8 +150,7 @@ fn a_failed_v8_migration_rolls_back_and_keeps_the_database_usable() {
 
 #[test]
 fn folders_nest_and_the_tree_survives_reopening_the_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("tree.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let work = folder(&store, "Work", None);
     folder(&store, "Home", None);
@@ -173,8 +178,8 @@ fn folders_nest_and_the_tree_survives_reopening_the_store() {
 
 #[test]
 fn sibling_names_are_unique_ignoring_case_but_may_repeat_under_other_parents() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("names.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let rapat = folder(&store, "Rapat", None);
     let clash = store.create_note_folder(CreateNoteFolder {
         name: "  rapat ".into(),
@@ -231,8 +236,8 @@ fn sibling_names_are_unique_ignoring_case_but_may_repeat_under_other_parents() {
 
 #[test]
 fn a_sixth_level_folder_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("depth.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let mut parent: Option<NoteFolder> = None;
     for level in 1..=5 {
         parent = Some(folder(&store, &format!("Level {level}"), parent.as_ref()));
@@ -247,8 +252,8 @@ fn a_sixth_level_folder_is_refused() {
 
 #[test]
 fn folder_pages_are_bounded_and_never_repeat_or_skip() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("pages.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     for name in ["delta", "Alpha", "charlie", "Bravo", "echo"] {
         folder(&store, name, None);
     }
@@ -298,8 +303,8 @@ fn move_to(
 
 #[test]
 fn a_folder_cannot_move_into_itself_or_any_of_its_subfolders() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("cycle.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let projects = folder(&store, "Projects", Some(&work));
     let alpha = folder(&store, "Alpha", Some(&projects));
@@ -328,8 +333,8 @@ fn a_folder_cannot_move_into_itself_or_any_of_its_subfolders() {
 
 #[test]
 fn a_move_is_refused_when_the_moved_subtree_would_pass_five_levels() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("move-depth.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     // A chain three levels deep and a separate subtree two levels tall.
     let one = folder(&store, "One", None);
     let two = folder(&store, "Two", Some(&one));
@@ -358,8 +363,8 @@ fn a_move_is_refused_when_the_moved_subtree_would_pass_five_levels() {
 
 #[test]
 fn moving_or_renaming_respects_names_at_the_destination_and_the_revision() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("move-names.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let work = folder(&store, "Work", None);
     let home = folder(&store, "Home", None);
     let work_notes = folder(&store, "Notes", Some(&work));

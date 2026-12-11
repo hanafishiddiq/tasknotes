@@ -2,15 +2,17 @@
 //! highest level first across In Progress and Ready together; Completed
 //! stays below. Newest and Custom keep the three work-status groups.
 
+mod support;
+use support::*;
+
 use std::collections::HashSet;
-use std::path::Path;
 
 use tasknotes_core::tasks::{
     ChangeTask, CreateTask, Difficulty, Priority, SortMode, Task, TaskQuery, TaskStore, WorkStatus,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn make(
@@ -62,29 +64,42 @@ fn titles(store: &TaskStore, sort: SortMode, page: u32) -> Vec<String> {
     seen
 }
 
-fn sample(store: &TaskStore) {
+/// Six Tasks, oldest first. Each is a second newer than the one before:
+/// two made within one millisecond would tie on `created_at` and fall back
+/// to their random ids, which made `Newest` fail now and then.
+fn sample(db: &TestDb, store: &TaskStore) {
     use Difficulty::*;
     use Priority::*;
     use WorkStatus::*;
-    make(store, "Done very high", Completed, VeryHigh, Some(VeryHard));
-    make(store, "Started low", InProgress, Low, Some(Easy));
-    make(store, "Ready very high", Ready, VeryHigh, Some(Hard));
-    make(store, "Ready high", Ready, High, Some(VeryHard));
-    make(
-        store,
-        "Started very high",
-        InProgress,
-        VeryHigh,
-        Some(VeryEasy),
-    );
-    make(store, "Ready low, newer", Ready, Low, None);
+    let made = [
+        make(store, "Done very high", Completed, VeryHigh, Some(VeryHard)),
+        make(store, "Started low", InProgress, Low, Some(Easy)),
+        make(store, "Ready very high", Ready, VeryHigh, Some(Hard)),
+        make(store, "Ready high", Ready, High, Some(VeryHard)),
+        make(
+            store,
+            "Started very high",
+            InProgress,
+            VeryHigh,
+            Some(VeryEasy),
+        ),
+        make(store, "Ready low, newer", Ready, Low, None),
+    ];
+    let conn = sql(db).unwrap();
+    for (n, task) in made.iter().enumerate() {
+        conn.execute(
+            "UPDATE tasks SET created_at = ?1 WHERE id = ?2",
+            params![1_000_000 + 1_000 * n as i64, task.id],
+        )
+        .unwrap();
+    }
 }
 
 #[test]
 fn priority_puts_very_high_first_whatever_the_unfinished_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("priority.db"));
-    sample(&store);
+    let dir = TestDb::new();
+    let store = store_at(&dir);
+    sample(&dir, &store);
     let expected = vec![
         // In Progress before Ready at the same level, then the newest.
         "Started very high",
@@ -105,9 +120,9 @@ fn priority_puts_very_high_first_whatever_the_unfinished_status() {
 
 #[test]
 fn difficulty_puts_very_hard_first_whatever_the_unfinished_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("difficulty.db"));
-    sample(&store);
+    let dir = TestDb::new();
+    let store = store_at(&dir);
+    sample(&dir, &store);
     let expected = vec![
         "Ready high",
         "Ready very high",
@@ -128,9 +143,9 @@ fn difficulty_puts_very_hard_first_whatever_the_unfinished_status() {
 
 #[test]
 fn newest_keeps_the_three_groups() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("newest.db"));
-    sample(&store);
+    let dir = TestDb::new();
+    let store = store_at(&dir);
+    sample(&dir, &store);
     assert_eq!(
         titles(&store, SortMode::Newest, 2),
         vec![
@@ -146,8 +161,8 @@ fn newest_keeps_the_three_groups() {
 
 #[test]
 fn mixed_pages_never_repeat_or_skip() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("paging.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let statuses = [
         WorkStatus::Ready,
         WorkStatus::InProgress,

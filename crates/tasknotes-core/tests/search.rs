@@ -1,13 +1,14 @@
-use std::path::Path;
+mod support;
+use support::BEFORE_V29;
+use support::*;
 
-use rusqlite::Connection;
 use tasknotes_core::tasks::{
     CreateList, CreateTask, RecordProgress, SetListRemoved, Task, TaskQuery, TaskScope, TaskStore,
     TaskView, UpdateTask,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn task(store: &TaskStore, title: &str, description: &str) -> Task {
@@ -54,8 +55,8 @@ fn titles(store: &TaskStore, query: &TaskQuery) -> Vec<String> {
 
 /// Ticket 09 owns the remove/restore operation; until then a test marks the
 /// disposition directly to prove the query layer already honours it.
-fn mark_removed(db: &Path, id: &str) {
-    Connection::open(db)
+fn mark_removed(db: &TestDb, id: &str) {
+    sql(db)
         .unwrap()
         .execute("UPDATE tasks SET removed_at=1 WHERE id=?1", [id])
         .unwrap();
@@ -63,8 +64,8 @@ fn mark_removed(db: &Path, id: &str) {
 
 #[test]
 fn search_finds_title_description_next_step_and_older_progress_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("search.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     task(&store, "Quarterly budget", "");
     task(&store, "Fix the sink", "Call the plumber on Monday");
     let invoice = task(&store, "Client follow-up", "");
@@ -87,8 +88,8 @@ fn search_finds_title_description_next_step_and_older_progress_notes() {
 
 #[test]
 fn search_ignores_case_and_accents_and_needs_every_word() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("words.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     task(&store, "Café opening", "");
     let trip = task(&store, "Plan the trip", "");
     progress(&store, trip, "Booked the hotel", None);
@@ -101,8 +102,8 @@ fn search_ignores_case_and_accents_and_needs_every_word() {
 
 #[test]
 fn search_text_is_never_interpreted_as_query_syntax() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("syntax.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     task(&store, "Plan or postpone", "");
     task(&store, "Other task", "");
 
@@ -131,8 +132,8 @@ fn search_text_is_never_interpreted_as_query_syntax() {
 
 #[test]
 fn the_index_follows_title_edits() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("edits.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let created = task(&store, "Old name", "");
     store
         .update_task(UpdateTask {
@@ -149,8 +150,7 @@ fn the_index_follows_title_edits() {
 
 #[test]
 fn removed_tasks_and_tasks_in_removed_lists_stay_out_of_ordinary_search() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("removed.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     task(&store, "Visible report", "");
     let removed = task(&store, "Removed report", "");
@@ -196,13 +196,14 @@ fn removed_tasks_and_tasks_in_removed_lists_stay_out_of_ordinary_search() {
     );
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_v4_database_upgrades_to_v5_and_indexes_existing_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("historical-v4.db");
+    let db = TestDb::new();
     let id = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
     {
-        let c = Connection::open(&db).unwrap();
+        let c = sql(&db).unwrap();
         c.execute_batch(&format!(
             "CREATE TABLE tasks(
                id TEXT PRIMARY KEY NOT NULL,
@@ -243,7 +244,7 @@ fn a_v4_database_upgrades_to_v5_and_indexes_existing_history() {
              VALUES('bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb','{id}','ready','in_progress',
                     0,42,'Historic landlord note','Finish audit',123);
              DROP TABLE IF EXISTS audit_entries; DROP TABLE IF EXISTS bulk_requests; DROP TABLE IF EXISTS retired_revisions; DROP TABLE IF EXISTS pomodoro_sessions;
-             PRAGMA user_version=4;"
+             {BEFORE_V29} PRAGMA user_version=4;"
         ))
         .unwrap();
     }
@@ -254,27 +255,28 @@ fn a_v4_database_upgrades_to_v5_and_indexes_existing_history() {
     assert_eq!((task.revision, task.progress), (7, 42));
     drop(store);
     assert_eq!(
-        Connection::open(&db)
+        sql(&db)
             .unwrap()
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         tasknotes_core::tasks::SCHEMA_VERSION
     );
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_v5_migration_rolls_back_and_keeps_the_v4_database_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("collision.db");
+    let db = TestDb::new();
     let created = {
         let store = store_at(&db);
         task(&store, "Preserved Task", "")
     };
     {
         // Simulate a pre-v5 database whose migration cannot complete.
-        let c = Connection::open(&db).unwrap();
+        let c = sql(&db).unwrap();
         c.execute_batch(
-            "DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links; DROP TABLE notes_fts; DROP TABLE notes; DROP TABLE note_folders;
              DROP TRIGGER tasks_fts_insert; DROP TRIGGER tasks_fts_update;
              DROP TRIGGER tasks_fts_delete; DROP TRIGGER progress_fts_insert;
@@ -287,22 +289,22 @@ fn a_failed_v5_migration_rolls_back_and_keeps_the_v4_database_usable() {
              ALTER TABLE progress_entries DROP COLUMN wont_do;
              DROP INDEX lists_manual_order; DROP INDEX lists_parent; DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id; ALTER TABLE lists DROP COLUMN position;
              CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);
-             PRAGMA user_version=4;",
+             {BEFORE_V29} PRAGMA user_version=4;"),
         )
         .unwrap();
     }
-    assert!(TaskStore::open(&db).is_err());
+    assert!(open(&db).is_err());
     {
-        let c = Connection::open(&db).unwrap();
+        let c = sql(&db).unwrap();
         let version: i64 = c
-            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, 4);
         let mut stmt = c.prepare("PRAGMA table_info(tasks)").unwrap();
         let columns = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<SqlResult<Vec<_>>>()
             .unwrap();
         assert!(!columns.iter().any(|name| name == "removed_at"));
         c.execute("DROP TABLE progress_fts", []).unwrap();
@@ -317,8 +319,8 @@ fn a_failed_v5_migration_rolls_back_and_keeps_the_v4_database_usable() {
 
 #[test]
 fn every_search_word_counts_and_too_many_words_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("long.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let words: Vec<String> = (1..=16).map(|n| format!("word{n:02}")).collect();
     task(&store, "All sixteen", &words.join(" "));
     task(&store, "Missing the last", &words[..15].join(" "));

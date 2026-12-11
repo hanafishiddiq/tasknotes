@@ -42,21 +42,23 @@
 //! is refused with `RestoreInProgress`, and a fence left by a restore that
 //! stopped (its lock is free, the live data unchanged) is lifted on open.
 
+// Backups are files on native targets only; online, Snapshots go to R2.
+#![cfg_attr(target_arch = "wasm32", allow(unused_imports, dead_code))]
+
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use crate::db::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::audit::{AuditAction, Interface};
 use crate::calendar::{DAY_MS, TimeZone, civil_from_days};
-use crate::tasks::{
-    BUSY_TIMEOUT, SCHEMA_VERSION, TaskError, TaskStore, current_millis, migrate, open_connection,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::tasks::{BUSY_TIMEOUT, SCHEMA_VERSION, TaskStore, migrate, open_connection};
+use crate::tasks::{TaskError, current_millis};
 
 /// The directory, next to the database, that holds Backups.
 pub const BACKUP_DIR: &str = "backups";
@@ -124,18 +126,19 @@ pub struct RestoreOutcome {
 }
 
 /// When a backup is taken, and which wall clock decides its day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clock {
     pub now_ms: i64,
     pub zone: TimeZone,
 }
 
-impl Clock {
-    /// Now, on the Mac's own time zone.
-    pub fn system() -> Result<Self, TaskError> {
-        Ok(Self {
+#[cfg(not(target_arch = "wasm32"))]
+impl TaskStore {
+    /// Now, on the Account's time zone.
+    fn clock(&self) -> Result<Clock, TaskError> {
+        Ok(Clock {
             now_ms: current_millis()?,
-            zone: TimeZone::Local,
+            zone: self.time_zone()?,
         })
     }
 }
@@ -184,6 +187,7 @@ pub(crate) fn read_epoch(conn: &Connection) -> Result<String, TaskError> {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The Restore Epoch a store opening (or adopting) the database at `db`
 /// may hold. While a restore fences writers it is refused; a fence whose
 /// restore stopped is lifted with a fresh epoch (the live data was never
@@ -201,12 +205,14 @@ pub(crate) fn settled_epoch(db: &Path, conn: &Connection) -> Result<String, Task
     read_epoch(conn)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn backups_dir_of(db: &Path) -> PathBuf {
     db.parent()
         .unwrap_or_else(|| Path::new("."))
         .join(BACKUP_DIR)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TaskStore {
     /// Where this database's Backups are kept.
     pub fn backups_dir(&self) -> PathBuf {
@@ -216,16 +222,16 @@ impl TaskStore {
     /// Take a Manual backup now. Retention then applies to Manual backups
     /// only: a Manual backup never removes a Daily or Pre-restore one.
     pub fn create_backup(&self) -> Result<NewBackup, TaskError> {
-        self.create_backup_at(Clock::system()?)
+        self.create_backup_at(self.clock()?)
     }
 
     /// `create_backup` with the clock given, for tests.
     pub fn create_backup_at(&self, clock: Clock) -> Result<NewBackup, TaskError> {
-        let backup = self.snapshot(&self.connect()?, BackupKind::Manual, clock.now_ms)?;
+        let backup = self.snapshot(&*self.connect()?, BackupKind::Manual, clock.now_ms)?;
         Ok(NewBackup {
             backup,
             retention_error: self
-                .prune(BackupKind::Manual, clock.zone)
+                .prune(BackupKind::Manual, &clock.zone)
                 .err()
                 .map(|e| e.to_string()),
         })
@@ -238,7 +244,7 @@ impl TaskStore {
     /// processes that race may both take one; retention keeps the newest
     /// of the day.
     pub fn ensure_daily_backup(&self) -> Result<Option<NewBackup>, TaskError> {
-        self.ensure_daily_backup_at(Clock::system()?)
+        self.ensure_daily_backup_at(self.clock()?)
     }
 
     /// `ensure_daily_backup` with the clock given, for tests.
@@ -250,14 +256,14 @@ impl TaskStore {
             .iter()
             .any(|b| b.kind == BackupKind::Daily && clock.zone.day_of(b.created_at) == today);
         if taken {
-            self.prune(BackupKind::Daily, clock.zone)?;
+            self.prune(BackupKind::Daily, &clock.zone)?;
             return Ok(None);
         }
-        let backup = self.snapshot(&self.connect()?, BackupKind::Daily, clock.now_ms)?;
+        let backup = self.snapshot(&*self.connect()?, BackupKind::Daily, clock.now_ms)?;
         Ok(Some(NewBackup {
             backup,
             retention_error: self
-                .prune(BackupKind::Daily, clock.zone)
+                .prune(BackupKind::Daily, &clock.zone)
                 .err()
                 .map(|e| e.to_string()),
         }))
@@ -320,7 +326,7 @@ impl TaskStore {
                 BackupKind::PreRestore,
                 current_millis()?,
             )?;
-            let epoch = staging.carry_over(self.path(), &restored.id, self.interface())?;
+            let epoch = staging.carry_over(self.path(), &restored.id, self)?;
             self.replace_live_with(&staging.path)?;
             Ok((pre_restore, epoch))
         })();
@@ -351,39 +357,32 @@ impl TaskStore {
     /// Step 1 of a restore: from this commit on, every store's write
     /// transaction is refused, because none holds the fence token.
     fn fence_writers(&self, fence: &str) -> Result<(), TaskError> {
-        let mut conn = self.connect()?;
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE database_epoch SET epoch = ?1 WHERE id = 1",
+                params![fence],
+            )?;
+            Ok(())
+        })
         // A writer that keeps the lock past the busy timeout: say so plainly.
-        let tx = self.begin_write(&mut conn).map_err(|error| match error {
-            TaskError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                if failure.code == rusqlite::ErrorCode::DatabaseBusy =>
-            {
+        .map_err(|error| match error {
+            TaskError::Sqlite(failure) if failure.code() == Some(ErrorCode::Busy) => {
                 TaskError::RestoreBusy
             }
             error => error,
-        })?;
-        tx.execute(
-            "UPDATE database_epoch SET epoch = ?1 WHERE id = 1",
-            params![fence],
-        )?;
-        tx.commit()?;
-        Ok(())
+        })
     }
 
     /// Copy the staging file over the live database in one backup step,
     /// which holds SQLite's write lock on the live file for the whole copy;
     /// other connections see the old data or the new, never a mix.
     fn replace_live_with(&self, staging: &Path) -> Result<(), TaskError> {
-        let source = Connection::open_with_flags(staging, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let source = Connection::open_read_only(staging)?;
         let mut live = open_connection(self.path())?;
-        let copy = rusqlite::backup::Backup::new(&source, &mut live)?;
-        let started = Instant::now();
-        loop {
-            match copy.step(-1)? {
-                rusqlite::backup::StepResult::Done => return Ok(()),
-                rusqlite::backup::StepResult::More => {}
-                _ if started.elapsed() >= BUSY_TIMEOUT => return Err(TaskError::RestoreBusy),
-                _ => std::thread::sleep(Duration::from_millis(25)),
-            }
+        if live.copy_from(&source, BUSY_TIMEOUT)? {
+            Ok(())
+        } else {
+            Err(TaskError::RestoreBusy)
         }
     }
 
@@ -409,15 +408,14 @@ impl TaskStore {
         let result = (|| {
             // VACUUM INTO only reads this database, but SQLite counts it as
             // a write, which a store's read-only connection refuses.
-            let read_only: bool = conn.pragma_query_value(None, "query_only", |r| r.get(0))?;
-            conn.pragma_update(None, "query_only", false)?;
+            let read_only = conn.query_only()?;
+            conn.set_query_only(false)?;
             let vacuumed = conn.execute("VACUUM INTO ?1", params![partial.to_string_lossy()]);
-            conn.pragma_update(None, "query_only", read_only)?;
+            conn.set_query_only(read_only)?;
             vacuumed?;
             File::open(&partial)?.sync_all()?;
             let (size_bytes, sha256) = digest(&partial)?;
-            let schema_version: i64 =
-                conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let schema_version = crate::db::schema_version(conn)?;
             let backup = Backup {
                 id: id.clone(),
                 kind,
@@ -442,7 +440,7 @@ impl TaskStore {
     /// Apply one kind's retention: 7 daily / 4 weekly / 3 monthly for Daily
     /// backups, the newest `MANUAL_KEPT` for Manual ones; Pre-restore
     /// backups are never removed automatically.
-    fn prune(&self, kind: BackupKind, zone: TimeZone) -> Result<(), TaskError> {
+    fn prune(&self, kind: BackupKind, zone: &TimeZone) -> Result<(), TaskError> {
         let bucket: Vec<Backup> = self
             .list_backups()?
             .into_iter()
@@ -497,12 +495,14 @@ impl TaskStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `backups/.restore.lock`, held (an OS file lock, released when the
 /// process ends however it ends) while a restore fences writers.
 struct RestoreLock {
     _file: File,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RestoreLock {
     fn acquire(dir: &Path) -> Result<Self, TaskError> {
         create_private_dir(dir)?;
@@ -519,12 +519,14 @@ impl RestoreLock {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A private copy of a snapshot that restore checks and prepares; removed
 /// (with its journal files) however restore ends.
 struct Staging {
     path: PathBuf,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Staging {
     fn copy(dir: &Path, snapshot: &Path) -> Result<Self, TaskError> {
         let path = dir.join(format!(".restore-{}.sqlite3", Uuid::new_v4()));
@@ -543,11 +545,8 @@ impl Staging {
     fn validate(&self) -> Result<(), TaskError> {
         let foreign = || TaskError::InvalidBackup("it is not a Tasknotes database");
         {
-            let conn = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-                .map_err(|_| foreign())?;
-            let version: i64 = conn
-                .pragma_query_value(None, "user_version", |r| r.get(0))
-                .map_err(|_| foreign())?;
+            let conn = Connection::open_read_write(&self.path).map_err(|_| foreign())?;
+            let version = crate::db::schema_version(&conn).map_err(|_| foreign())?;
             if version > SCHEMA_VERSION {
                 return Err(TaskError::UnsupportedSchema(version));
             }
@@ -585,93 +584,6 @@ impl Staging {
         Ok(())
     }
 
-    /// What a restore must not undo, in the copy with live data attached and
-    /// every Audit Entry already carried over. A row can have left at one
-    /// restore and come back at this one, so nothing live remembers it.
-    fn keep_what_must_survive(tx: &Transaction) -> Result<(), TaskError> {
-        // A client still holding a revision must not overwrite what the person
-        // writes next, so a number never names two versions of a row. Whatever
-        // this restore replaces retires its number, in a table that outlives
-        // restores and holds only numbers really issued: never Audit Entries,
-        // where a refused write records whatever the client claimed. A row
-        // older than its retired number gets a new one; the newest version keeps
-        // its own, so a request waiting on it stays valid.
-        tx.execute(
-            "INSERT INTO main.retired_revisions (entity_id, revision)
-             SELECT entity_id, revision FROM live.retired_revisions WHERE true
-             ON CONFLICT (entity_id) DO UPDATE
-               SET revision = max(revision, excluded.revision)",
-            [],
-        )?;
-        for table in ["tasks", "notes", "lists", "note_folders"] {
-            tx.execute(
-                &format!(
-                    "INSERT INTO main.retired_revisions (entity_id, revision)
-                     SELECT l.id, l.revision FROM live.{table} AS l
-                     LEFT JOIN main.{table} AS m ON m.id = l.id
-                     WHERE m.id IS NULL OR m.revision <> l.revision
-                     ON CONFLICT (entity_id) DO UPDATE
-                       SET revision = max(revision, excluded.revision)"
-                ),
-                [],
-            )?;
-            let retired = format!(
-                "(SELECT r.revision FROM main.retired_revisions AS r WHERE r.entity_id = {table}.id)"
-            );
-            tx.execute(
-                &format!(
-                    "UPDATE main.{table} SET revision = 1 + {retired} WHERE revision < {retired}"
-                ),
-                [],
-            )?;
-        }
-        // Owner decision, 2026-10-30: a restore can never open a Note to AI. A
-        // Note private now stays private. One absent from live may have been
-        // made private before it left; the entries do not say which way the
-        // last change went, so any change of privacy keeps it private, and the
-        // person can share it again.
-        tx.execute(
-            "UPDATE main.notes SET exclude_from_ai = 1
-             WHERE id IN (SELECT id FROM live.notes WHERE exclude_from_ai = 1)
-                OR (id NOT IN (SELECT id FROM live.notes)
-                    AND id IN (SELECT entity_id FROM main.audit_entries WHERE action = ?1))",
-            params![AuditAction::NotePrivacy.as_str()],
-        )?;
-        // Owner decision, 2026-10-30: a person's decision stands. From the live
-        // request when there is one, else from its last Audit Entry.
-        tx.execute(
-            "UPDATE main.bulk_requests
-             SET (status, decided_at) = (SELECT l.status, l.decided_at
-                                         FROM live.bulk_requests AS l
-                                         WHERE l.id = bulk_requests.id)
-             WHERE status = 'pending'
-               AND EXISTS (SELECT 1 FROM live.bulk_requests AS l
-                           WHERE l.id = bulk_requests.id AND l.status <> 'pending')",
-            [],
-        )?;
-        tx.execute(
-            "UPDATE main.bulk_requests
-             SET (status, decided_at) = (
-               SELECT CASE WHEN a.action = ?1 THEN 'declined'
-                           WHEN a.outcome = 'applied' THEN 'applied'
-                           ELSE 'stale' END,
-                      a.created_at
-               FROM main.audit_entries AS a
-               WHERE a.entity_id = bulk_requests.id AND a.action IN (?1, ?2)
-                 AND a.interface = 'desktop'
-               ORDER BY a.sequence DESC LIMIT 1)
-             WHERE status = 'pending'
-               AND EXISTS (SELECT 1 FROM main.audit_entries AS a
-                           WHERE a.entity_id = bulk_requests.id AND a.action IN (?1, ?2)
-                             AND a.interface = 'desktop')",
-            params![
-                AuditAction::BulkDecline.as_str(),
-                AuditAction::BulkApprove.as_str()
-            ],
-        )?;
-        Ok(())
-    }
-
     /// Step 3 of a restore, once writers are fenced: append every live
     /// Audit Entry the snapshot lacks (in append order, with its id, and
     /// hidden from AI if it is hidden from AI now) and a `backup.restore`
@@ -682,39 +594,33 @@ impl Staging {
         &self,
         live: &Path,
         backup_id: &str,
-        interface: Interface,
+        store: &TaskStore,
     ) -> Result<String, TaskError> {
-        let mut conn = open_connection(&self.path)?;
+        let conn = open_connection(&self.path)?;
         conn.execute(
             "ATTACH DATABASE ?1 AS live",
             params![live.to_string_lossy()],
         )?;
         let epoch = Uuid::new_v4().to_string();
         let tx = conn.transaction()?;
-        tx.execute(
-            &format!(
-                "INSERT INTO main.audit_entries
-                   (id, created_at, interface, action, entity_id, outcome, error_code,
-                    revision, requested_by, hidden_from_ai)
-                 SELECT id, created_at, interface, action, entity_id, outcome, error_code,
-                        revision, requested_by, {hidden}
-                 FROM live.audit_entries AS l
-                 WHERE NOT EXISTS (SELECT 1 FROM main.audit_entries AS m WHERE m.id = l.id)
-                 ORDER BY l.sequence",
-                hidden = crate::privacy::hidden_now_sql(
-                    "live",
-                    "l.hidden_from_ai",
-                    "l.action",
-                    "l.entity_id"
-                ),
-            ),
-            [],
-        )?;
+        crate::restore_rules::carry_audit_entries(&tx, "live.")?;
         // Owner decisions, 2026-10-30. A restore can never open a Note to AI:
         // one private now stays private. And a person's decision stands: a
         // request decided since the snapshot does not come back as waiting.
-        Self::keep_what_must_survive(&tx)?;
-        crate::audit::record_restore(&tx, interface, backup_id)?;
+        crate::restore_rules::keep_what_must_survive(&tx, "live.")?;
+        crate::audit::record_restore(&tx, store, backup_id)?;
+        // The feed and the answered changes are the live copy's, as after a
+        // Snapshot restore: the sequence never goes back, a repeated change
+        // is never applied twice, and every reader is told to rebuild.
+        tx.execute_batch(
+            "DELETE FROM main.change_feed;
+             INSERT INTO main.change_feed SELECT * FROM live.change_feed;
+             DELETE FROM main.command_results;
+             INSERT INTO main.command_results SELECT * FROM live.command_results;
+             DELETE FROM main.feed_state;
+             INSERT INTO main.feed_state SELECT * FROM live.feed_state;",
+        )?;
+        crate::commands::mark_restored_in(&tx, store, crate::tasks::current_millis()?)?;
         tx.execute(
             "UPDATE main.database_epoch SET epoch = ?1 WHERE id = 1",
             params![epoch],
@@ -722,11 +628,12 @@ impl Staging {
         tx.commit()?;
         conn.execute_batch("DETACH DATABASE live;")?;
         // Fold the write-ahead log into the file before it is copied.
-        conn.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
+        conn.use_rollback_journal()?;
         Ok(epoch)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Staging {
     fn drop(&mut self) {
         for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -737,6 +644,7 @@ impl Drop for Staging {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Each schema object with, for a table, its column names in order.
 fn schema_of(conn: &Connection) -> Result<Vec<(String, String, String)>, TaskError> {
     let mut statement = conn.prepare(
@@ -747,7 +655,7 @@ fn schema_of(conn: &Connection) -> Result<Vec<(String, String, String)>, TaskErr
          ORDER BY m.type, m.name",
     )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    Ok(rows.collect::<crate::db::Result<_>>()?)
 }
 
 /// Maps a day (counted from 1970-01-01) to the period it belongs to.
@@ -759,7 +667,7 @@ type PeriodOf = fn(i64) -> i64;
 /// any rule stays. Days, weeks (Monday to Sunday) and months are those of
 /// the wall clock `zone`, so a backup at 00:30 local time belongs to that
 /// local day even when it is still the previous day in UTC.
-pub(crate) fn retained(created_at: &[i64], zone: TimeZone) -> Vec<bool> {
+pub(crate) fn retained(created_at: &[i64], zone: &TimeZone) -> Vec<bool> {
     let mut order: Vec<usize> = (0..created_at.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(created_at[i]));
     let mut keep = vec![false; created_at.len()];
@@ -809,14 +717,17 @@ fn valid_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn snapshot_name(id: &str) -> String {
     format!("{id}.sqlite3")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn manifest_name(id: &str) -> String {
     format!("{id}.json")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_manifest(dir: &Path, id: &str) -> Option<Backup> {
     let text = fs::read_to_string(dir.join(manifest_name(id))).ok()?;
     let manifest: Manifest = serde_json::from_str(&text).ok()?;
@@ -826,6 +737,7 @@ fn read_manifest(dir: &Path, id: &str) -> Option<Backup> {
     .then_some(manifest.backup)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Write a manifest to its (hidden, partial) path and sync it; the caller
 /// renames it into place.
 fn write_manifest(partial: &Path, backup: &Backup) -> Result<(), TaskError> {
@@ -843,6 +755,7 @@ fn write_manifest(partial: &Path, backup: &Backup) -> Result<(), TaskError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The snapshot must be exactly the file its manifest describes.
 fn verify_file(path: &Path, backup: &Backup) -> Result<(), TaskError> {
     let mismatch = TaskError::InvalidBackup("the snapshot is incomplete or damaged");
@@ -855,6 +768,7 @@ fn verify_file(path: &Path, backup: &Backup) -> Result<(), TaskError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn digest(path: &Path) -> std::io::Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let size = std::io::copy(&mut File::open(path)?, &mut hasher)?;
@@ -866,6 +780,7 @@ fn digest(path: &Path) -> std::io::Result<(u64, String)> {
     Ok((size, hex))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -876,6 +791,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A file only the person's account can read. `fresh` refuses an existing one.
 pub(crate) fn private_file(path: &Path, fresh: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
@@ -890,6 +806,7 @@ pub(crate) fn private_file(path: &Path, fresh: bool) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -897,6 +814,7 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Make the renames in `dir` durable. A file system that cannot sync a
 /// directory at all says so with `InvalidInput` (EINVAL), which is not a
 /// failure of this write; every other error is reported.
@@ -924,7 +842,7 @@ mod tests {
         let monday = day_of(2026, 10, 26) * DAY;
         let keep = retained(
             &[monday + 1_000, monday + 9_000, monday + 5_000],
-            TimeZone::UTC,
+            &TimeZone::UTC,
         );
         assert_eq!(keep, [false, true, false]);
     }
@@ -937,7 +855,7 @@ mod tests {
             .iter()
             .map(|&(y, m, d)| day_of(y, m, d) * DAY)
             .collect();
-        assert_eq!(retained(&times, TimeZone::UTC), [true, true, true]);
+        assert_eq!(retained(&times, &TimeZone::UTC), [true, true, true]);
     }
 
     /// The Restore Epoch protects a write only when it is checked under the
@@ -950,7 +868,7 @@ mod tests {
         let store = TaskStore::open(&dir.path().join("tasknotes.db")).unwrap();
         let insert = "INSERT INTO lists (id, name, revision, created_at, updated_at)
                       VALUES (lower(hex(randomblob(8))), 'Synthetic', 1, 0, 0)";
-        let mut conn = store.connect().unwrap();
+        let conn = store.connect().unwrap();
         assert!(conn.execute(insert, []).is_err(), "autocommit write");
         {
             let deferred = conn.transaction().unwrap();
@@ -965,7 +883,7 @@ mod tests {
             .unwrap();
         assert_eq!(lists, 0);
         store.create_backup().unwrap();
-        let tx = store.begin_write(&mut conn).unwrap();
+        let tx = store.begin_write(&conn).unwrap();
         tx.execute(insert, []).unwrap();
         tx.commit().unwrap();
     }

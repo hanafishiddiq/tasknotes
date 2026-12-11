@@ -1,0 +1,1701 @@
+{
+ "target": "local",
+ "run": "local-mxg8mmvp",
+ "base": "http://127.0.0.1:8787",
+ "at": "2026-12-09T14:42:59.029Z",
+ "transaction": {
+  "status": 200,
+  "ms": 28,
+  "json": {
+   "1_commit": {
+    "expect": "Ok, 2 rows",
+    "result": "Ok(\"body returned Ok\")",
+    "rows": 2
+   },
+   "2_body_error_rolls_back": {
+    "expect": "Err, 0 rows",
+    "result": "Err(\"the command refused (synthetic)\")",
+    "rows": 0
+   },
+   "3_failed_statement_propagated": {
+    "expect": "Err (UNIQUE), 0 rows",
+    "result": "Err(\"Error: UNIQUE constraint failed: probe.id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_PRIMARYKEY)\")",
+    "rows": 0
+   },
+   "4_failed_statement_handled": {
+    "expect": "Ok(Some(UNIQUE error)), 2 rows",
+    "result": "Ok(Some(\"Error: UNIQUE constraint failed: probe.id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_PRIMARYKEY)\"))",
+    "rows": 2
+   },
+   "5_ddl_rolls_back": {
+    "column_left": "Ok([[Number(0)]])",
+    "expect": "Err, table 0, column 0",
+    "result": "Err(\"migration failed (synthetic)\")",
+    "table_left": "Ok([[Number(0)]])"
+   },
+   "6_nested": {
+    "expect": "documented by observation",
+    "result": "Ok(Some(\"inner refused (synthetic)\"))",
+    "rows": "Ok([[String(\"nested-outer-a\")], [String(\"nested-outer-b\")]])"
+   },
+   "7_foreign_keys": {
+    "after_rename_expect_new-key,new-key": "Ok([[String(\"new-key\"), String(\"new-key\")]])",
+    "after_violation_expect_new-key": "Ok([[String(\"new-key\")]])",
+    "deferred_rename_expect_ok": "Ok(())",
+    "deferred_violation_checked_expect_err": "Err(\"foreign_key_check: [[String(\\\"fk_child\\\"), Number(1), String(\\\"fk_parent\\\"), Number(0)]]\")",
+    "orphan_insert_expect_err": "Err(\"Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)\")",
+    "pragma_foreign_keys": "Ok([[Number(1)]])",
+    "seed": "Ok([])"
+   },
+   "8_integers": "Ok([[Number(1765281600000), Number(4503599627370496), Number(9007199254740991)]])",
+   "setup": "Ok([]) / Ok([])"
+  }
+ },
+ "deferred_fk": {
+  "probe": {
+   "status": 500,
+   "ms": 12,
+   "json": {
+    "status": 500,
+    "text": "INTERNAL SERVER ERROR"
+   }
+  },
+  "next_request": {
+   "status": 200,
+   "ms": 5,
+   "json": {
+    "rows": "Err(\"Error: no such table: fk_child: SQLITE_ERROR\")"
+   }
+  }
+ },
+ "binding": {
+  "status": 200,
+  "ms": 6,
+  "json": [
+   {
+    "bound": "SqlStorageValue::Integer(7) (JS number)",
+    "typeof, as text, /2": "Ok([[String(\"real\"), String(\"7.0\"), Number(3.5)]])"
+   },
+   {
+    "bound": "JS BigInt 7n",
+    "typeof, as text, /2": "Err(\"TypeError: Cannot convert a BigInt value to a number\")"
+   },
+   {
+    "bound": "JS BigInt 2^53 + 1",
+    "typeof, as text, /2": "Err(\"TypeError: Cannot convert a BigInt value to a number\")"
+   },
+   {
+    "bound": "JS number 7.5",
+    "typeof, as text, /2": "Ok([[String(\"real\"), String(\"7.5\"), Number(3.75)]])"
+   },
+   {
+    "bound": "JS true",
+    "typeof, as text, /2": "Ok([[String(\"text\"), String(\"true\"), Number(0)]])"
+   },
+   {
+    "bound": "JS number 7 with CAST(?1 AS INTEGER) in SQL",
+    "typeof, /2": "Ok([[String(\"integer\"), Number(3)]])"
+   }
+  ]
+ },
+ "migration_chain": {
+  "statements": 207,
+  "refused": [
+   {
+    "sql": "PRAGMA user_version",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "PRAGMA user_version",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "PRAGMA journal_mode='WAL'",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 1;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "PRAGMA user_version = 2;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 3;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 4;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 5;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 6;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 7;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 8;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 9;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 10;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 11;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 12;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 13;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 14;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 15;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 16;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 17;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 18;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 19;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 20;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 21;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 22;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 23;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 24;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 25;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 26;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 27;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "BEGIN DEFERRED",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   },
+   {
+    "sql": "PRAGMA user_version = 28;",
+    "error": "Error: not authorized: SQLITE_AUTH"
+   },
+   {
+    "sql": "COMMIT",
+    "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing."
+   }
+  ],
+  "in_one_transaction": "Ok(())"
+ },
+ "schema_compare": {
+  "native": 59,
+  "durable_object": 59,
+  "missing": [],
+  "extra": [],
+  "cf_tables": [
+   "__miniflare_do_name"
+  ]
+ },
+ "final_schema": {
+  "statements": 59,
+  "refused": []
+ },
+ "queries": {
+  "query": {
+   "statements": 328,
+   "ok": 298,
+   "limit_or_authorizer": [
+    {
+     "params": 101,
+     "sql": "SELECT tt.task_id,t.name FROM task_tags tt JOIN tags t ON t.name=tt.tag_name WHERE tt.task_id IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+     "error": "Error: too many SQL variables at offset 306: SQLITE_ERROR"
+    },
+    {
+     "params": 101,
+     "sql": "SELECT task_id, count(*), coalesce(sum(done), 0) FROM task_subtasks WHERE removed_at IS NULL AND task_id IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ",
+     "error": "Error: too many SQL variables at offset 422: SQLITE_ERROR"
+    },
+    {
+     "params": 101,
+     "sql": "SELECT task_id, list_id FROM task_list_links WHERE unlinked_at IS NULL AND task_id IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
+     "error": "Error: too many SQL variables at offset 400: SQLITE_ERROR"
+    },
+    {
+     "params": 101,
+     "sql": "SELECT rowid, snippet(notes_fts, 0, char(2), char(3), '…', 12) FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
+     "error": "Error: too many SQL variables at offset 433: SQLITE_ERROR"
+    }
+   ],
+   "other_errors": [
+    [
+     "Error: no such table …",
+     9
+    ],
+    [
+     "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     7
+    ],
+    [
+     "Error: CHECK constraint failed: parent_id IS NULL OR parent_id <> id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     2
+    ],
+    [
+     "Error: CHECK constraint failed: media_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     2
+    ],
+    [
+     "Error: CHECK constraint failed: interface IN ('desktop', 'cli', 'mcp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     1
+    ],
+    [
+     "Error: CHECK constraint failed: status IN ('ready', 'in_progress', 'completed'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     1
+    ],
+    [
+     "Error: CHECK constraint failed: previous_status IN ('ready', 'in_progress', 'completed'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     1
+    ],
+    [
+     "Error: CHECK constraint failed: sort IN ('priority', 'newest', 'difficulty', 'custom'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     1
+    ],
+    [
+     "Error: CHECK constraint failed: requested_by IN ('desktop', 'cli', 'mcp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     1
+    ],
+    [
+     "Error: CHECK constraint failed: planned_seconds BETWEEN 60 AND 10800: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     1
+    ]
+   ],
+   "other_samples": [
+    {
+     "error": "Error: no such table: pomodoro_sessions_v24: SQLITE_ERROR",
+     "sql": "INSERT INTO pomodoro_sessions_v24 (sequence, id, task_id, started_at, planned_seconds, overtime_seconds, outcome, ended_at, created_at, utc_offset_seconds, stop"
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at, folder_id) SELECT ?1, ?2, ?3, 1, stamp, stamp, ?5 FROM (SELECT max(?4, coalesce(max(s."
+    },
+    {
+     "error": "Error: CHECK constraint failed: interface IN ('desktop', 'cli', 'mcp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO audit_entries (id, created_at, interface, action, entity_id, outcome, error_code, revision, requested_by, hidden_from_ai) VALUES (?1, ?2, ?3, ?4, ?5"
+    },
+    {
+     "error": "Error: CHECK constraint failed: parent_id IS NULL OR parent_id <> id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO lists(id, parent_id, name, revision, created_at, updated_at, removed_at, position) VALUES (?1, ?2, ?3, 1, ?4, ?4, NULL, ?5)"
+    },
+    {
+     "error": "Error: CHECK constraint failed: parent_id IS NULL OR parent_id <> id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO note_folders(id, parent_id, name, name_fold, revision, created_at, updated_at, position) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6)"
+    },
+    {
+     "error": "Error: CHECK constraint failed: status IN ('ready', 'in_progress', 'completed'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO tasks (id, title, description, status, priority, progress, revision, created_at, updated_at, next_step, list_id, position) VALUES (?1, ?2, ?3, ?4, ?"
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO task_note_links (id, task_id, note_id, linked_at, unlinked_at) SELECT ?1, ?2, ?3, stamp, NULL FROM (SELECT max(?4, coalesce(max(s.linked_at) + 1, 0)"
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO task_list_links (task_id, list_id, position, linked_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(task_id, list_id) DO UPDATE SET unlinked_at = NULL, link"
+    },
+    {
+     "error": "Error: CHECK constraint failed: previous_status IN ('ready', 'in_progress', 'completed'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO progress_entries (id, task_id, previous_status, status, previous_progress, progress, note, next_step, created_at, previous_wont_do, wont_do) VALUES "
+    },
+    {
+     "error": "Error: CHECK constraint failed: sort IN ('priority', 'newest', 'difficulty', 'custom'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO view_sorts(view, sort, custom_kept) VALUES (?1, ?2, ?3) ON CONFLICT(view) DO UPDATE SET sort = excluded.sort, custom_kept = max(custom_kept, exclude"
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO task_tags(task_id,tag_name) VALUES (?1,?2)"
+    },
+    {
+     "error": "Error: no such table: live.audit_entries: SQLITE_ERROR",
+     "sql": "INSERT INTO main.audit_entries (id, created_at, interface, action, entity_id, outcome, error_code, revision, requested_by, hidden_from_ai) SELECT id, created_at"
+    },
+    {
+     "error": "Error: no such table: live.retired_revisions: SQLITE_ERROR",
+     "sql": "INSERT INTO main.retired_revisions (entity_id, revision) SELECT entity_id, revision FROM live.retired_revisions WHERE true ON CONFLICT (entity_id) DO UPDATE SET"
+    },
+    {
+     "error": "Error: no such table: live.tasks: SQLITE_ERROR",
+     "sql": "INSERT INTO main.retired_revisions (entity_id, revision) SELECT l.id, l.revision FROM live.tasks AS l LEFT JOIN main.tasks AS m ON m.id = l.id WHERE m.id IS NUL"
+    },
+    {
+     "error": "Error: no such table: live.notes: SQLITE_ERROR",
+     "sql": "INSERT INTO main.retired_revisions (entity_id, revision) SELECT l.id, l.revision FROM live.notes AS l LEFT JOIN main.notes AS m ON m.id = l.id WHERE m.id IS NUL"
+    },
+    {
+     "error": "Error: no such table: live.lists: SQLITE_ERROR",
+     "sql": "INSERT INTO main.retired_revisions (entity_id, revision) SELECT l.id, l.revision FROM live.lists AS l LEFT JOIN main.lists AS m ON m.id = l.id WHERE m.id IS NUL"
+    },
+    {
+     "error": "Error: no such table: live.note_folders: SQLITE_ERROR",
+     "sql": "INSERT INTO main.retired_revisions (entity_id, revision) SELECT l.id, l.revision FROM live.note_folders AS l LEFT JOIN main.note_folders AS m ON m.id = l.id WHE"
+    },
+    {
+     "error": "Error: no such table: live.notes: SQLITE_ERROR",
+     "sql": "UPDATE main.notes SET exclude_from_ai = 1 WHERE id IN (SELECT id FROM live.notes WHERE exclude_from_ai = 1) OR (id NOT IN (SELECT id FROM live.notes) AND id IN "
+    },
+    {
+     "error": "Error: no such table: live.bulk_requests: SQLITE_ERROR",
+     "sql": "UPDATE main.bulk_requests SET (status, decided_at) = (SELECT l.status, l.decided_at FROM live.bulk_requests AS l WHERE l.id = bulk_requests.id) WHERE status = '"
+    },
+    {
+     "error": "Error: CHECK constraint failed: requested_by IN ('desktop', 'cli', 'mcp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO bulk_requests (id, requested_by, plan, item_count, created_at, expires_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')"
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO task_subtasks (id, task_id, text, done, position, revision, created_at, updated_at) SELECT ?1, ?2, ?3, 0, coalesce(max(position) + 1, 0), 1, ?4, ?4 "
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO notes (id, markdown, title, revision, created_at, updated_at, folder_id) SELECT ?1, ?2, ?3, 1, stamp, stamp, ?5 FROM (SELECT max(?4, coalesce(max(s."
+    },
+    {
+     "error": "Error: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+     "sql": "INSERT INTO task_note_links (id, task_id, note_id, linked_at, unlinked_at) SELECT ?1, ?2, ?3, stamp, NULL FROM (SELECT max(?4, coalesce(max(s.linked_at) + 1, 0)"
+    },
+    {
+     "error": "Error: CHECK constraint failed: planned_seconds BETWEEN 60 AND 10800: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO pomodoro_sessions (id, task_id, started_at, planned_seconds, overtime_seconds, outcome, ended_at, utc_offset_seconds, stopped_after_seconds, created"
+    },
+    {
+     "error": "Error: CHECK constraint failed: media_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO task_images (id, task_id, media_type, bytes, created_at) VALUES (?1, ?2, ?3, ?4, ?5)"
+    },
+    {
+     "error": "Error: CHECK constraint failed: media_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp'): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+     "sql": "INSERT INTO task_images (id, task_id, media_type, bytes, created_at) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id, task_id, media_type, length(bytes), created_at"
+    }
+   ],
+   "ran": [],
+   "refused_sql": [],
+   "max_params_accepted": 51
+  },
+  "pragma": {
+   "statements": 36,
+   "ok": 2,
+   "limit_or_authorizer": [
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA journal_mode='WAL'",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 1;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 2;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 3;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 4;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 5;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 6;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 7;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 8;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 9;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 10;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 11;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 12;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 13;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 14;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 15;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 16;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 17;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 18;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 19;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 20;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 21;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 22;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 23;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 24;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 25;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 26;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 27;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA user_version = 28;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA query_only=1",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA query_only=0",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA query_only",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "PRAGMA journal_mode='DELETE'",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    }
+   ],
+   "other_errors": [],
+   "other_samples": [],
+   "ran": [
+    "PRAGMA foreign_keys=1",
+    "PRAGMA defer_foreign_keys=1"
+   ],
+   "refused_sql": [
+    "PRAGMA user_version",
+    "PRAGMA journal_mode='WAL'",
+    "PRAGMA user_version = 1;",
+    "PRAGMA user_version = 2;",
+    "PRAGMA user_version = 3;",
+    "PRAGMA user_version = 4;",
+    "PRAGMA user_version = 5;",
+    "PRAGMA user_version = 6;",
+    "PRAGMA user_version = 7;",
+    "PRAGMA user_version = 8;",
+    "PRAGMA user_version = 9;",
+    "PRAGMA user_version = 10;",
+    "PRAGMA user_version = 11;",
+    "PRAGMA user_version = 12;",
+    "PRAGMA user_version = 13;",
+    "PRAGMA user_version = 14;",
+    "PRAGMA user_version = 15;",
+    "PRAGMA user_version = 16;",
+    "PRAGMA user_version = 17;",
+    "PRAGMA user_version = 18;",
+    "PRAGMA user_version = 19;",
+    "PRAGMA user_version = 20;",
+    "PRAGMA user_version = 21;",
+    "PRAGMA user_version = 22;",
+    "PRAGMA user_version = 23;",
+    "PRAGMA user_version = 24;",
+    "PRAGMA user_version = 25;",
+    "PRAGMA user_version = 26;",
+    "PRAGMA user_version = 27;",
+    "PRAGMA user_version = 28;",
+    "PRAGMA query_only=1",
+    "PRAGMA query_only=0",
+    "PRAGMA query_only",
+    "PRAGMA journal_mode='DELETE'"
+   ],
+   "max_params_accepted": 0
+  },
+  "ddl": {
+   "statements": 105,
+   "ok": 105,
+   "limit_or_authorizer": [],
+   "other_errors": [],
+   "other_samples": [],
+   "ran": [
+    "CREATE TABLE IF NOT EXISTS tasks ( id TEXT PRIMARY KEY NOT NULL, title TEXT NOT ",
+    "CREATE INDEX IF NOT EXISTS tasks_created_order ON tasks(created_at DESC, id DESC",
+    "ALTER TABLE tasks ADD COLUMN previous_incomplete_progress INTEGER NOT NULL DEFAU",
+    "CREATE INDEX IF NOT EXISTS tasks_status_priority_order ON tasks ( CASE status WH",
+    "CREATE INDEX IF NOT EXISTS tasks_status_newest_order ON tasks ( CASE status WHEN",
+    "ALTER TABLE tasks ADD COLUMN next_step TEXT NOT NULL DEFAULT '';",
+    "CREATE TABLE progress_entries ( sequence INTEGER PRIMARY KEY AUTOINCREMENT, id T",
+    "CREATE INDEX progress_entries_task_sequence ON progress_entries(task_id, sequenc",
+    "CREATE TABLE lists ( id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL CHECK(leng",
+    "CREATE UNIQUE INDEX lists_active_name ON lists(name COLLATE NOCASE) WHERE remove",
+    "CREATE INDEX lists_created_order ON lists(created_at DESC, id DESC);",
+    "ALTER TABLE tasks ADD COLUMN list_id TEXT REFERENCES lists(id) ON DELETE RESTRIC",
+    "ALTER TABLE tasks ADD COLUMN due_date TEXT CHECK(due_date IS NULL OR length(due_",
+    "CREATE INDEX tasks_list_created ON tasks(list_id, created_at DESC, id DESC);",
+    "CREATE TABLE tags ( name TEXT PRIMARY KEY COLLATE NOCASE NOT NULL CHECK(length(t",
+    "CREATE TABLE task_tags ( task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RE",
+    "CREATE INDEX task_tags_tag_name ON task_tags(tag_name, task_id);",
+    "ALTER TABLE tasks ADD COLUMN removed_at INTEGER;",
+    "CREATE VIRTUAL TABLE task_fields_fts USING fts5(title, description, next_step, t",
+    "CREATE VIRTUAL TABLE progress_fts USING fts5(note, next_step, task_rowid UNINDEX",
+    "CREATE TRIGGER tasks_fts_insert AFTER INSERT ON tasks BEGIN INSERT INTO task_fie",
+    "CREATE TRIGGER tasks_fts_update AFTER UPDATE OF title, description, next_step ON",
+    "CREATE TRIGGER tasks_fts_delete AFTER DELETE ON tasks BEGIN DELETE FROM task_fie",
+    "CREATE TRIGGER progress_fts_insert AFTER INSERT ON progress_entries WHEN new.not",
+    "CREATE TABLE notes ( id TEXT PRIMARY KEY NOT NULL, markdown TEXT NOT NULL, title",
+    "CREATE INDEX notes_updated_order ON notes(updated_at DESC, id DESC);",
+    "CREATE TABLE task_note_links ( id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NU",
+    "CREATE INDEX task_note_links_task_order ON task_note_links(task_id, linked_at DE",
+    "CREATE INDEX task_note_links_note_order ON task_note_links(note_id, linked_at DE",
+    "CREATE TABLE note_folders ( id TEXT PRIMARY KEY NOT NULL, parent_id TEXT REFEREN",
+    "CREATE UNIQUE INDEX note_folders_sibling_name ON note_folders(coalesce(parent_id",
+    "ALTER TABLE notes ADD COLUMN folder_id TEXT REFERENCES note_folders(id) ON DELET",
+    "ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (",
+    "DROP INDEX notes_updated_order;",
+    "CREATE INDEX notes_all_order ON notes(pinned DESC, updated_at DESC, id DESC);",
+    "CREATE INDEX notes_folder_order ON notes(folder_id, pinned DESC, updated_at DESC",
+    "CREATE VIRTUAL TABLE notes_fts USING fts5( markdown, content='notes', content_ro",
+    "CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN INSERT INTO notes_ft",
+    "CREATE TRIGGER notes_fts_update AFTER UPDATE OF markdown ON notes BEGIN INSERT I",
+    "CREATE TRIGGER notes_fts_delete AFTER DELETE ON notes BEGIN INSERT INTO notes_ft",
+    "ALTER TABLE notes ADD COLUMN removed_at INTEGER;",
+    "ALTER TABLE note_folders ADD COLUMN removed_at INTEGER;",
+    "DROP INDEX note_folders_sibling_name;",
+    "CREATE UNIQUE INDEX note_folders_sibling_name ON note_folders(coalesce(parent_id",
+    "CREATE INDEX tasks_removed_order ON tasks(removed_at DESC, id DESC) WHERE remove",
+    "CREATE INDEX notes_removed_order ON notes(removed_at DESC, id DESC) WHERE remove",
+    "CREATE INDEX lists_removed_order ON lists(removed_at DESC, id DESC) WHERE remove",
+    "CREATE INDEX note_folders_removed_order ON note_folders(removed_at DESC, id DESC",
+    "CREATE TABLE audit_entries ( sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT",
+    "CREATE INDEX audit_entries_entity ON audit_entries(entity_id, sequence DESC);",
+    "CREATE TRIGGER audit_entries_append_only_update BEFORE UPDATE ON audit_entries B",
+    "CREATE TRIGGER audit_entries_append_only_delete BEFORE DELETE ON audit_entries B",
+    "ALTER TABLE notes ADD COLUMN exclude_from_ai INTEGER NOT NULL DEFAULT 0 CHECK(ex",
+    "ALTER TABLE audit_entries ADD COLUMN hidden_from_ai INTEGER NOT NULL DEFAULT 0 C",
+    "CREATE TABLE IF NOT EXISTS database_epoch ( id INTEGER PRIMARY KEY CHECK(id = 1)",
+    "CREATE TABLE bulk_requests ( id TEXT PRIMARY KEY NOT NULL, requested_by TEXT NOT",
+    "CREATE INDEX bulk_requests_pending ON bulk_requests(status, created_at DESC);",
+    "ALTER TABLE audit_entries ADD COLUMN requested_by TEXT CHECK(requested_by IS NUL",
+    "CREATE TABLE retired_revisions ( entity_id TEXT PRIMARY KEY NOT NULL, revision I",
+    "ALTER TABLE lists ADD COLUMN position INTEGER NOT NULL DEFAULT 0;",
+    "DROP INDEX IF EXISTS lists_created_order;",
+    "CREATE INDEX lists_manual_order ON lists(position, id);",
+    "ALTER TABLE note_folders ADD COLUMN position INTEGER NOT NULL DEFAULT 0;",
+    "CREATE INDEX note_folders_manual_order ON note_folders(coalesce(parent_id, ''), ",
+    "ALTER TABLE tasks ADD COLUMN difficulty TEXT CHECK (difficulty IS NULL OR diffic",
+    "CREATE INDEX tasks_status_difficulty_order ON tasks ( CASE status WHEN 'in_progr",
+    "ALTER TABLE tasks ADD COLUMN wont_do INTEGER NOT NULL DEFAULT 0 CHECK (wont_do I",
+    "ALTER TABLE tasks ADD COLUMN wont_do_from TEXT CHECK ((wont_do = 0 AND wont_do_f",
+    "ALTER TABLE progress_entries ADD COLUMN previous_wont_do INTEGER NOT NULL DEFAUL",
+    "ALTER TABLE progress_entries ADD COLUMN wont_do INTEGER NOT NULL DEFAULT 0 CHECK",
+    "ALTER TABLE lists ADD COLUMN icon TEXT CHECK (icon IS NULL OR length(icon) BETWE",
+    "ALTER TABLE lists ADD COLUMN color TEXT CHECK (color IS NULL OR length(color) BE",
+    "ALTER TABLE note_folders ADD COLUMN icon TEXT CHECK (icon IS NULL OR length(icon",
+    "ALTER TABLE note_folders ADD COLUMN color TEXT CHECK (color IS NULL OR length(co",
+    "ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;",
+    "CREATE INDEX tasks_custom_order ON tasks(list_id, CASE status WHEN 'in_progress'",
+    "CREATE TABLE view_sorts ( view TEXT PRIMARY KEY NOT NULL CHECK (length(view) BET",
+    "ALTER TABLE lists ADD COLUMN parent_id TEXT REFERENCES lists(id) ON DELETE RESTR",
+    "DROP INDEX IF EXISTS lists_active_name;",
+    "CREATE UNIQUE INDEX lists_sibling_name ON lists(coalesce(parent_id, ''), name CO",
+    "DROP INDEX IF EXISTS lists_manual_order;",
+    "CREATE INDEX lists_manual_order ON lists(coalesce(parent_id, ''), position, id);",
+    "CREATE INDEX lists_parent ON lists(parent_id) WHERE parent_id IS NOT NULL;",
+    "CREATE TABLE pomodoro_sessions ( sequence INTEGER PRIMARY KEY AUTOINCREMENT, id ",
+    "CREATE INDEX pomodoro_sessions_started ON pomodoro_sessions(started_at, sequence",
+    "CREATE INDEX pomodoro_sessions_task ON pomodoro_sessions(task_id, started_at) WH",
+    "CREATE TRIGGER pomodoro_sessions_append_only_update BEFORE UPDATE ON pomodoro_se",
+    "CREATE TRIGGER pomodoro_sessions_append_only_delete BEFORE DELETE ON pomodoro_se",
+    "ALTER TABLE pomodoro_sessions ADD COLUMN utc_offset_seconds INTEGER CHECK (utc_o",
+    "ALTER TABLE pomodoro_sessions ADD COLUMN stopped_after_seconds INTEGER CHECK (st",
+    "DROP TRIGGER pomodoro_sessions_append_only_update;",
+    "DROP TRIGGER pomodoro_sessions_append_only_delete;",
+    "CREATE TABLE pomodoro_sessions_v24 ( sequence INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "DROP TABLE pomodoro_sessions;",
+    "ALTER TABLE pomodoro_sessions_v24 RENAME TO pomodoro_sessions;",
+    "CREATE TABLE IF NOT EXISTS task_subtasks ( id TEXT PRIMARY KEY NOT NULL, task_id",
+    "CREATE INDEX IF NOT EXISTS task_subtasks_order ON task_subtasks(task_id, positio",
+    "CREATE TABLE IF NOT EXISTS task_images ( id TEXT PRIMARY KEY NOT NULL, task_id T",
+    "CREATE INDEX IF NOT EXISTS task_images_task ON task_images(task_id, created_at);",
+    "CREATE TABLE IF NOT EXISTS task_list_links ( task_id TEXT NOT NULL REFERENCES ta",
+    "CREATE INDEX IF NOT EXISTS task_list_links_list ON task_list_links(list_id, posi",
+    "DROP INDEX IF EXISTS tasks_status_priority_order;",
+    "DROP INDEX IF EXISTS tasks_status_difficulty_order;",
+    "CREATE INDEX IF NOT EXISTS tasks_open_priority_order ON tasks ( CASE status WHEN",
+    "CREATE INDEX IF NOT EXISTS tasks_open_difficulty_order ON tasks ( CASE status WH"
+   ],
+   "refused_sql": [],
+   "max_params_accepted": 0
+  },
+  "transaction-control": {
+   "statements": 4,
+   "ok": 0,
+   "limit_or_authorizer": [],
+   "other_errors": [
+    [
+     "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.",
+     4
+    ]
+   ],
+   "other_samples": [
+    {
+     "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.",
+     "sql": "BEGIN DEFERRED"
+    },
+    {
+     "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.",
+     "sql": "COMMIT"
+    },
+    {
+     "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.",
+     "sql": "BEGIN IMMEDIATE"
+    },
+    {
+     "error": "Error: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.",
+     "sql": "ROLLBACK"
+    }
+   ],
+   "ran": [],
+   "refused_sql": [
+    "BEGIN DEFERRED",
+    "COMMIT",
+    "BEGIN IMMEDIATE",
+    "ROLLBACK"
+   ],
+   "max_params_accepted": 0
+  },
+  "file": {
+   "statements": 3,
+   "ok": 0,
+   "limit_or_authorizer": [
+    {
+     "params": 1,
+     "sql": "ATTACH DATABASE ?1 AS live",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    },
+    {
+     "params": 0,
+     "sql": "DETACH DATABASE live;",
+     "error": "Error: not authorized: SQLITE_AUTH"
+    }
+   ],
+   "other_errors": [
+    [
+     "Error: cannot VACUUM from within a transaction",
+     1
+    ]
+   ],
+   "other_samples": [
+    {
+     "error": "Error: cannot VACUUM from within a transaction: SQLITE_ERROR",
+     "sql": "VACUUM INTO ?1"
+    }
+   ],
+   "ran": [],
+   "refused_sql": [
+    "VACUUM INTO ?1",
+    "ATTACH DATABASE ?1 AS live",
+    "DETACH DATABASE live;"
+   ],
+   "max_params_accepted": 0
+  }
+ },
+ "limits": [
+  {
+   "check": "organization.rs hydrate_tags (unchunked): 100 bound parameters",
+   "params": 100,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "organization.rs hydrate_tags (unchunked): 101 bound parameters",
+   "params": 101,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 406: SQLITE_ERROR"
+  },
+  {
+   "check": "organization.rs hydrate_tags (unchunked): 500 bound parameters",
+   "params": 500,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 406: SQLITE_ERROR"
+  },
+  {
+   "check": "subtasks.rs counts (chunks of 500): 100 bound parameters",
+   "params": 100,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "subtasks.rs counts (chunks of 500): 101 bound parameters",
+   "params": 101,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 422: SQLITE_ERROR"
+  },
+  {
+   "check": "subtasks.rs counts (chunks of 500): 500 bound parameters",
+   "params": 500,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 422: SQLITE_ERROR"
+  },
+  {
+   "check": "also_in.rs hydrate_also_in (chunks of 500): 100 bound parameters",
+   "params": 100,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "also_in.rs hydrate_also_in (chunks of 500): 101 bound parameters",
+   "params": 101,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 400: SQLITE_ERROR"
+  },
+  {
+   "check": "also_in.rs hydrate_also_in (chunks of 500): 500 bound parameters",
+   "params": 500,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 400: SQLITE_ERROR"
+  },
+  {
+   "check": "notes.rs snippets (page of up to 100, plus the MATCH term): 100 bound parameters",
+   "params": 100,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "notes.rs snippets (page of up to 100, plus the MATCH term): 101 bound parameters",
+   "params": 101,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many SQL variables at offset 433: SQLITE_ERROR"
+  },
+  {
+   "check": "compound SELECT with 5 terms",
+   "params": 0,
+   "expect": "ok",
+   "ok": true,
+   "rows": [
+    [
+     0
+    ],
+    [
+     1
+    ],
+    [
+     2
+    ],
+    [
+     3
+    ],
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "check": "compound SELECT with 6 terms",
+   "params": 0,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: too many terms in compound SELECT: SQLITE_ERROR"
+  },
+  {
+   "check": "removed.rs Removed search, 16 words (widest traced)",
+   "params": 33,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "WITH RECURSIVE statements traced: 116 (each also in queries.json)",
+   "params": 33,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "Custom Order with Also In (traced)",
+   "params": 3,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "widest Task list query: 16 words and every filter",
+   "params": 21,
+   "expect": "ok",
+   "ok": true,
+   "rows": []
+  },
+  {
+   "check": "removed.rs LIKE with a word of 48 ASCII bytes (pattern 50 bytes)",
+   "params": 1,
+   "expect": "ok",
+   "ok": true,
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  {
+   "check": "removed.rs LIKE with a word of 49 ASCII bytes (pattern 51 bytes)",
+   "params": 1,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: LIKE or GLOB pattern too complex: SQLITE_ERROR"
+  },
+  {
+   "check": "removed.rs LIKE with a word of 24 × é = 48 bytes (pattern 50 bytes)",
+   "params": 1,
+   "expect": "ok",
+   "ok": true,
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  {
+   "check": "removed.rs LIKE with a word of 25 × é = 50 bytes (pattern 52 bytes)",
+   "params": 1,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: LIKE or GLOB pattern too complex: SQLITE_ERROR"
+  },
+  {
+   "check": "removed.rs LIKE with a word of 100 characters, the longest List name",
+   "params": 1,
+   "expect": "refused",
+   "ok": false,
+   "error": "Error: LIKE or GLOB pattern too complex: SQLITE_ERROR"
+  },
+  {
+   "check": "fix candidate: instr(lower(name), lower(word)) with a 99-character word",
+   "params": 1,
+   "expect": "ok",
+   "ok": true,
+   "rows": [
+    [
+     1
+    ]
+   ]
+  }
+ ],
+ "semantic": {
+  "seed": "Ok(())",
+  "checks": [
+   {
+    "check": "FTS prefix without accent finds accented title: \"cafe\"*",
+    "same": true,
+    "native": [
+     [
+      "task-0"
+     ],
+     [
+      "task-7"
+     ]
+    ],
+    "durable_object": [
+     [
+      "task-0"
+     ],
+     [
+      "task-7"
+     ]
+    ]
+   },
+   {
+    "check": "FTS accented, upper-case query: \"CAFÉ\"*",
+    "same": true,
+    "native": [
+     [
+      "task-0"
+     ],
+     [
+      "task-7"
+     ]
+    ],
+    "durable_object": [
+     [
+      "task-0"
+     ],
+     [
+      "task-7"
+     ]
+    ]
+   },
+   {
+    "check": "FTS short prefix: \"caf\"*",
+    "same": true,
+    "native": [
+     [
+      "task-0"
+     ],
+     [
+      "task-7"
+     ]
+    ],
+    "durable_object": [
+     [
+      "task-0"
+     ],
+     [
+      "task-7"
+     ]
+    ]
+   },
+   {
+    "check": "FTS two words, both required: \"creme\"* \"brulee\"*",
+    "same": true,
+    "native": [
+     [
+      "task-2"
+     ]
+    ],
+    "durable_object": [
+     [
+      "task-2"
+     ]
+    ]
+   },
+   {
+    "check": "FTS Å/Ö folded: \"angstrom\"*",
+    "same": true,
+    "native": [
+     [
+      "task-5"
+     ]
+    ],
+    "durable_object": [
+     [
+      "task-5"
+     ]
+    ]
+   },
+   {
+    "check": "notes.rs snippet() exactly as the core cuts it",
+    "same": true,
+    "native": [
+     [
+      1,
+      "# \u0002Café\u0003 notes\nKopi di \u0002café\u0003 dekat kantor, lalu rapat."
+     ]
+    ],
+    "durable_object": [
+     [
+      1,
+      "# \u0002Café\u0003 notes\nKopi di \u0002café\u0003 dekat kantor, lalu rapat."
+     ]
+    ]
+   },
+   {
+    "check": "notes.rs snippet() for \"resume\"*",
+    "same": true,
+    "native": [
+     [
+      2,
+      "# \u0002Résumé\u0003\nTulis \u0002résumé\u0003 baru untuk crème project."
+     ]
+    ],
+    "durable_object": [
+     [
+      2,
+      "# \u0002Résumé\u0003\nTulis \u0002résumé\u0003 baru untuk crème project."
+     ]
+    ]
+   },
+   {
+    "check": "WITH RECURSIVE: Lists hidden under a Removed root",
+    "same": true,
+    "native": [
+     [
+      "gone-0"
+     ],
+     [
+      "gone-1"
+     ],
+     [
+      "gone-2"
+     ],
+     [
+      "gone-root"
+     ]
+    ],
+    "durable_object": [
+     [
+      "gone-0"
+     ],
+     [
+      "gone-1"
+     ],
+     [
+      "gone-2"
+     ],
+     [
+      "gone-root"
+     ]
+    ]
+   },
+   {
+    "check": "WITH RECURSIVE: ancestors of the deepest List (tree walk up)",
+    "same": true,
+    "native": [
+     [
+      "list-4",
+      0
+     ],
+     [
+      "list-3",
+      1
+     ],
+     [
+      "list-2",
+      2
+     ],
+     [
+      "list-1",
+      3
+     ],
+     [
+      "list-0",
+      4
+     ]
+    ],
+    "durable_object": [
+     [
+      "list-4",
+      0
+     ],
+     [
+      "list-3",
+      1
+     ],
+     [
+      "list-2",
+      2
+     ],
+     [
+      "list-1",
+      3
+     ],
+     [
+      "list-0",
+      4
+     ]
+    ]
+   },
+   {
+    "check": "Custom Order of a List with Also In (traced SQL, ?1=?2=list, ?3=limit)",
+    "same": true,
+    "native": [
+     [
+      "task-1",
+      "Résumé kandidat",
+      "Synthetic description 1",
+      "in_progress",
+      "medium",
+      0,
+      1,
+      1765281600001,
+      1765281600001,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      10
+     ],
+     [
+      "task-6",
+      "Kopi tubruk",
+      "Synthetic description 6",
+      "ready",
+      "medium",
+      0,
+      1,
+      1765281600006,
+      1765281600006,
+      "",
+      "other",
+      null,
+      null,
+      null,
+      0,
+      null,
+      -5
+     ],
+     [
+      "task-0",
+      "Café rapat pagi",
+      "Synthetic description 0",
+      "ready",
+      "medium",
+      0,
+      1,
+      1765281600000,
+      1765281600000,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      0
+     ],
+     [
+      "task-3",
+      "Naïve plan",
+      "Synthetic description 3",
+      "ready",
+      "medium",
+      0,
+      1,
+      1765281600003,
+      1765281600003,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      30
+     ],
+     [
+      "task-5",
+      "ÅNGSTRÖM unit",
+      "Synthetic description 5",
+      "completed",
+      "medium",
+      0,
+      1,
+      1765281600005,
+      1765281600005,
+      "",
+      "other",
+      null,
+      null,
+      null,
+      0,
+      null,
+      15
+     ],
+     [
+      "task-2",
+      "Crème brûlée resep",
+      "Synthetic description 2",
+      "completed",
+      "medium",
+      0,
+      1,
+      1765281600002,
+      1765281600002,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      20
+     ]
+    ],
+    "durable_object": [
+     [
+      "task-1",
+      "Résumé kandidat",
+      "Synthetic description 1",
+      "in_progress",
+      "medium",
+      0,
+      1,
+      1765281600001,
+      1765281600001,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      10
+     ],
+     [
+      "task-6",
+      "Kopi tubruk",
+      "Synthetic description 6",
+      "ready",
+      "medium",
+      0,
+      1,
+      1765281600006,
+      1765281600006,
+      "",
+      "other",
+      null,
+      null,
+      null,
+      0,
+      null,
+      -5
+     ],
+     [
+      "task-0",
+      "Café rapat pagi",
+      "Synthetic description 0",
+      "ready",
+      "medium",
+      0,
+      1,
+      1765281600000,
+      1765281600000,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      0
+     ],
+     [
+      "task-3",
+      "Naïve plan",
+      "Synthetic description 3",
+      "ready",
+      "medium",
+      0,
+      1,
+      1765281600003,
+      1765281600003,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      30
+     ],
+     [
+      "task-5",
+      "ÅNGSTRÖM unit",
+      "Synthetic description 5",
+      "completed",
+      "medium",
+      0,
+      1,
+      1765281600005,
+      1765281600005,
+      "",
+      "other",
+      null,
+      null,
+      null,
+      0,
+      null,
+      15
+     ],
+     [
+      "task-2",
+      "Crème brûlée resep",
+      "Synthetic description 2",
+      "completed",
+      "medium",
+      0,
+      1,
+      1765281600002,
+      1765281600002,
+      "",
+      "list-0",
+      null,
+      null,
+      null,
+      0,
+      null,
+      20
+     ]
+    ]
+   }
+  ]
+ },
+ "panic": {
+  "probe": {
+   "status": "no answer",
+   "ms": 30001,
+   "json": {
+    "error": "TimeoutError: The operation was aborted due to timeout"
+   }
+  },
+  "same_object_next": {
+   "status": 200,
+   "ms": 9,
+   "json": {
+    "rows": "Ok([])"
+   }
+  },
+  "other_object_next": {
+   "status": 200,
+   "ms": 4,
+   "json": {
+    "rows": "Ok([[String(\"commit\"), Number(2)], [String(\"handled\"), Number(2)], [String(\"nested\"), Number(2)]])"
+   }
+  }
+ }
+}

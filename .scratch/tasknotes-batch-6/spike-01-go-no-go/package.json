@@ -1,0 +1,12 @@
+{
+  "name": "tasknotes-do-go-no-go",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "probe": "node drive.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}

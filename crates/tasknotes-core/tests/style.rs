@@ -1,9 +1,9 @@
 //! Ticket 01: an optional icon and colour for each List and Note Folder.
 //! Synthetic data only.
 
-use std::path::Path;
+mod support;
+use support::*;
 
-use rusqlite::{Connection, params};
 use serde_json::Value;
 use tasknotes_core::audit::{AuditAction, AuditOutcome, Interface};
 use tasknotes_core::export::{ExportFormat, ExportRequest};
@@ -14,8 +14,8 @@ use tasknotes_core::tasks::{
     CreateList, List, RenameList, SCHEMA_VERSION, SetListRemoved, TaskError, TaskStore,
 };
 
-fn store_at(path: &Path) -> TaskStore {
-    TaskStore::open(path).expect("open isolated synthetic Tasknotes DB")
+fn store_at(path: &TestDb) -> TaskStore {
+    open(path).expect("open isolated synthetic Tasknotes DB")
 }
 
 fn list(store: &TaskStore, name: &str) -> List {
@@ -96,8 +96,8 @@ fn the_allow_lists_hold_twelve_colours_and_a_curated_set_of_lucide_names() {
 
 #[test]
 fn a_new_list_and_folder_keep_the_default_look() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let made = list(&store, "Synthetic list");
     assert_eq!(
         (made.style.icon.as_deref(), made.style.color.as_deref()),
@@ -115,8 +115,8 @@ fn a_new_list_and_folder_keep_the_default_look() {
 
 #[test]
 fn a_list_takes_an_icon_and_a_colour_in_one_revisioned_audited_write() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let made = list(&store, "Synthetic work");
 
     let styled = store
@@ -142,8 +142,8 @@ fn a_list_takes_an_icon_and_a_colour_in_one_revisioned_audited_write() {
 
 #[test]
 fn a_field_left_out_keeps_its_value_and_null_clears_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let made = list(&store, "Synthetic home");
     let styled = store
         .set_list_style(both(&made.id, made.revision, Some("house"), Some("green")))
@@ -182,10 +182,9 @@ fn a_field_left_out_keeps_its_value_and_null_clears_it() {
 
 #[test]
 fn unknown_names_stale_revisions_and_no_op_writes_are_refused_and_change_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
+    let db = TestDb::new();
     let desktop = store_at(&db);
-    let ai = TaskStore::open_as(&db, Interface::Cli).unwrap();
+    let ai = open_as(&db, Interface::Cli).unwrap();
     let made = list(&desktop, "Synthetic list");
     let refused = |result: Result<List, TaskError>, code: &str| {
         let error = result.unwrap_err();
@@ -256,9 +255,8 @@ fn unknown_names_stale_revisions_and_no_op_writes_are_refused_and_change_nothing
 
 #[test]
 fn the_same_look_again_is_unchanged_and_the_cli_can_style() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("t.db");
-    let ai = TaskStore::open_as(&db, Interface::Mcp).unwrap();
+    let db = TestDb::new();
+    let ai = open_as(&db, Interface::Mcp).unwrap();
     let made = list(&ai, "Synthetic list");
     let styled = ai
         .set_list_style(both(&made.id, made.revision, Some("star"), Some("yellow")))
@@ -284,8 +282,8 @@ fn the_same_look_again_is_unchanged_and_the_cli_can_style() {
 
 #[test]
 fn a_note_folder_takes_an_icon_and_a_colour_with_the_same_rules() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let made = folder(&store, "Synthetic recipes");
 
     let styled = store
@@ -326,8 +324,8 @@ fn a_note_folder_takes_an_icon_and_a_colour_with_the_same_rules() {
 
 #[test]
 fn restoring_a_removed_list_or_note_folder_keeps_its_style() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let made = list(&store, "Synthetic list");
     let styled = store
         .set_list_style(both(&made.id, made.revision, Some("star"), Some("teal")))
@@ -399,8 +397,8 @@ fn restoring_a_removed_list_or_note_folder_keeps_its_style() {
 
 #[test]
 fn emoji_names_stay_as_typed_and_a_rename_keeps_the_look() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let made = list(&store, "🏠 Synthetic home ✨");
     let styled = store
         .set_list_style(both(&made.id, made.revision, Some("house"), Some("teal")))
@@ -432,11 +430,13 @@ fn emoji_names_stay_as_typed_and_a_rename_keeps_the_look() {
     assert_eq!(renamed.style.icon.as_deref(), Some("book-open"));
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 /// Puts a database back exactly as schema v18 left it.
-fn back_to_v18(db: &Path) {
-    let conn = Connection::open(db).unwrap();
+fn back_to_v18(db: &TestDb) {
+    let conn = sql(db).unwrap();
     conn.execute_batch(
-        "DROP TABLE pomodoro_sessions;
+        &format!("DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);
@@ -445,13 +445,13 @@ fn back_to_v18(db: &Path) {
          ALTER TABLE lists DROP COLUMN color;
          ALTER TABLE note_folders DROP COLUMN icon;
          ALTER TABLE note_folders DROP COLUMN color;
-         PRAGMA user_version = 18;",
+         {BEFORE_V29} PRAGMA user_version = 18;"),
     )
     .unwrap();
 }
 
-fn stamps(db: &Path, table: &str) -> Vec<(String, i64, i64)> {
-    let conn = Connection::open(db).unwrap();
+fn stamps(db: &TestDb, table: &str) -> Vec<(String, i64, i64)> {
+    let conn = sql(db).unwrap();
     let mut statement = conn
         .prepare(&format!(
             "SELECT id, revision, updated_at FROM {table} ORDER BY id"
@@ -460,14 +460,15 @@ fn stamps(db: &Path, table: &str) -> Vec<(String, i64, i64)> {
     statement
         .query_map(params![], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
+        .collect::<SqlResult<_>>()
         .unwrap()
 }
 
+// Native only: an Account's database is created at the current schema, so no older one is upgraded online.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn upgrading_from_v18_gives_everything_the_default_look_and_changes_nothing_else() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("upgrade.db");
+    let db = TestDb::new();
     let store = store_at(&db);
     let a = list(&store, "Synthetic list");
     let f = folder(&store, "Synthetic folder");
@@ -490,13 +491,13 @@ fn upgrading_from_v18_gives_everything_the_default_look_and_changes_nothing_else
     assert_eq!((read.style.icon, read.style.color), (None, None));
     let read = store.get_note_folder(&f.id).unwrap().unwrap();
     assert_eq!((read.style.icon, read.style.color), (None, None));
-    let version: i64 = Connection::open(&db)
+    let version: i64 = sql(&db)
         .unwrap()
-        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     // Every older row, styled before the rollback or never, is NULL in both columns.
-    let conn = Connection::open(&db).unwrap();
+    let conn = sql(&db).unwrap();
     for table in ["lists", "note_folders"] {
         let (rows, styled): (i64, i64) = conn
             .query_row(
@@ -512,10 +513,12 @@ fn upgrading_from_v18_gives_everything_the_default_look_and_changes_nothing_else
     assert_eq!(stamps(&db, "note_folders"), folders_before);
 }
 
+// Native only: it writes files, and a Durable Object has no file system.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn json_exports_include_each_icon_and_colour() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store_at(&dir.path().join("t.db"));
+    let dir = TestDb::new();
+    let store = store_at(&dir);
     let plain = list(&store, "Synthetic plain");
     let styled = list(&store, "Synthetic styled");
     store
@@ -531,7 +534,7 @@ fn json_exports_include_each_icon_and_colour() {
         .set_note_folder_style(both(&f.id, f.revision, None, Some("brown")))
         .unwrap();
 
-    let json = dir.path().join("export.json");
+    let json = dir.folder().join("export.json");
     store
         .export_data(ExportRequest {
             format: ExportFormat::Json,
