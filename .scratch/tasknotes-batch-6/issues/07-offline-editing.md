@@ -35,7 +35,19 @@
 - **Images** can be added Offline: the bytes wait on the device with the Pending Change, shown from there, and are uploaded once it is back.
 - **Decided by the agent (owner saw them):** the banner reads "Offline — your changes are sent when you're back" with the count of Pending Changes; the CLI and MCP keep no Device Copy, so their edits carry the Account's clock; Windows follows from the core; the website gets Offline editing with Ticket 04, and only if its copy persists in the browser (OPFS), since an in-memory copy would lose edits when the tab closes.
 
-## Questions for the spec
+## Grilling, round 3 (owner, 2026-12-11: "ya semua")
+
+- **Private always wins.** Exclude from AI is never undone by the clock: a Note opens to AI again only when the person opens it after seeing it private. A clock-later attempt to open it is kept as an Overwritten Version.
+- **The CLI and MCP keep the revision check.** They are refused with `revision_conflict` and read again, so an AI never overwrites an edit it has not seen. The clock rule decides a device's Pending Changes; an AI edit that was accepted still meets later-arriving Pending Changes by the clock.
+- **Tags merge as a set.** Each add or remove counts alone; the same tag added in one place and removed in another goes by the clock. Tags make no Overwritten Version.
+- **Clashing names.** Two Lists (or Note Folders) made with the same name among siblings both stay; the one that arrives later is named "Work 2", and the person is told once.
+- **Decided by the agent (owner saw them):** AI interfaces never read Overwritten Versions; Subtasks, Note links and Pin follow the per-field rule; settings (time zone, view sort) are like order, the latest wins with no Overwritten Version.
+
+## Grilling done (2026-12-11)
+
+Every question above is answered, recorded in ADR 0021. Also decided by the agent: Overwritten Versions count toward the Account's storage; Pending Changes stay on the device across a sign-out and sign-in to the same Account and are sent once it is signed in again; the website shows the same "Overwritten" section, since Settings is shared (Ticket 04). Next: `/to-spec` (test seams, per-command rules), then ready-for-agent.
+
+## Questions for the spec (answered above)
 
 - Whether the clock rule applies to the whole item or to each field. For example, a title changed on one device and a note on the other: does one of them lose?
 - Devices' clocks drift, so whose time decides: the device's clock when edited, corrected by the Account's time when it last reached it?
