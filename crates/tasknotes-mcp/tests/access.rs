@@ -20,6 +20,9 @@ fn not_trusted(server: &mut common::Server, tool: &str, arguments: Value) -> Val
 
 #[test]
 fn an_unconfigured_client_is_refused_without_creating_a_database() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::untrusted();
     let mut server = data.server();
     // Discovery works, so the person can see what they would be granting.
@@ -41,6 +44,9 @@ fn an_unconfigured_client_is_refused_without_creating_a_database() {
 
 #[test]
 fn cli_access_or_a_damaged_file_does_not_authorize_mcp() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     for text in [
         r#"{"schema_version":1,"cli":true}"#,
         r#"{"schema_version":1,"mcp":"yes"}"#,
@@ -57,6 +63,9 @@ fn cli_access_or_a_damaged_file_does_not_authorize_mcp() {
 
 #[test]
 fn an_existing_record_is_refused_exactly_like_a_missing_one() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::untrusted();
     let task = data
         .desktop()
@@ -77,6 +86,9 @@ fn an_existing_record_is_refused_exactly_like_a_missing_one() {
 
 #[test]
 fn granting_and_revoking_apply_to_the_next_call() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::untrusted();
     let mut server = data.server();
     not_trusted(&mut server, "task_list", json!({}));

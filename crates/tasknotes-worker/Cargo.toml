@@ -14,11 +14,22 @@ wasm-bindgen = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tasknotes-core = { path = "../tasknotes-core" }
+# The remote MCP (ADR 0018): the local server's own tools and envelopes.
+tasknotes-mcp = { path = "../tasknotes-mcp" }
+tasknotes-cli = { path = "../tasknotes-cli" }
+# Sign-in (ADR 0017): PKCE's S256 challenge and the ID token's payload.
+base64 = "0.22"
+sha2 = "0.10"
+url = "2"
 
 [features]
 # Adds `POST /v1/db/<id>/panic`, which panics on purpose: only the tests
 # build it (`TASKNOTES_WORKER_BUILD_FLAGS`), to prove the panic guard.
 panic-probe = []
+# Takes a local dev token (`TASKNOTES_DEV_TOKEN` in `.dev.vars`) with any
+# interface: only the API tests and the bench build it, to reach a fresh
+# database per test. A deployed Worker takes sessions and Agent Keys only.
+dev-token = []
 
 [profile.release]
 opt-level = "s"

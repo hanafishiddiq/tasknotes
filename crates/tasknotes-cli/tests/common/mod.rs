@@ -1,5 +1,10 @@
 //! Runs the built `tasknotes` binary as a separate process against a
 //! temporary data directory. Synthetic data only.
+//!
+//! With `TASKNOTES_TEST_URL` (the Worker's `test/thin.test.mjs` sets it),
+//! a trusted CLI is instead a fresh synthetic Account in `wrangler dev`,
+//! reached with its own Agent Key (batch 6, ADR 0018); tests of the local
+//! data file itself return early there (`local_only`).
 
 #![allow(dead_code)]
 
@@ -10,6 +15,35 @@ use serde_json::Value;
 
 pub struct Cli {
     pub dir: tempfile::TempDir,
+    /// The Agent Key of this test's own Account, on a remote run.
+    key: Option<String>,
+}
+
+/// The Account's address on a remote run.
+pub fn account_url() -> Option<String> {
+    std::env::var("TASKNOTES_TEST_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+}
+
+/// True on a remote run, where a test of the local data file (its access
+/// file, Backups, SQLite itself, or the desktop's store on the same file)
+/// has nothing to test: such a test returns early.
+pub fn local_only() -> bool {
+    account_url().is_some()
+}
+
+/// A fresh synthetic Account and its Agent Key, from the test's minting
+/// helper (`TASKNOTES_TEST_MINT`).
+pub fn mint_key() -> String {
+    let mint = std::env::var("TASKNOTES_TEST_MINT").expect("TASKNOTES_TEST_MINT");
+    let answer: serde_json::Value = ureq::post(&mint)
+        .send_empty()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    answer["secret"].as_str().unwrap().to_owned()
 }
 
 pub struct Run {
@@ -23,12 +57,17 @@ impl Cli {
     pub fn untrusted() -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
+            key: None,
         }
     }
 
     /// A data directory where the person has granted CLI access.
     pub fn trusted() -> Self {
-        let cli = Self::untrusted();
+        let mut cli = Self::untrusted();
+        if local_only() {
+            cli.key = Some(mint_key());
+            return cli;
+        }
         std::fs::write(
             cli.dir.path().join("ai-access.json"),
             r#"{"schema_version":1,"cli":true}"#,
@@ -47,9 +86,16 @@ impl Cli {
 
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tasknotes"));
+        match &self.key {
+            Some(key) => command
+                .env("TASKNOTES_AGENT_KEY", key)
+                .env("TASKNOTES_URL", account_url().unwrap()),
+            None => command
+                .arg("--data-dir")
+                .arg(self.dir.path())
+                .env_remove("TASKNOTES_AGENT_KEY"),
+        };
         command
-            .arg("--data-dir")
-            .arg(self.dir.path())
             .args(args)
             // Never reach a real data directory, whatever the environment.
             .env_remove("TASKNOTES_DATA_DIR")

@@ -1,18 +1,18 @@
 //! `tasknotes-mcp`: the local Model Context Protocol server for Tasknotes.
 //!
 //! An MCP client (Claude Desktop, Claude Code, …) starts this binary and
-//! speaks JSON-RPC over its stdin and stdout. It opens no network socket and
-//! holds no business or privacy rule of its own: every tool calls the shared
-//! core (ADR-0001), opened as `Interface::Mcp`, and answers with the CLI's
-//! versioned JSON envelope. stdout carries only protocol messages.
+//! speaks JSON-RPC over its stdin and stdout. It holds no business or
+//! privacy rule of its own: every tool calls the shared core (ADR-0001),
+//! opened as `Interface::Mcp`, and answers with the CLI's versioned JSON
+//! envelope. stdout carries only protocol messages.
+//!
+//! With an Agent Key (`TASKNOTES_AGENT_KEY` or the keychain, and
+//! `TASKNOTES_URL`) and no data directory named, it passes each message to
+//! the person's Account instead (batch 6, ADR 0018); otherwise it opens no
+//! network socket.
 
+mod bridge;
 mod server;
-mod tools;
-mod tools_bulk;
-mod tools_note;
-mod tools_pomodoro;
-mod tools_subtask;
-mod tools_task;
 
 use std::process::ExitCode;
 
@@ -41,7 +41,19 @@ async fn main() -> ExitCode {
         home: std::env::var_os("HOME"),
         xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
         stdin_is_terminal: false,
+        agent_key: std::env::var_os(tasknotes_cli::remote::KEY_VARIABLE),
+        url: std::env::var_os(tasknotes_cli::remote::URL_VARIABLE),
+        keychain: true,
     };
+    // A data directory named outright is used as before (until the data
+    // moves into the Account, Ticket 03).
+    if flag.is_none() && env.data_dir.as_ref().is_none_or(|d| d.is_empty()) {
+        match tasknotes_cli::remote::Account::find(&env) {
+            Ok(Some(account)) => return bridge::serve(&account),
+            Ok(None) => {}
+            Err(error) => return fail(&error.message),
+        }
+    }
     let data_dir = match tasknotes_cli::access::data_dir(flag, &env) {
         Ok(dir) => dir,
         Err(error) => return fail(&error.message),

@@ -99,15 +99,7 @@ pub fn backup_command(
 /// `export json|markdown --out PATH`. AI-facing: Notes marked Exclude from
 /// AI are never included, and there is no option to ask for them.
 pub fn export_command(store: &TaskStore, verb: &str, words: &[String]) -> Result<Value, CliError> {
-    let format = match verb {
-        "json" => ExportFormat::Json,
-        "markdown" => ExportFormat::Markdown,
-        _ => {
-            return Err(CliError::invalid(
-                "Usage: tasknotes export <json|markdown> --out PATH",
-            ));
-        }
-    };
+    let format = export_format(verb)?;
     let p = parse(words, &flags(&["out"], 0))?;
     let summary = store.export_data(ExportRequest {
         format,
@@ -115,6 +107,16 @@ pub fn export_command(store: &TaskStore, verb: &str, words: &[String]) -> Result
         include_private_notes: false,
     })?;
     Ok(contract::success_item(export_summary(&summary)))
+}
+
+pub(crate) fn export_format(verb: &str) -> Result<ExportFormat, CliError> {
+    match verb {
+        "json" => Ok(ExportFormat::Json),
+        "markdown" => Ok(ExportFormat::Markdown),
+        _ => Err(CliError::invalid(
+            "Usage: tasknotes export <json|markdown> --out PATH",
+        )),
+    }
 }
 
 fn backup(backup: &Backup) -> Value {
@@ -128,7 +130,7 @@ fn backup(backup: &Backup) -> Value {
     })
 }
 
-fn export_summary(summary: &ExportSummary) -> Value {
+pub(crate) fn export_summary(summary: &ExportSummary) -> Value {
     json!({
         "destination": summary.destination.display().to_string(),
         "format": contract::to_value(&summary.format),

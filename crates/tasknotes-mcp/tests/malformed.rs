@@ -49,6 +49,9 @@ fn malformed_lines_and_unknown_methods_do_not_stop_the_server() {
 
 #[test]
 fn a_line_that_is_not_json_gets_no_reply_and_the_next_request_is_answered() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut s = data.server();
     // rmcp, like the other official MCP SDKs, skips a line it cannot parse
@@ -128,6 +131,9 @@ fn bad_arguments_are_invalid_input_and_change_nothing() {
 
 #[test]
 fn pipelined_calls_on_a_new_data_directory_all_succeed() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let data = Data::trusted();
     let mut s = data.server();
     let count = 12;

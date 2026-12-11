@@ -40,6 +40,9 @@ fn a_task_created_by_the_cli_is_readable_with_stable_id_and_revision() {
 
 #[test]
 fn listing_pages_fifty_tasks_by_default_and_follows_next_cursor() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     {
         let store = tasknotes_core::tasks::TaskStore::open(&cli.db()).unwrap();
@@ -267,6 +270,9 @@ fn a_task_is_edited_progressed_moved_removed_and_restored_through_the_cli() {
 
 #[test]
 fn lists_are_created_renamed_removed_and_restored_through_the_cli() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let list = cli.ok(&["list", "create", "--name", "Garden"])["item"].clone();
     let lid = id(&list);
@@ -655,6 +661,9 @@ fn titles(page: &Value) -> Vec<String> {
 
 #[test]
 fn custom_order_lists_one_list_and_moves_a_task_after_another_with_a_revision() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let list = cli.ok(&["list", "create", "--name", "Synthetic Work"])["item"].clone();
     let list_id = list["id"].as_str().unwrap();

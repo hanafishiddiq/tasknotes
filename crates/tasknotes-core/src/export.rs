@@ -67,9 +67,9 @@ pub struct ExportSummary {
     pub private_notes: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Document {
-    format: &'static str,
+    format: String,
     format_version: u32,
     schema_version: i64,
     exported_at: i64,
@@ -84,15 +84,148 @@ struct Document {
     task_images: Vec<ImageRecord>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ImageRecord {
     id: String,
     task_id: String,
     media_type: String,
     created_at: i64,
     data_base64: String,
-    #[serde(skip)]
+    #[serde(skip, default)]
     bytes: Vec<u8>,
+}
+
+/// Writes `document` to a new file or directory at `destination`, through a
+/// hidden partial copy published in one rename.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_document(
+    document: &Document,
+    format: ExportFormat,
+    destination: &Path,
+) -> Result<ExportSummary, TaskError> {
+    let name = destination
+        .file_name()
+        .ok_or(TaskError::InvalidExportDestination)?
+        .to_string_lossy()
+        .into_owned();
+    if destination.symlink_metadata().is_ok() {
+        return Err(TaskError::ExportDestinationExists);
+    }
+    let summary = ExportSummary {
+        destination: destination.to_path_buf(),
+        format,
+        lists: document.lists.len(),
+        tasks: document.tasks.len(),
+        note_folders: document.note_folders.len(),
+        notes: document.notes.len(),
+        note_links: document.note_links.len(),
+        private_notes: document.notes.iter().filter(|n| n.exclude_from_ai).count(),
+    };
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let partial = parent.join(format!(".{name}.partial-{}", Uuid::new_v4().simple()));
+    let written = match format {
+        ExportFormat::Json => serde_json::to_vec_pretty(document)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| write_private(&partial, &bytes)),
+        ExportFormat::Markdown => write_markdown(document, &partial),
+    };
+    let finished = written
+        .and_then(|()| publish(&partial, destination, format))
+        .and_then(|()| crate::backup::sync_dir(parent));
+    if let Err(error) = finished {
+        let _ = fs::remove_dir_all(&partial).or_else(|_| fs::remove_file(&partial));
+        return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
+            TaskError::ExportDestinationExists
+        } else {
+            error.into()
+        });
+    }
+    Ok(summary)
+}
+
+/// Standard Base64 with padding back to bytes; `None` for anything else.
+#[cfg(not(target_arch = "wasm32"))]
+fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let last = index + 1 == bytes.len() / 4;
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &chunk[..4 - pad] {
+            n = (n << 6) | value(c)?;
+        }
+        n <<= 6 * pad as u32;
+        let decoded = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&decoded[..3 - pad]);
+    }
+    Some(out)
+}
+
+/// Writes an export document received from an Account (the CLI with an
+/// Agent Key: its JSON export, which never holds a Note excluded from AI)
+/// to a new file or directory here, as `export_data` writes its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_received_export(
+    json: &[u8],
+    format: ExportFormat,
+    destination: &Path,
+) -> Result<ExportSummary, TaskError> {
+    let mut document: Document =
+        serde_json::from_slice(json).map_err(|e| TaskError::InvalidCommand(e.to_string()))?;
+    if document.includes_private_notes {
+        return Err(TaskError::PrivateExportDesktopOnly);
+    }
+    for image in &mut document.task_images {
+        image.bytes = from_base64(&image.data_base64).ok_or_else(|| {
+            TaskError::InvalidCommand("An exported image is not Base64".to_owned())
+        })?;
+    }
+    write_document(&document, format, destination)
+}
+
+#[cfg(test)]
+mod base64_tests {
+    #[test]
+    fn base64_goes_there_and_back() {
+        for bytes in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+            &[0, 255, 7],
+        ] {
+            assert_eq!(
+                super::from_base64(&super::base64(bytes)).as_deref(),
+                Some(bytes)
+            );
+        }
+        for bad in ["Zg", "Zg=a", "Z===", "Zm9v!A==", "Zg==Zg=="] {
+            assert_eq!(super::from_base64(bad), None, "{bad}");
+        }
+    }
 }
 
 /// Standard Base64 with padding (RFC 4648), for images in a JSON export.
@@ -117,7 +250,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ListRecord {
     id: String,
     /// The List it sits inside, or `null` at the top level (ADR 0009).
@@ -133,7 +266,7 @@ struct ListRecord {
     style: Style,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct TaskRecord {
     id: String,
     title: String,
@@ -163,7 +296,7 @@ struct TaskRecord {
     subtasks: Vec<SubtaskRecord>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct SubtaskRecord {
     id: String,
     text: String,
@@ -173,7 +306,7 @@ struct SubtaskRecord {
     updated_at: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ProgressRecord {
     created_at: i64,
     previous_status: String,
@@ -186,7 +319,7 @@ struct ProgressRecord {
     next_step: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct FolderRecord {
     id: String,
     parent_id: Option<String>,
@@ -201,7 +334,7 @@ struct FolderRecord {
     style: Style,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct NoteRecord {
     id: String,
     folder_id: Option<String>,
@@ -215,7 +348,7 @@ struct NoteRecord {
     removed: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct LinkRecord {
     id: String,
     task_id: String,
@@ -232,13 +365,10 @@ impl TaskStore {
         if request.include_private_notes && self.hides_private() {
             return Err(TaskError::PrivateExportDesktopOnly);
         }
-        let destination = request.destination.clone();
-        let name = destination
-            .file_name()
-            .ok_or(TaskError::InvalidExportDestination)?
-            .to_string_lossy()
-            .into_owned();
-        if destination.symlink_metadata().is_ok() {
+        if request.destination.file_name().is_none() {
+            return Err(TaskError::InvalidExportDestination);
+        }
+        if request.destination.symlink_metadata().is_ok() {
             return Err(TaskError::ExportDestinationExists);
         }
         let conn = self.connect()?;
@@ -250,39 +380,7 @@ impl TaskStore {
             tx.commit()?;
             document
         };
-        let summary = ExportSummary {
-            destination: destination.clone(),
-            format: request.format,
-            lists: document.lists.len(),
-            tasks: document.tasks.len(),
-            note_folders: document.note_folders.len(),
-            notes: document.notes.len(),
-            note_links: document.note_links.len(),
-            private_notes: document.notes.iter().filter(|n| n.exclude_from_ai).count(),
-        };
-        let parent = destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let partial = parent.join(format!(".{name}.partial-{}", Uuid::new_v4().simple()));
-        let written = match request.format {
-            ExportFormat::Json => serde_json::to_vec_pretty(&document)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| write_private(&partial, &bytes)),
-            ExportFormat::Markdown => write_markdown(&document, &partial),
-        };
-        let finished = written
-            .and_then(|()| publish(&partial, &destination, request.format))
-            .and_then(|()| crate::backup::sync_dir(parent));
-        if let Err(error) = finished {
-            let _ = fs::remove_dir_all(&partial).or_else(|_| fs::remove_file(&partial));
-            return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
-                TaskError::ExportDestinationExists
-            } else {
-                error.into()
-            });
-        }
-        Ok(summary)
+        write_document(&document, request.format, &request.destination)
     }
 
     /// The JSON export as bytes, for a host that has no files: the Worker,
@@ -513,7 +611,7 @@ impl TaskStore {
         })
         .collect::<Result<Vec<_>, TaskError>>()?;
         Ok(Document {
-            format: "tasknotes-export",
+            format: "tasknotes-export".to_owned(),
             format_version: EXPORT_FORMAT_VERSION,
             schema_version: crate::db::schema_version(conn)?,
             exported_at: current_millis()?,

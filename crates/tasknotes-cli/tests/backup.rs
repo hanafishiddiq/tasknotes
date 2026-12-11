@@ -35,6 +35,9 @@ fn at_terminal(cli: &Cli, args: &[&str], answer: &str) -> (Vec<String>, tasknote
 
 #[test]
 fn any_data_command_takes_the_days_backup_and_backups_can_be_listed_and_made() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     cli.ok(&["task", "create", "--title", "Synthetic first task"]);
     let listed = cli.ok(&["backup", "list"]);
@@ -69,6 +72,9 @@ fn any_data_command_takes_the_days_backup_and_backups_can_be_listed_and_made() {
 /// envelope; stderr stays empty per the CLI contract.
 #[test]
 fn a_failed_automatic_backup_is_reported_in_the_envelope() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     // Something that is not a directory where the backups belong.
     std::fs::write(cli.data_dir().join("backups"), b"synthetic").unwrap();
@@ -88,6 +94,9 @@ fn a_failed_automatic_backup_is_reported_in_the_envelope() {
 
 #[test]
 fn an_untrusted_cli_can_neither_back_up_nor_export() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::untrusted();
     for args in [
         &["backup", "list"][..],
@@ -102,6 +111,9 @@ fn an_untrusted_cli_can_neither_back_up_nor_export() {
 
 #[test]
 fn restore_needs_the_person_at_a_terminal() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     cli.ok(&["task", "create", "--title", "Synthetic task"]);
     let id = item(&cli.ok(&["backup", "create"]))["id"]
@@ -124,6 +136,9 @@ fn restore_needs_the_person_at_a_terminal() {
 
 #[test]
 fn a_confirmed_restore_brings_back_the_backup_and_stops_stale_writers() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     let kept = cli.ok(&["task", "create", "--title", "Synthetic kept task"]);
     let backup = item(&cli.ok(&["backup", "create"]))["id"]
@@ -164,6 +179,9 @@ fn a_confirmed_restore_brings_back_the_backup_and_stops_stale_writers() {
 
 #[test]
 fn a_damaged_backup_is_refused_through_the_cli() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     cli.ok(&["task", "create", "--title", "Synthetic task"]);
     let id = item(&cli.ok(&["backup", "create"]))["id"]
@@ -184,6 +202,9 @@ fn a_damaged_backup_is_refused_through_the_cli() {
 
 #[test]
 fn the_cli_export_is_ai_facing_and_leaves_private_notes_out() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     let cli = Cli::trusted();
     cli.ok(&["task", "create", "--title", "Synthetic exported task"]);
     let desktop = TaskStore::open(&cli.db()).unwrap();

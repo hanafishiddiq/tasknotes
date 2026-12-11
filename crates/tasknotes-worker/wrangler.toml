@@ -1,7 +1,13 @@
 # The Tasknotes Worker (batch 6, Ticket 01). Runs in `wrangler dev`
 # (Miniflare) only until the owner says "ya" to a deploy: no route, no
-# workers.dev address. Sign-in is a stub (TASKNOTES_DEV_TOKEN in a local
-# `.dev.vars`, never committed); Ticket 02 replaces it.
+# workers.dev address. Sign-in is Google's (Ticket 02): GOOGLE_CLIENT_ID and
+# PUBLIC_ORIGIN are variables, GOOGLE_CLIENT_SECRET a secret, all set by the
+# owner at deploy; the tests give a fake Google's in a local `.dev.vars`,
+# never committed. OPERATOR_EMAIL (who may open /admin) is a secret and
+# OPERATOR_CONTACT (the deletion contact on /privacy) a variable, both set
+# by the owner at deploy, never written here. The rate limits default in
+# code (SIGN_IN_LIMIT, REQUEST_LIMIT, WRITE_LIMIT, AI_LIMIT); the tests
+# lower or raise them in their `.dev.vars`.
 name = "tasknotes"
 # The panic guard (src/entry.mjs) wraps the Rust Worker and Durable Object.
 main = "src/entry.mjs"
@@ -17,9 +23,19 @@ command = "worker-build --release $TASKNOTES_WORKER_BUILD_FLAGS"
 name = "ACCOUNT"
 class_name = "Account"
 
+# Who has an Account, the Sign-up Limit, the Waitlist and sessions
+# (ADR 0017): one object, named `directory`.
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Account"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Directory"]
 
 # Image bytes and Snapshots (ADR 0020). In `wrangler dev` this is
 # Miniflare's local bucket on disk; nothing reaches Cloudflare until the

@@ -22,25 +22,36 @@
 //!   a Snapshot into an Account that holds nothing yet. A Daily Snapshot is
 //!   taken before the first change of each day on the Account's calendar.
 //!
-//! Sign-in is a stub until Ticket 02: a bearer token equal to the
-//! `TASKNOTES_DEV_TOKEN` secret, and the interface named by the
-//! `X-Tasknotes-Interface` header (`desktop`, the default, `web`, `cli` or
-//! `mcp`). Every Audit Entry names the database's own Account until then.
-//! Rows and the feed hold every Note, those excluded from AI too, so only
-//! the person's own windows (`desktop` and `web`) may read them.
+//! Every request is signed in (`sign_in`): the website's cookie is the
+//! interface `web`, a desktop session `desktop`, an Agent Key `mcp` or
+//! `cli`, and each opens its own Account only. The Worker sets the
+//! interface, the key's name and the quota in headers of its own, dropping
+//! any the client sent. Only the tests' build (`--features dev-token`) also
+//! takes `TASKNOTES_DEV_TOKEN` with any interface. Rows and the feed hold
+//! every Note, those excluded from AI too, so only the person's own windows
+//! (`desktop` and `web`) may read them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tasknotes_core::audit::Interface;
 use tasknotes_core::commands::{Envelope, FeedRead, fed_tables};
+use tasknotes_core::directory::Erased;
+use tasknotes_core::limits::RateLimit;
 use tasknotes_core::snapshot::{Snapshot, SnapshotEntry, SnapshotKind, daily_due, to_prune};
 use tasknotes_core::task_images::{StoredImage, TASK_IMAGE_BYTES};
 use tasknotes_core::tasks::{TaskError, TaskStore};
 use wasm_bindgen::JsValue;
 use worker::*;
+
+mod admin;
+mod directory;
+mod mcp;
+mod sign_in;
 
 /// How many feed entries one read takes while catching a socket up.
 const FEED_READ: u32 = 500;
@@ -54,39 +65,122 @@ const FILES: &str = "FILES";
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
+    match (req.method(), path.as_str()) {
+        (Method::Get, "/signin") => return sign_in::start(&req, &env).await,
+        (Method::Get, "/auth/callback") => return sign_in::callback(&req, &env).await,
+        (Method::Post, "/signout") => return sign_in::sign_out(&req, &env).await,
+        (_, "/v1/me") => return sign_in::me(req, &env).await,
+        (Method::Post, "/v1/device/session") => return sign_in::device_session(req, &env).await,
+        (_, "/v1/keys") => return sign_in::keys(req, &env, None).await,
+        _ => {}
+    }
+    if path == "/mcp" {
+        return mcp::serve(req, &env).await;
+    }
+    if path == "/cli" {
+        return mcp::serve_cli(req, &env).await;
+    }
+    if path == "/privacy" {
+        return admin::privacy(&env);
+    }
+    if path == "/admin" || path.starts_with("/admin/") {
+        return admin::serve(req, &env).await;
+    }
+    if let Some(key_id) = path.strip_prefix("/v1/keys/") {
+        return sign_in::keys(req, &env, Some(key_id)).await;
+    }
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let ["v1", "db", id, rest @ ..] = parts.as_slice() else {
         return refuse(404, "not_found", "No such address");
     };
-    if Route::of(rest).is_none() {
+    // The remote MCP's one door is `/mcp`, the CLI's `/cli`.
+    let Some(route) = Route::of(rest).filter(|route| !matches!(route, Route::Mcp | Route::Cli))
+    else {
         return refuse(404, "not_found", "No such address");
-    }
+    };
     if !valid_account_id(id) {
         return refuse(404, "not_found", "No such database");
     }
-    if let Some(refusal) = signed_in(&req, &env) {
-        return refusal;
-    }
     let stub = env.durable_object("ACCOUNT")?.get_by_name(id)?;
-    stub.fetch_with_request(req).await
+    let signed = match sign_in::signed_in(&req, &env).await? {
+        Some(Ok(signed)) => signed,
+        Some(Err(refusal)) => return Ok(refusal),
+        // The tests' own build also takes a local dev token.
+        #[cfg(feature = "dev-token")]
+        None => {
+            if let Some(refusal) = dev_token(&req, &env) {
+                return refusal;
+            }
+            return stub.fetch_with_request(req).await;
+        }
+        #[cfg(not(feature = "dev-token"))]
+        None => return refuse(401, "not_signed_in", "Sign in to continue"),
+    };
+    // A session opens its own Account's database only.
+    if signed.account_id != *id {
+        return refuse(404, "not_found", "No such database");
+    }
+    // A feed socket with the website's cookie must come from the website.
+    if signed.by_cookie && route == Route::Feed && !sign_in::same_origin(&req, &env) {
+        return refuse(
+            403,
+            "cross_site",
+            "This request did not come from Tasknotes itself",
+        );
+    }
+    let response = stub
+        .fetch_with_request(as_signed_in(&req, &signed)?)
+        .await?;
+    sign_in::renewed(response, &signed)
+}
+
+/// `req` as the Worker decided it: its interface and Agent Key, whatever
+/// the client said.
+fn as_signed_in(req: &Request, signed: &sign_in::SignedIn) -> Result<Request> {
+    forwarded(req, signed, req.url()?.as_ref())
+}
+
+/// `req`, as the Worker decided it, sent on to `url`.
+pub(crate) fn forwarded(req: &Request, signed: &sign_in::SignedIn, url: &str) -> Result<Request> {
+    let headers = Headers::new();
+    for (name, value) in req.headers().entries() {
+        if ![INTERFACE_HEADER, KEY_HEADER, KEY_ID_HEADER, QUOTA_HEADER]
+            .iter()
+            .any(|ours| name.eq_ignore_ascii_case(ours))
+        {
+            headers.append(&name, &value)?;
+        }
+    }
+    headers.set(INTERFACE_HEADER, signed.interface.as_str())?;
+    if let Some(name) = &signed.agent_key {
+        // A header carries bytes, a key's name any text.
+        headers.set(KEY_HEADER, &URL_SAFE_NO_PAD.encode(name))?;
+    }
+    if let Some(id) = &signed.agent_key_id {
+        headers.set(KEY_ID_HEADER, id)?;
+    }
+    headers.set(QUOTA_HEADER, &signed.quota_bytes.to_string())?;
+    let mut init = RequestInit::new();
+    init.with_method(req.method())
+        .with_headers(headers)
+        .with_body(req.inner().body().map(JsValue::from));
+    Request::new_with_init(url, &init)
 }
 
 /// 1–64 letters, digits, `-` or `_`.
-fn valid_account_id(id: &str) -> bool {
+pub(crate) fn valid_account_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The sign-in stub: `None` when the request carries the dev token.
-fn signed_in(req: &Request, env: &Env) -> Option<Result<Response>> {
+/// The tests' local dev token (`--features dev-token` only; a deployed
+/// Worker has no such code): `None` when the request carries it.
+#[cfg(feature = "dev-token")]
+fn dev_token(req: &Request, env: &Env) -> Option<Result<Response>> {
     let Ok(secret) = env.secret("TASKNOTES_DEV_TOKEN") else {
-        return Some(refuse(
-            503,
-            "not_configured",
-            "Sign-in is not configured on this Worker",
-        ));
+        return Some(refuse(401, "not_signed_in", "Sign in to continue"));
     };
     let expected = secret.to_string();
     if expected.len() < 32 {
@@ -110,8 +204,17 @@ fn signed_in(req: &Request, env: &Env) -> Option<Result<Response>> {
     }
 }
 
+const INTERFACE_HEADER: &str = "X-Tasknotes-Interface";
+/// The Agent Key's name, base64url, set only by the Worker.
+const KEY_HEADER: &str = "X-Tasknotes-Agent-Key";
+/// The Agent Key's id, set only by the Worker.
+const KEY_ID_HEADER: &str = "X-Tasknotes-Agent-Key-Id";
+/// The Account's quota in bytes, set only by the Worker from the Directory.
+const QUOTA_HEADER: &str = "X-Tasknotes-Quota";
+const MINUTE_MS: i64 = 60 * 1000;
+
 /// Compares in time that depends only on the lengths.
-fn same_secret(given: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn same_secret(given: &[u8], expected: &[u8]) -> bool {
     given.len() == expected.len()
         && given
             .iter()
@@ -133,6 +236,10 @@ enum Route<'a> {
     Snapshot(&'a str),
     Restore(&'a str),
     Import,
+    /// The remote MCP, reached through `/mcp` only.
+    Mcp,
+    /// The CLI with an Agent Key, reached through `/cli` only.
+    Cli,
     #[cfg(feature = "panic-probe")]
     Panic,
 }
@@ -150,6 +257,8 @@ impl<'a> Route<'a> {
             ["snapshots", snapshot] => Self::Snapshot(snapshot),
             ["snapshots", snapshot, "restore"] => Self::Restore(snapshot),
             ["import"] => Self::Import,
+            ["mcp"] => Self::Mcp,
+            ["cli"] => Self::Cli,
             #[cfg(feature = "panic-probe")]
             ["panic"] => Self::Panic,
             _ => return None,
@@ -157,7 +266,21 @@ impl<'a> Route<'a> {
     }
 }
 
-fn refuse(status: u16, code: &str, message: &str) -> Result<Response> {
+/// Past a rate limit: 429, with how long to wait.
+pub(crate) fn rate_limited(wait: u64) -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("Content-Type", "application/json")?;
+    headers.set("Retry-After", &wait.to_string())?;
+    let body = json!({"ok": false, "error": {
+        "code": "rate_limited",
+        "message": format!("Too many requests; try again in {wait} seconds"),
+    }});
+    Ok(Response::ok(body.to_string())?
+        .with_status(429)
+        .with_headers(headers))
+}
+
+pub(crate) fn refuse(status: u16, code: &str, message: &str) -> Result<Response> {
     Ok(
         Response::from_json(&json!({"ok": false, "error": {"code": code, "message": message}}))?
             .with_status(status),
@@ -245,6 +368,14 @@ pub struct Account {
     uploading: RefCell<HashSet<String>>,
     /// The Account's day (`TimeZone::day_of`) whose Daily Snapshot exists.
     daily_done: Cell<Option<i64>>,
+    /// The MCP tools, built on the first `/mcp` request.
+    mcp_tools: std::cell::OnceCell<Vec<tasknotes_mcp::tools::ToolDef>>,
+    /// Writes a minute (`WRITE_LIMIT`, default 600).
+    write_limit: RefCell<RateLimit>,
+    /// AI requests a minute (`AI_LIMIT`, default 300).
+    ai_limit: RefCell<RateLimit>,
+    /// The Operator is erasing this Account: nothing more is answered.
+    erasing: Cell<bool>,
 }
 
 impl Account {
@@ -460,6 +591,9 @@ impl Account {
         if body.len() > IMPORT_MAX {
             return refuse(413, "invalid_input", "The Snapshot is too large");
         }
+        if let Some(full) = self.over_quota(&req, store, body.len()) {
+            return full;
+        }
         let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&body) else {
             return refused(&TaskError::SnapshotNotUsable);
         };
@@ -493,6 +627,9 @@ impl Account {
         let bytes = req.bytes().await?;
         if bytes.len() > TASK_IMAGE_BYTES {
             return refused(&TaskError::InvalidTaskImage);
+        }
+        if let Some(full) = self.over_quota(&req, store, bytes.len()) {
+            return full;
         }
         let image = match StoredImage::of(&query.id, &query.task, &media_type, &bytes) {
             Ok(image) => image,
@@ -567,6 +704,9 @@ impl Account {
             if !image.holds(&bytes) {
                 return refused(&TaskError::InvalidTaskImage);
             }
+            if let Some(full) = self.over_quota(&req, store, bytes.len()) {
+                return full;
+            }
             files
                 .put(key, bytes)
                 .http_metadata(HttpMetadata {
@@ -598,12 +738,33 @@ impl Account {
             .ok()
             .and_then(|q| q.private)
             .unwrap_or(false);
+        match self.export_document(account, store, private).await? {
+            Ok(document) => {
+                let headers = Headers::new();
+                headers.set("Content-Type", "application/json")?;
+                headers.set(
+                    "Content-Disposition",
+                    "attachment; filename=\"tasknotes-export.json\"",
+                )?;
+                Ok(Response::from_bytes(document)?.with_headers(headers))
+            }
+            Err(error) => refused(&error),
+        }
+    }
+
+    /// The JSON export, every image read from R2 into it.
+    async fn export_document(
+        &self,
+        account: &str,
+        store: &TaskStore,
+        private: bool,
+    ) -> Result<std::result::Result<Vec<u8>, TaskError>> {
         let files = self.files()?;
         let mut bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for _round in 0..3 {
             let images = match store.list_task_images() {
                 Ok(images) => images,
-                Err(error) => return refused(&error),
+                Err(error) => return Ok(Err(error)),
             };
             for image in images {
                 if bytes.contains_key(&image.id) {
@@ -616,26 +777,20 @@ impl Account {
                 }
             }
             match store.export_json(private, &|id| bytes.get(id).cloned()) {
-                Ok(document) => {
-                    let headers = Headers::new();
-                    headers.set("Content-Type", "application/json")?;
-                    headers.set(
-                        "Content-Disposition",
-                        "attachment; filename=\"tasknotes-export.json\"",
-                    )?;
-                    return Ok(Response::from_bytes(document)?.with_headers(headers));
-                }
                 Err(TaskError::TaskImageElsewhere) => continue,
-                Err(error) => return refused(&error),
+                done => return Ok(done),
             }
         }
-        refused(&TaskError::TaskImageElsewhere)
+        Ok(Err(TaskError::TaskImageElsewhere))
     }
 
     async fn command(&self, mut req: Request, store: &TaskStore) -> Result<Response> {
         let text = req.text().await?;
         if text.len() > ENVELOPE_MAX {
             return refuse(413, "invalid_input", "The command is too large");
+        }
+        if let Some(full) = self.over_quota(&req, store, text.len()) {
+            return full;
         }
         let envelope: Envelope = match serde_json::from_str(&text) {
             Ok(envelope) => envelope,
@@ -656,6 +811,251 @@ impl Account {
             }
             Err(error) => refused(&error),
         }
+    }
+
+    /// One `tasknotes` command from a CLI with an Agent Key: `{"args": […]}`
+    /// runs it here as the local CLI would, and `{"export": true}` sends the
+    /// JSON export for the CLI to write. The answer is its outcome,
+    /// `{exit_code, body}`, whatever the command's own result.
+    async fn cli(&self, mut req: Request, account: &str, store: &TaskStore) -> Result<Response> {
+        if req.headers().get(KEY_ID_HEADER)?.is_none() {
+            return refuse(
+                403,
+                "not_trusted",
+                "The Tasknotes CLI takes an Agent Key only",
+            );
+        }
+        let body = req.bytes().await?;
+        if body.len() > ENVELOPE_MAX {
+            return refuse(413, "invalid_input", "The command is too large");
+        }
+        #[derive(serde::Deserialize)]
+        struct Call {
+            args: Option<Vec<String>>,
+            #[serde(default)]
+            export: bool,
+        }
+        let call: Call = match serde_json::from_slice(&body) {
+            Ok(call) => call,
+            Err(_) => return refuse(400, "invalid_input", "Not a Tasknotes CLI request"),
+        };
+        let outcome = match (call.args, call.export) {
+            (None, true) => match self.export_document(account, store, false).await? {
+                Ok(document) => match serde_json::from_slice(&document) {
+                    Ok(body) => tasknotes_cli::Outcome { exit_code: 0, body },
+                    Err(error) => return Err(Error::RustError(error.to_string())),
+                },
+                Err(error) => cli_failure(error),
+            },
+            (Some(args), false) => {
+                if tasknotes_cli::writes(&args) {
+                    if let Err(wait) = self
+                        .write_limit
+                        .borrow_mut()
+                        .hit("writes", Date::now().as_millis() as i64)
+                    {
+                        return rate_limited(wait);
+                    }
+                    if let Some(full) = self.over_quota(&req, store, body.len()) {
+                        return full;
+                    }
+                    self.daily_snapshot(account).await;
+                }
+                let name = tasknotes_cli::feed_name(&args);
+                match store.run_fed(&name, |store| tasknotes_cli::run_in_account(store, &args)) {
+                    Ok((outcome, seq)) => {
+                        if seq.is_some() {
+                            self.send_new_entries();
+                        }
+                        outcome
+                    }
+                    Err(error) => cli_failure(error),
+                }
+            }
+            _ => return refuse(400, "invalid_input", "Not a Tasknotes CLI request"),
+        };
+        let headers = Headers::new();
+        headers.set("Content-Type", "application/json")?;
+        Ok(Response::ok(serde_json::to_string(&outcome)?)?.with_headers(headers))
+    }
+
+    /// One MCP request from an Agent Key (`mcp` module): answered by the
+    /// local server's own tools. A tool's change is fed like a command, the
+    /// day's Snapshot is taken before one, and the first call through a key
+    /// after a Restore is refused with `database_restored`, as the local
+    /// server refuses the first call after one.
+    async fn mcp(&self, mut req: Request, account: &str, store: &TaskStore) -> Result<Response> {
+        let Some(key_id) = req.headers().get(KEY_ID_HEADER)? else {
+            return refuse(403, "not_trusted", "Tasknotes MCP takes an Agent Key only");
+        };
+        let body = req.bytes().await?;
+        if body.len() > ENVELOPE_MAX {
+            return refuse(413, "invalid_input", "The request is too large");
+        }
+        let tools = self.mcp_tools.get_or_init(tasknotes_mcp::tools::all);
+        if writes(&body, tools) {
+            if let Err(wait) = self
+                .write_limit
+                .borrow_mut()
+                .hit("writes", Date::now().as_millis() as i64)
+            {
+                return rate_limited(wait);
+            }
+            if let Some(full) = self.over_quota(&req, store, body.len()) {
+                return full;
+            }
+            self.daily_snapshot(account).await;
+        }
+        let epoch_key = format!("mcp_epoch:{key_id}");
+        let last_seen: Option<String> = self.state.storage().get(&epoch_key).await.unwrap_or(None);
+        let mut seen = last_seen.clone();
+        let mut fed = None;
+        let headers = req.headers();
+        let answer = tasknotes_mcp::remote::answer(
+            |name| headers.get(name).ok().flatten(),
+            &body,
+            tools,
+            |tool, arguments| {
+                if let Err(restored) = store.check_restore_epoch(&mut seen) {
+                    return tasknotes_cli::contract::failure(&restored.into());
+                }
+                match store.run_fed(&tool.tool.name, |store| {
+                    tasknotes_mcp::envelope(store, tool, arguments)
+                }) {
+                    Ok((envelope, seq)) => {
+                        fed = seq;
+                        envelope
+                    }
+                    Err(error) => tasknotes_cli::contract::failure(&error.into()),
+                }
+            },
+        );
+        if let Some(seen) = seen.filter(|seen| last_seen.as_ref() != Some(seen)) {
+            self.state.storage().put(&epoch_key, &seen).await?;
+        }
+        if fed.is_some() {
+            self.send_new_entries();
+        }
+        let out = Headers::new();
+        out.set("Content-Type", answer.content_type)?;
+        Ok(Response::ok(answer.body)?
+            .with_status(answer.status)
+            .with_headers(out))
+    }
+
+    /// The bytes the Account takes against its quota (ADR 0017, 0020): its
+    /// database and its images' bytes, not its Snapshots.
+    fn used_bytes(&self, store: &TaskStore) -> i64 {
+        let database = self.state.storage().sql().database_size() as i64;
+        database + store.task_image_bytes().unwrap_or(0)
+    }
+
+    /// A write of `incoming` bytes that would pass the Account's quota is
+    /// refused, with a plain message; nothing stored is touched. Without the
+    /// Worker's quota header (the tests' dev token) nothing is checked.
+    fn over_quota(
+        &self,
+        req: &Request,
+        store: &TaskStore,
+        incoming: usize,
+    ) -> Option<Result<Response>> {
+        let quota: i64 = req.headers().get(QUOTA_HEADER).ok()??.parse().ok()?;
+        let incoming = i64::try_from(incoming).unwrap_or(i64::MAX);
+        tasknotes_core::limits::quota_refusal(self.used_bytes(store), incoming, quota)
+            .map(|message| refuse(507, "quota_exceeded", &message))
+    }
+
+    /// `GET /internal/<id>/usage`, for Admin: sizes and counts, no content.
+    async fn usage(&self, account: &str) -> Result<Response> {
+        let store = match self.store(Interface::Desktop, account) {
+            Ok(store) => store,
+            Err(error) => return refused(&error),
+        };
+        let database_bytes = self.state.storage().sql().database_size() as i64;
+        let image_bytes = store.task_image_bytes().unwrap_or(0);
+        let images = store.list_task_images().map(|i| i.len()).unwrap_or(0);
+        let snapshots = self.list_snapshots(account).await?.len();
+        Response::from_json(&json!({
+            "database_bytes": database_bytes,
+            "image_bytes": image_bytes,
+            "storage_bytes": database_bytes + image_bytes,
+            "images": images,
+            "snapshots": snapshots,
+        }))
+    }
+
+    /// `POST /internal/<id>/erase`, for the Operator's Account Deletion
+    /// (ADR 0017): every R2 object under the Account's prefix (image bytes
+    /// and Snapshots), its feed sockets, then its whole database. What was
+    /// erased is answered in counts, once the prefix lists empty.
+    async fn erase(&self, account: &str) -> Result<Response> {
+        self.erasing.set(true);
+        let database_bytes = self.state.storage().sql().database_size() as i64;
+        let files = self.files()?;
+        let prefix = format!("accounts/{account}/");
+        let images_prefix = format!("{prefix}images/");
+        let snapshots = snapshots_prefix(account);
+        let mut erased = Erased {
+            database_bytes,
+            ..Erased::default()
+        };
+        // A page of up to 1,000 objects a round; an Account holds far
+        // fewer, and the check below catches any left behind.
+        for _round in 0..10_000 {
+            let page = files.list().prefix(prefix.clone()).execute().await?;
+            let objects = page.objects();
+            if objects.is_empty() {
+                break;
+            }
+            let mut keys = Vec::new();
+            for object in objects {
+                let key = object.key();
+                if key.starts_with(&images_prefix) {
+                    erased.images += 1;
+                    erased.image_bytes += object.size() as i64;
+                } else if key.starts_with(&snapshots) {
+                    erased.snapshots += 1;
+                }
+                keys.push(key);
+            }
+            files.delete_multiple(keys).await?;
+        }
+        if !files
+            .list()
+            .prefix(prefix)
+            .execute()
+            .await?
+            .objects()
+            .is_empty()
+        {
+            self.erasing.set(false);
+            return unavailable("Some of the Account's files could not be erased; try again");
+        }
+        for socket in self.state.get_websockets() {
+            let _ = socket.close(Some(4001), Some("Account deleted"));
+        }
+        self.state.storage().delete_all().await?;
+        // Proof that the database is gone, not only its keys: no table of
+        // ours is left.
+        #[derive(Deserialize)]
+        struct Left {
+            tables: i64,
+        }
+        let left: Left = self
+            .state
+            .storage()
+            .sql()
+            .exec(
+                "SELECT count(*) AS tables FROM sqlite_master WHERE type = 'table'
+                 AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+                None,
+            )?
+            .one()?;
+        if left.tables != 0 {
+            self.erasing.set(false);
+            return unavailable("The Account's database could not all be erased; try again");
+        }
+        Response::from_json(&erased)
     }
 
     fn rows(&self, req: &Request, store: &TaskStore) -> Result<Response> {
@@ -781,6 +1181,42 @@ fn sql_probe(state: &State) -> tasknotes_core::db::Connection {
         .expect("a Durable Object connection")
 }
 
+/// Whether an MCP request calls a tool that may change something.
+fn writes(body: &[u8], tools: &[tasknotes_mcp::tools::ToolDef]) -> bool {
+    let Ok(message) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    if message["method"] != "tools/call" {
+        return false;
+    }
+    tools
+        .iter()
+        .find(|tool| message["params"]["name"] == tool.tool.name.as_ref())
+        .is_some_and(|tool| {
+            tool.tool
+                .annotations
+                .as_ref()
+                .and_then(|annotations| annotations.read_only_hint)
+                != Some(true)
+        })
+}
+
+/// A refusal as the CLI shows it.
+fn cli_failure(error: TaskError) -> tasknotes_cli::Outcome {
+    let error = tasknotes_cli::contract::CliError::from(error);
+    tasknotes_cli::Outcome {
+        exit_code: error.exit_code(),
+        body: tasknotes_cli::contract::failure(&error),
+    }
+}
+
+/// The Agent Key's name the Worker set (base64url), for an AI request.
+fn agent_key_of(req: &Request) -> Option<String> {
+    let encoded = req.headers().get(KEY_HEADER).ok().flatten()?;
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 fn interface_of(req: &Request) -> Option<Interface> {
     match req
         .headers()
@@ -799,16 +1235,34 @@ fn interface_of(req: &Request) -> Option<Interface> {
 
 impl DurableObject for Account {
     fn new(state: State, env: Env) -> Self {
+        let write_limit = directory::limit_of(&env, "WRITE_LIMIT", 600);
+        let ai_limit = directory::limit_of(&env, "AI_LIMIT", 300);
         Self {
             state,
             env,
             restoring: Cell::new(false),
             uploading: RefCell::new(HashSet::new()),
             daily_done: Cell::new(None),
+            mcp_tools: std::cell::OnceCell::new(),
+            write_limit: RefCell::new(RateLimit::new(write_limit, MINUTE_MS)),
+            ai_limit: RefCell::new(RateLimit::new(ai_limit, MINUTE_MS)),
+            erasing: Cell::new(false),
         }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
+        if self.erasing.get() {
+            return refuse(404, "not_found", "No such database");
+        }
+        // Admin's own questions, from the Worker only: no public address
+        // leads here.
+        if let Some(rest) = req.path().strip_prefix("/internal/") {
+            return match rest.split('/').collect::<Vec<_>>().as_slice() {
+                [account, "usage"] => self.usage(account).await,
+                [account, "erase"] if req.method() == Method::Post => self.erase(account).await,
+                _ => refuse(404, "not_found", "No such address"),
+            };
+        }
         let Some(interface) = interface_of(&req) else {
             return refuse(400, "invalid_input", "Unknown interface");
         };
@@ -821,14 +1275,32 @@ impl DurableObject for Account {
             return refuse(404, "not_found", "No such address");
         };
         let account = account.to_string();
-        let store = match self.store(interface, &account) {
-            Ok(store) => store,
-            Err(error) => return refused(&error),
-        };
+        let store =
+            match self
+                .store(interface, &account)
+                .and_then(|store| match agent_key_of(&req) {
+                    Some(name) => store.acting_key(&name),
+                    None => Ok(store),
+                }) {
+                Ok(store) => store,
+                Err(error) => return refused(&error),
+            };
         // The Mac app and the website: the person's own windows.
         let own_device = interface.is_persons_own();
         let method = req.method();
         let changes = method != Method::Get;
+        let now = Date::now().as_millis() as i64;
+        if matches!(interface, Interface::Mcp | Interface::Cli)
+            && let Err(wait) = self.ai_limit.borrow_mut().hit("ai", now)
+        {
+            return rate_limited(wait);
+        }
+        if changes
+            && !matches!(route, Route::Mcp | Route::Cli)
+            && let Err(wait) = self.write_limit.borrow_mut().hit("writes", now)
+        {
+            return rate_limited(wait);
+        }
         if changes && self.restoring.get() {
             return refuse(
                 503,
@@ -854,6 +1326,10 @@ impl DurableObject for Account {
                 .map_or_else(|error| refused(&error), |()| Response::empty())
             }
             (Method::Post, Route::Commands) => self.command(req, &store).await,
+            (Method::Post, Route::Mcp) => self.mcp(req, &account, &store).await,
+            (Method::Post, Route::Cli) if interface == Interface::Cli => {
+                self.cli(req, &account, &store).await
+            }
             (Method::Post, Route::Images) => self.add_image(req, &account, &store).await,
             (Method::Get, Route::Export) => self.export(&req, &account, &store).await,
             (Method::Post, Route::Restore(id)) => self.restore(&account, id, &store).await,

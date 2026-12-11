@@ -98,6 +98,9 @@ fn normalized_history(cli: &Cli) -> Vec<Value> {
 
 #[test]
 fn ai_audit_history_reads_as_if_an_excluded_note_never_existed() {
+    if common::local_only() {
+        return; // A test of the local data file.
+    }
     // With a private Note: created through the CLI (so its creation was
     // once AI-visible), then excluded and edited on the desktop.
     let with_private = Cli::trusted();

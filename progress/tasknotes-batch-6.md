@@ -31,8 +31,17 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Zona waktu (2026-12-10): tiap database menyimpan zona IANA Akun (schema v31); hari backup dan riwayat Pomodoro ikut zona itu di Mac, Windows dan Durable Object. App desktop menyamakannya dengan zona Mac
     - [x] Audit `web`, ukuran wasm dan angka 5.000 Task, dokumentasi (2026-12-11): website jadi antarmuka `web` dengan hak sama seperti app Mac, tiap Audit Entry mencatat Akun (schema v33). Akun 5.000 Task: command ~5 ms, halaman 100 baris ~4 ms, Snapshot 67 ms, Restore 279 ms (lokal). wasm 663 KB gzip dari batas 3 MB
     - [x] `/code-review` (2026-12-11): 6 temuan diperbaiki, masing-masing dengan tes (AI tidak membaca baris atau menambah gambar lewat core; restore menjaga keputusan dari website dan feed; restore yang ditolak tidak menyisakan Snapshot). Han menerima 3 rekomendasi dan menyetujui merge PR #71 setelah CI hijau ("Ya, merge")
-    - [ ] Merge PR #71 ke `main` setelah CI hijau (auto-merge tidak aktif di repo ini, jadi merge manual)
-  - [ ] Tiket 02–06
+    - [x] PR #71 di-merge ke `main` (2026-12-11, `811ad4a`), semua CI hijau
+  - [ ] Tiket 02: akun, login, Admin, Agent Key (`feat/batch6-02-accounts`)
+    - [x] A: login Google, Directory, batas daftar dan Waitlist, sesi website (2026-12-11). 7 tes core (native dan Durable Object), 6 tes Worker dengan Google palsu
+    - [x] B: login app desktop lewat kode sekali pakai ke loopback (2026-12-11). Sisi Worker selesai; listener di app Mac menyusul di Tiket 03
+    - [x] C: Agent Key (menggantikan dev token), nama key di Audit (2026-12-11, schema v34). Dev token hanya ada di build tes
+    - [x] D: MCP online di `/mcp` (2026-12-11). Tool sama persis dengan MCP lokal, hanya Agent Key, perubahan agent masuk feed, tes privasi di-port. Claude Code dan claude.ai (API key sebagai Bearer) bisa memakainya
+    - [x] E: Admin, hapus Akun, halaman privasi, kuota, rate limit (2026-12-11). Admin hanya untuk email Operator (secret saat deploy), tanpa konten; hapus Akun perlu ketik email; kuota 1 GB; 429 untuk sign-in, request, tulis dan AI
+    - [x] F: CLI dan MCP stdio jadi thin client (2026-12-11). Dengan Agent Key (`TASKNOTES_AGENT_KEY` atau keychain) dan `TASKNOTES_URL`, perintah dan output CLI sama persis karena Akun menjalankan kode CLI yang sama. Tanpa key atau dengan `--data-dir`, tetap lokal sampai Tiket 03 (keputusan Han). Suite CLI dan MCP jalan di `wrangler dev`: 28 dari 70 tes CLI dan 22 dari 58 tes MCP, sisanya khusus file lokal
+    - [x] `/code-review` (2026-12-11): 10 temuan, semua rekomendasi diperbaiki atas persetujuan Han. Cookie website kini ikut diperpanjang tiap dipakai; sesi app desktop tidak bisa membuka Admin; `/mcp` selalu tercatat `mcp`; aturan kuota, nama feed, dan tolak-setelah-Restore pindah ke core; Admin memakai istilah Account Deletion dan gaya DESIGN.md. Zona waktu di Directory dipindah ke Tiket 03
+    - [ ] Han membuat OAuth client Google dan menyetujui deploy pertama (langkah disiapkan agen)
+  - [ ] Tiket 03–06
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan

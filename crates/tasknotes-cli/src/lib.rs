@@ -1,19 +1,29 @@
 //! `tasknotes`: a local, structured JSON command line over the shared core
 //! (ADR-0001). It holds no business rules: validation, revisions, Removed and
 //! Audit Entries all live in `tasknotes-core`. It never listens on a port.
+//!
+//! Inside a Durable Object (wasm) only what the MCP tools share is built:
+//! `contract` and `bulk`. Running the command line, its access file, Backups
+//! and exports are for a local data directory.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod access;
 mod args;
 pub mod bulk;
 pub mod contract;
+#[cfg(not(target_arch = "wasm32"))]
 mod data;
 mod notes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod remote;
 mod subtasks;
 
 use std::ffi::OsString;
 use std::path::Path;
 
 use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
 use tasknotes_core::ai_access;
 use tasknotes_core::audit::Interface;
 use tasknotes_core::pomodoro::HistoryRange;
@@ -26,18 +36,21 @@ use tasknotes_core::tasks::{
     TaskScope, TaskStore, TaskView, WorkStatus,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use access::Environment;
 use args::{Parsed, Spec, parse};
 use contract::CliError;
 
-/// What the process prints on stdout and exits with.
-#[derive(Debug)]
+/// What the process prints on stdout and exits with. An Account sends it
+/// back to a CLI using an Agent Key as it is.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     pub exit_code: i32,
     pub body: Value,
 }
 
 /// Shown at the terminal by `access grant`; the person types `allow`.
+#[cfg(not(target_arch = "wasm32"))]
 fn grant_prompt(interface: Interface) -> String {
     let through = match interface {
         Interface::Mcp => "MCP clients you set up to start tasknotes-mcp",
@@ -53,13 +66,13 @@ fn grant_prompt(interface: Interface) -> String {
 /// Run one command. `confirm` shows the person at the terminal a prompt and
 /// returns what they typed; it is only called on an interactive terminal,
 /// by `access grant` and `backup restore`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(
     args: &[OsString],
     env: &Environment,
     confirm: impl FnOnce(&str) -> std::io::Result<String>,
 ) -> Outcome {
-    let mut warnings = Vec::new();
-    let result = args
+    let args = match args
         .iter()
         .map(|arg| {
             arg.to_str()
@@ -67,18 +80,86 @@ pub fn run(
                 .ok_or_else(|| CliError::invalid("Every argument must be valid UTF-8 text"))
         })
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|args| dispatch(&args, env, confirm, &mut warnings));
-    let mut outcome = match result {
+    {
+        Ok(args) => args,
+        Err(error) => return error_outcome(&error),
+    };
+    // A local data directory named outright is used as before (until the
+    // data moves into the Account, Ticket 03); otherwise an Agent Key sends
+    // the command to the Account.
+    let local = args.first().is_some_and(|a| a == "--data-dir")
+        || env.data_dir.as_ref().is_some_and(|d| !d.is_empty());
+    if !local {
+        match remote::Account::find(env) {
+            Ok(Some(account)) => return remote::run(&account, &args),
+            Ok(None) => {}
+            Err(error) => return error_outcome(&error),
+        }
+    }
+    let mut warnings = Vec::new();
+    let mut outcome = match dispatch(&args, env, confirm, &mut warnings) {
         Ok(body) => Outcome { exit_code: 0, body },
-        Err(error) => Outcome {
-            exit_code: error.exit_code(),
-            body: contract::failure(&error),
-        },
+        Err(error) => error_outcome(&error),
     };
     contract::add_warnings(&mut outcome.body, warnings);
     outcome
 }
 
+fn error_outcome(error: &CliError) -> Outcome {
+    Outcome {
+        exit_code: error.exit_code(),
+        body: contract::failure(error),
+    }
+}
+
+/// The nouns whose commands run on the Account's own database, the same
+/// there as on a local one. `backup`, `export` and `access` are the
+/// client's own.
+const DATA_NOUNS: [&str; 11] = [
+    "task", "list", "audit", "note", "folder", "link", "removed", "bulk", "style", "pomodoro",
+    "subtask",
+];
+
+/// Run one command inside an Account (batch 6, ADR 0018): what a CLI with
+/// an Agent Key sends, as `[noun, verb, words…]`, on the store the Account
+/// opened for that key.
+pub fn run_in_account(store: &TaskStore, args: &[String]) -> Outcome {
+    let result = match args {
+        [noun, verb, words @ ..] if DATA_NOUNS.contains(&noun.as_str()) => {
+            data_command(store, noun, verb, words)
+        }
+        _ => Err(CliError::invalid(USAGE)),
+    };
+    match result {
+        Ok(body) => Outcome { exit_code: 0, body },
+        Err(error) => error_outcome(&error),
+    }
+}
+
+/// The name of the feed entry a command's change makes: the matching MCP
+/// tool's (`task change` → `task_change`), else `cli`.
+pub fn feed_name(args: &[String]) -> String {
+    match args {
+        [noun, verb, ..] => Some(format!("{noun}_{verb}").replace('-', "_")),
+        _ => None,
+    }
+    .filter(|name| tasknotes_core::commands::is_fed_name(name))
+    .unwrap_or_else(|| "cli".to_owned())
+}
+
+/// Whether a command may change anything (an Account counts it against
+/// its write limit and its quota). Only the read verbs are known not to.
+pub fn writes(args: &[String]) -> bool {
+    !matches!(
+        args,
+        [_, verb, ..] if matches!(
+            verb.as_str(),
+            "list" | "get" | "history" | "notes" | "tasks" | "options" | "status"
+        )
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn dispatch(
     args: &[String],
     env: &Environment,
@@ -121,22 +202,7 @@ fn dispatch(
             _ => Err(CliError::invalid(USAGE)),
         };
     }
-    if !matches!(
-        noun,
-        "task"
-            | "list"
-            | "audit"
-            | "note"
-            | "folder"
-            | "link"
-            | "removed"
-            | "bulk"
-            | "style"
-            | "backup"
-            | "export"
-            | "pomodoro"
-            | "subtask"
-    ) {
+    if !(DATA_NOUNS.contains(&noun) || matches!(noun, "backup" | "export")) {
         return Err(CliError::invalid(USAGE));
     }
     // The core refuses before the database is opened, created or migrated.
@@ -149,17 +215,29 @@ fn dispatch(
     match noun {
         "backup" => data::backup_command(&store, verb, words, env, confirm, warnings),
         "export" => data::export_command(&store, verb, words),
-        "task" => task_command(&store, verb, words),
-        "list" => list_command(&store, verb, words),
-        "note" => notes::note_command(&store, verb, words),
-        "folder" => notes::folder_command(&store, verb, words),
-        "link" => notes::link_command(&store, verb, words),
-        "removed" => notes::removed_command(&store, verb, words),
-        "bulk" => bulk::bulk_command(&store, verb, words),
+        _ => data_command(&store, noun, verb, words),
+    }
+}
+
+fn data_command(
+    store: &TaskStore,
+    noun: &str,
+    verb: &str,
+    words: &[String],
+) -> Result<Value, CliError> {
+    match noun {
+        "task" => task_command(store, verb, words),
+        "list" => list_command(store, verb, words),
+        "note" => notes::note_command(store, verb, words),
+        "folder" => notes::folder_command(store, verb, words),
+        "link" => notes::link_command(store, verb, words),
+        "removed" => notes::removed_command(store, verb, words),
+        "bulk" => bulk::bulk_command(store, verb, words),
         "style" => style_command(verb, words),
-        "pomodoro" => pomodoro_command(&store, verb, words),
-        "subtask" => subtasks::subtask_command(&store, verb, words),
-        _ => audit_command(&store, verb, words),
+        "pomodoro" => pomodoro_command(store, verb, words),
+        "subtask" => subtasks::subtask_command(store, verb, words),
+        "audit" => audit_command(store, verb, words),
+        _ => Err(CliError::invalid(USAGE)),
     }
 }
 
@@ -180,6 +258,7 @@ pub(crate) const USAGE: &str = "Usage: tasknotes [--data-dir DIR] \
 
 pub(crate) const NO_FLAGS: Spec = flags(&[], 0);
 
+#[cfg(not(target_arch = "wasm32"))]
 fn access_status(data_dir: &Path) -> Value {
     contract::success_item(json!({
         "cli": ai_access::is_authorized(data_dir, Interface::Cli),

@@ -213,6 +213,8 @@ pub struct AuditEntry {
     pub requested_by: Option<Interface>,
     /// The Account that acted (batch 6); `None` on a file used without one.
     pub account_id: Option<String>,
+    /// The Agent Key an AI change came through (batch 6, ADR 0018).
+    pub agent_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -270,36 +272,50 @@ struct NewAuditEntry<'a> {
     revision: Option<i64>,
 }
 
-/// Who an entry is recorded under: the interface, and for an approved Bulk
-/// Change the AI interface that asked for it.
-/// Who acts: the interface, the AI interface whose request is being
-/// applied, and the signed-in Account.
-type Recorder<'a> = (Interface, Option<Interface>, Option<&'a str>);
+/// Who an entry is recorded under.
+#[derive(Clone, Copy)]
+struct Recorder<'a> {
+    interface: Interface,
+    /// For an approved Bulk Change, the AI interface that asked for it.
+    requested_by: Option<Interface>,
+    /// The signed-in Account.
+    account: Option<&'a str>,
+    /// The Agent Key an AI change came through.
+    agent_key: Option<&'a str>,
+}
 
-fn insert(
-    conn: &Connection,
-    (interface, requested_by, account): Recorder,
-    entry: &NewAuditEntry,
-) -> Result<(), TaskError> {
+impl<'a> Recorder<'a> {
+    fn of(store: &'a TaskStore) -> Self {
+        Self {
+            interface: store.interface(),
+            requested_by: store.requested_by(),
+            account: store.account(),
+            agent_key: store.agent_key(),
+        }
+    }
+}
+
+fn insert(conn: &Connection, recorder: Recorder, entry: &NewAuditEntry) -> Result<(), TaskError> {
     conn.execute(
         &format!(
             "INSERT INTO audit_entries (id, created_at, interface, action, entity_id, outcome,
                                         error_code, revision, requested_by, hidden_from_ai,
-                                        account_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {}, ?10)",
+                                        account_id, agent_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {}, ?10, ?11)",
             crate::privacy::hidden_at_record_sql("?4", "?5")
         ),
         params![
             Uuid::new_v4().to_string(),
             current_millis()?,
-            interface.as_str(),
+            recorder.interface.as_str(),
             entry.action.as_str(),
             entry.entity_id,
             entry.outcome.as_str(),
             entry.error_code,
             entry.revision,
-            requested_by.map(Interface::as_str),
-            account,
+            recorder.requested_by.map(Interface::as_str),
+            recorder.account,
+            recorder.agent_key,
         ],
     )?;
     Ok(())
@@ -347,6 +363,25 @@ pub(crate) fn migrate_v33(migration: &Transaction) -> Result<(), TaskError> {
         )?;
     }
     crate::db::set_schema_version(migration, 33)?;
+    Ok(())
+}
+
+/// Schema v34 (batch 6, Ticket 02, ADR 0018): an Audit Entry names the
+/// Agent Key an AI change came through. Adding a column keeps every row.
+pub(crate) fn migrate_v34(migration: &Transaction) -> Result<(), TaskError> {
+    let has_key: bool = migration.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('audit_entries')
+                       WHERE name = 'agent_key')",
+        params![],
+        |row| row.get(0),
+    )?;
+    if !has_key {
+        migration.execute_batch(
+            "ALTER TABLE audit_entries ADD COLUMN agent_key TEXT
+               CHECK(agent_key IS NULL OR length(agent_key) BETWEEN 1 AND 240);",
+        )?;
+    }
+    crate::db::set_schema_version(migration, 34)?;
     Ok(())
 }
 
@@ -418,7 +453,10 @@ pub(crate) fn record_restore(
 ) -> Result<(), TaskError> {
     insert(
         conn,
-        (store.interface(), None, store.account()),
+        Recorder {
+            requested_by: None,
+            ..Recorder::of(store)
+        },
         &NewAuditEntry {
             action: AuditAction::BackupRestore,
             entity_id: backup_id,
@@ -503,7 +541,7 @@ impl Revisioned for crate::notes::MoveNote {
 
 impl TaskStore {
     fn recorder(&self) -> Recorder<'_> {
-        (self.interface(), self.requested_by(), self.account())
+        Recorder::of(self)
     }
 
     /// Whether the CLI or an MCP client changed something after `seen`: an
@@ -694,7 +732,7 @@ impl TaskStore {
         let private = self.ai_audit_filter_sql();
         let mut statement = conn.prepare(&format!(
             "SELECT id, created_at, interface, action, entity_id, outcome, error_code, revision,
-                    requested_by, account_id
+                    requested_by, account_id, agent_key
              FROM audit_entries
              WHERE (?1 IS NULL OR entity_id = ?1) AND (?2 IS NULL OR sequence < ?2) {private}
              ORDER BY sequence DESC LIMIT ?3"
@@ -724,6 +762,7 @@ impl TaskStore {
                         ),
                     },
                     account_id: row.get(9)?,
+                    agent_key: row.get(10)?,
                 })
             })?
             .collect::<crate::db::Result<Vec<_>>>()?;

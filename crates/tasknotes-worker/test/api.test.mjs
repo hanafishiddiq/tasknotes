@@ -18,15 +18,16 @@ let dev;
 let log = "";
 
 before(async () => {
-  writeFileSync(".dev.vars", `TASKNOTES_DEV_TOKEN=${token}\n`, { mode: 0o600 });
+  writeFileSync(".dev.vars", `TASKNOTES_DEV_TOKEN=${token}\nWRITE_LIMIT=1000000\nAI_LIMIT=1000000\n`, { mode: 0o600 });
   dev = spawn(
     "npx",
     ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
     {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      // The probe route that panics on purpose exists only in this build.
-      env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features panic-probe" },
+      // The probe route that panics on purpose, and the dev token that
+      // reaches a fresh database per test, exist only in this build.
+      env: { ...process.env, TASKNOTES_WORKER_BUILD_FLAGS: "--features panic-probe,dev-token" },
     },
   );
   dev.stdout.on("data", (d) => (log += d));

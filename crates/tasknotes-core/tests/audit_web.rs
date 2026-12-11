@@ -201,3 +201,54 @@ fn only_the_persons_own_windows_read_every_row_and_the_feed() {
         assert!(matches!(ai.feed_after(0, 10), Err(TaskError::DesktopOnly)));
     }
 }
+
+/// Batch 6, Ticket 02 (ADR 0018): an AI change names the Agent Key it came
+/// through, beside the Account and the interface.
+#[test]
+fn an_ai_change_names_the_agent_key_it_came_through() {
+    let db = TestDb::new();
+    let before = open(&db).unwrap().take_snapshot().unwrap();
+    let agent = open_as(&db, Interface::Mcp)
+        .unwrap()
+        .acting_account(ACCOUNT)
+        .unwrap()
+        .acting_key("Claude on the phone")
+        .unwrap();
+    let made = task(&agent, "Synthetic by an agent");
+    let desktop = open(&db).unwrap();
+    let entry = audit(&desktop).remove(0);
+    assert_eq!(entry.entity_id, made.id);
+    assert_eq!(
+        (
+            entry.interface,
+            entry.account_id.as_deref(),
+            entry.agent_key.as_deref()
+        ),
+        (Interface::Mcp, Some(ACCOUNT), Some("Claude on the phone"))
+    );
+
+    // A restore keeps the entries since its Snapshot as they were.
+    desktop.restore_snapshot(&before, "manual-before").unwrap();
+    let kept = audit(&open(&db).unwrap())
+        .into_iter()
+        .find(|entry| entry.entity_id == made.id)
+        .unwrap();
+    assert_eq!(kept.agent_key.as_deref(), Some("Claude on the phone"));
+    let desktop = open(&db).unwrap();
+
+    // The person's own windows act without a key, and may not claim one.
+    task(&desktop, "Synthetic by hand");
+    assert_eq!(audit(&desktop).remove(0).agent_key, None);
+    for interface in [Interface::Desktop, Interface::Web] {
+        assert!(matches!(
+            open_as(&db, interface).unwrap().acting_key("Claude"),
+            Err(TaskError::InvalidAgentKey)
+        ));
+    }
+    for bad in ["", &"k".repeat(61)] {
+        assert!(matches!(
+            open_as(&db, Interface::Cli).unwrap().acting_key(bad),
+            Err(TaskError::InvalidAgentKey)
+        ));
+    }
+}

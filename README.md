@@ -70,11 +70,55 @@ Online Accounts (ADR 0015, 0016) run each Account's database as a SQLite-backed 
 | `POST /v1/db/<id>/snapshots/<snapshot>/restore` | Keeps a Pre-restore Snapshot, then restores, under the glossary's Restore rules. Every copy rebuilds. |
 | `POST /v1/db/<id>/import` | Loads a Snapshot into an Account that holds nothing yet, byte for byte. |
 
-Until Ticket 02 brings Google sign-in, sign-in is a stub:
-- a bearer token equal to the `TASKNOTES_DEV_TOKEN` secret, kept in a local `.dev.vars` that is never committed;
-- an `X-Tasknotes-Interface` header: `desktop` (the default), `web`, `cli` or `mcp`. `web` is the website, with the same rights as the Mac app.
+Sign-in (Ticket 02, ADR 0017) is Google's:
 
-Every Audit Entry names the Account that acted; until Ticket 02 that is the database's own.
+| Address | What it does |
+|---|---|
+| `GET /signin` | Starts a Google sign-in (OpenID Connect, `openid email profile`, PKCE, state and nonce). |
+| `GET /auth/callback` | Google's answer. It opens the Account, creates one while the Sign-up Limit allows it, or adds the address to the Waitlist. A new website session is an HTTP-only, Secure, SameSite=Lax cookie for a rolling 30 days. |
+| `GET /signin?port=<p>&challenge=<sha256 hex>` | A desktop app's sign-in: after Google, the browser goes to `http://127.0.0.1:<p>/?code=tnc_…`, a one-time code (a minute, used once). |
+| `POST /v1/device/session` | `{code, verifier}`: the app trades the code, with the secret whose SHA-256 it sent, for a device session (`Authorization: Bearer tns_…`, the interface `desktop`). |
+| `POST /signout` | Ends that session only. |
+| `GET` / `PATCH /v1/me` | The signed-in Account, or a change of its display name. |
+| `GET` / `POST /v1/keys`, `DELETE /v1/keys/<id>` | The Account's Agent Keys (ADR 0018), for its own sessions only. A new key's secret (`tnk_…`) is in that one answer; only its SHA-256 is kept. |
+
+- The Directory of Accounts, sessions, the Sign-up Limit (1 until the website ships) and the Waitlist live in a second Durable Object, `Directory` (`tasknotes_core::directory`).
+- A session opens its own Account's database only. The website's cookie is the interface `web`, whatever the client sends; with it, a change and the feed socket must come from the website's own origin.
+- Configuration: `GOOGLE_CLIENT_ID` and `PUBLIC_ORIGIN` are variables and `GOOGLE_CLIENT_SECRET` a secret, set by the owner at deploy. The tests point `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL` and `GOOGLE_ISSUER` at a fake Google on the loopback address.
+
+`POST /mcp` is the remote MCP (ADR 0018): stateless Streamable HTTP with the local `tasknotes-mcp`'s own tools, schemas and envelopes, for protocol versions 2024-11-05 to 2026-07-28. Only an Agent Key opens it. Claude Code: `claude mcp add --transport http tasknotes <origin>/mcp --header "Authorization: Bearer tnk_…"`; claude.ai: a custom connector with the API key sent as `Authorization: Bearer`. A tool's change reaches the change feed like a command, and the first call through a key after a Restore answers `database_restored`.
+
+**The CLI and the stdio MCP with an Agent Key** are thin clients of the Account (ADR 0018). Each takes the key from `TASKNOTES_AGENT_KEY`, or else from the system keychain. It takes the Account's address from `TASKNOTES_URL`: `https://` only, or plain `http://` to the loopback address for tests.
+- On macOS, store the key with `security add-generic-password -s tasknotes -a agent-key -w`, which asks for it, so it never lands in the shell history. On Linux the Secret Service holds it: `secret-tool store --label="Tasknotes Agent Key" service tasknotes account agent-key`.
+- `tasknotes` keeps its commands and JSON output. It sends each command to `POST /cli` (an Agent Key only, always the interface `cli`), where the Account runs it on its own database.
+  - `export` writes the Account's export here, without Notes excluded from AI.
+  - `backup` points to the Account's own Snapshots.
+  - `access grant` and `access revoke` point to Agent Keys.
+- `tasknotes-mcp` passes each JSON-RPC message to `POST /mcp`. Neither program keeps a copy of the data.
+- Until the owner's data moves into the Account (Ticket 03), a data directory named with `--data-dir` or `TASKNOTES_DATA_DIR` still means the local database, and with no Agent Key both programs work locally as before (owner's decision, 2026-12-11).
+
+An Agent Key (`Authorization: Bearer tnk_…`) acts as the interface `mcp`, or `cli` when the request says `X-Tasknotes-Interface: cli`, never as the person's own window. It reaches its own Account only, and a revoked key is refused at once. Keys travel in that header only, never in an address.
+
+The API tests build the Worker with `--features dev-token`, which also takes a bearer token equal to `TASKNOTES_DEV_TOKEN` in a local `.dev.vars` (never committed) with any interface, to reach a fresh database per test. A normal build has no such code.
+
+Every Audit Entry names the Account that acted and, for an AI change, the Agent Key's name (schema v34).
+
+**Admin** at `/admin` is for the Operator only: the website session of the Account whose email is `OPERATOR_EMAIL`, a secret set at deploy and never in the repository. Anyone else, an Agent Key or a desktop session finds nothing (404).
+- It shows each Account's email, name, dates, storage and quota, the Waitlist, the Sign-up Limit, the Operator log and the Operator's own Agent Keys. It shows nobody's content: a test checks every answer for content fields.
+- Account Deletion shows what will be erased, and needs the Account's email typed. It then erases the Account's Durable Object and its R2 prefix (image bytes and Snapshots). The Operator log keeps counts only.
+- Its JSON is under `/admin/api/`.
+
+**`/privacy`** says in plain language what is kept, where, who can reach it and how to ask for deletion. The deletion contact is `OPERATOR_CONTACT`, also set at deploy. Every sign-in page links to it.
+
+**Quota:** each Account has 1 GB by default, counting its database and its images' bytes but not its Snapshots. A write that would pass the quota is refused with 507 `quota_exceeded` and a plain message; nothing stored is touched.
+
+**Rate limits** are answered with 429 `rate_limited` and `Retry-After`:
+- sign-ins started per address: `SIGN_IN_LIMIT` per 10 minutes, default 20;
+- signed-in requests per address: `REQUEST_LIMIT` a minute, default 1,200;
+- writes per Account: `WRITE_LIMIT` a minute, default 600;
+- AI requests per Account: `AI_LIMIT` a minute, default 300.
+
+The counts live in the memory of the Durable Object that keeps them, so they start again when Cloudflare restarts it.
 
 Rows, the feed, image bytes and Snapshots carry every Note, including those excluded from AI. Only `desktop` and `web` may read them. Image bytes and Snapshots go to an R2 bucket bound as `FILES`; in `wrangler dev` it is Miniflare's local bucket.
 
@@ -83,7 +127,7 @@ A panic inside the core answers `500 {"ok": false, "error": {"code": "internal"}
 Needs the `wasm32-unknown-unknown` Rust target, `worker-build` 0.9 (`cargo install worker-build --version 0.9.0`) and Node.js.
 
 ```bash
-cd crates/tasknotes-worker && npm install && npm test   # the API, in wrangler dev
+cd crates/tasknotes-worker && npm install && npm test   # the API, sign-in, MCP, Admin, limits, and the CLI and MCP suites as thin clients, in wrangler dev
 npm run bench                                          # the 5,000-Task numbers, in wrangler dev
 cd ../tasknotes-do-harness && npm install && npm test   # the core inside a Durable Object, compared with a file
 ```
