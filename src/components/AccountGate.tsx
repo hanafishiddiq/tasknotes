@@ -7,7 +7,8 @@ import {
 import SignInView from "./SignInView";
 
 /**
- * The window inside an Account (batch 6, Ticket 03): signed out it shows
+ * The window inside an Account (batch 6, Ticket 03): while macOS asks the
+ * person about the Keychain it says what it waits for, signed out it shows
  * the sign-in, while this Mac's copy is first built it says so, and then it
  * is the app. It keeps the account store the views read, from the shell's
  * answer and its events.
@@ -23,9 +24,11 @@ export default function AccountGate({ children }: { children: ReactNode }) {
       .then((next) => { if (live) accountStore.setState(next ?? null); })
       .catch(() => {})
       .finally(() => { if (live) setAsked(true); });
-    void refresh();
     const stop = listenForAccount((event) => {
       switch (event.kind) {
+        case "opened":
+          void refresh();
+          break;
         case "status":
           accountStore.setStatus(event.status);
           break;
@@ -51,6 +54,8 @@ export default function AccountGate({ children }: { children: ReactNode }) {
           break;
       }
     });
+    // Asked once the window listens: what changes after the answer is heard.
+    void stop.catch(() => {}).then(refresh);
     return () => {
       live = false;
       void stop.then((unlisten) => unlisten());
@@ -58,6 +63,20 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   }, []);
 
   if (!asked) return null;
+  if (state?.opening) {
+    return (
+      <main className="sign-in">
+        <div className="sign-in-card" role="status">
+          <LoaderCircle className="spin" size={18} aria-hidden="true" />
+          <p>Opening your Account…</p>
+          <p className="settings-hint">
+            If macOS asks to use your keychain, enter your Mac password and choose Always Allow.
+            Tasknotes keeps its sign-in there.
+          </p>
+        </div>
+      </main>
+    );
+  }
   if (state && !state.signedIn) return <SignInView canMove={state.canMove} />;
   if (state?.status?.loading && !appShown.current) {
     return (

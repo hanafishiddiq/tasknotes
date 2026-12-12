@@ -20,7 +20,7 @@ const ACCOUNT = {
 
 function state(fields: Partial<AccountState> = {}): AccountState {
   return {
-    signedIn: true, account: ACCOUNT, origin: "https://tasknotes.example",
+    opening: false, signedIn: true, account: ACCOUNT, origin: "https://tasknotes.example",
     status: { offline: false, loading: false, pending: 0 }, canMove: false, moved: null, ...fields,
   };
 }
@@ -72,6 +72,39 @@ describe("signing in", () => {
     expect(await screen.findByText(/Getting your Tasks and Notes/)).toBeInTheDocument();
     await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "status", status: { offline: false, loading: false, pending: 0 } }));
     expect(await screen.findByText("The app")).toBeInTheDocument();
+  });
+
+  it("says what it waits for while the Keychain asks, then shows the app", async () => {
+    let opening = true;
+    const heard: boolean[] = [];
+    call.mockImplementation(async (command) => {
+      if (command !== "account_state") return null;
+      // Asked only once the window listens, so "opened" is never missed.
+      heard.push((tauriEvents.handlers.get(ACCOUNT_EVENT)?.size ?? 0) > 0);
+      return opening ? state({ opening: true, signedIn: false, account: null, status: null }) : state();
+    });
+    render(<AccountGate><p>The app</p></AccountGate>);
+    const waiting = await screen.findByRole("status");
+    expect(waiting).toHaveTextContent("Opening your Account…");
+    expect(waiting).toHaveTextContent("choose Always Allow");
+    expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+    expect(screen.queryByText("The app")).toBeNull();
+
+    opening = false;
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "opened" }));
+    expect(await screen.findByText("The app")).toBeInTheDocument();
+    expect(heard).toEqual([true, true]);
+  });
+
+  it("goes to the sign-in when the Keychain holds no session for it", async () => {
+    let opening = true;
+    call.mockImplementation(async (command) => command === "account_state"
+      ? state({ opening, signedIn: false, account: null, status: null }) : null);
+    render(<AccountGate><p>The app</p></AccountGate>);
+    await screen.findByText("Opening your Account…");
+    opening = false;
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "opened" }));
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
   });
 
   it("goes back to the sign-in when the Account ends this Mac's session", async () => {
