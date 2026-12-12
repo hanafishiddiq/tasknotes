@@ -69,12 +69,15 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [x] `/to-spec` (2026-12-12): spec di file tiket 07, status ready-for-agent. 50 user story; aturannya hidup di core dan diuji di tiga titik yang Han setujui (core di file + Durable Object, client Mac in-process dengan jam palsu, jendela), plus satu uji ujung-ke-ujung lewat Worker lokal. Schema v35
   - [x] Dibangun (2026-12-12, branch `feat/batch6-07-offline-editing`): Mac menerima semua edit saat Offline (banner "Offline — your changes are sent when you're back" + jumlah yang menunggu); field yang sama diedit di dua tempat diputus jam, versi yang kalah jadi Overwritten Version di Settings › Overwritten (Bring back, Dismiss, Show dismissed, Undismiss). Schema v35 (`field_clocks`, `overwritten_versions`). Mac yang lewat 30 hari tetap mengirim perubahannya; sesudah Restore perubahan disimpan jadi Overwritten Version. Pending Change tahan restart dan sign-out. Approve/Decline Bulk Change mati saat Offline. Admin hanya melihat jumlah. Ikut diperbaiki: bug lama di mana memilih sort lagi, menautkan Note lagi, atau menampilkan Task di List lagi gagal di dalam command (upsert vs trigger feed)
   - [x] Draft PR #75 + `/code-review` (2026-12-12): 4 temuan nyata diperbaiki dengan tes. (1) Claude/CLI yang mengaku "simpan sebagai Overwritten" bisa menulis menimpa hasil Restore; sekarang tetap ditolak `database_restored`. (2) Bring back judul/status/teks Note belum tercatat di riwayat (Audit Entry); sekarang tercatat. (3) Gambar yang menunggu saat ada Restore membuat Mac membangun ulang tanpa henti dan menahan semua perubahan di belakangnya; sekarang gambar tetap ditambahkan (tidak bisa bentrok). (4) Perubahan yang hanya mengubah tag sebelum Restore hilang tanpa jejak; sekarang disimpan utuh sebagai Overwritten Version. Semua suite hijau lokal
-  - [ ] 🔒 Merge, deploy, build install ("ya" Han)
+  - [x] PR #75 di-merge ke `main` (`a03a047`, "ya" Han 2026-12-12, CI PR hijau 16/16)
+  - [ ] 🔒 Deploy Worker dan build install Mac, berurutan langsung ("ya" Han). Diuji 2026-12-12 dengan core app terpasang (`1c81466`) dan core baru, data sintetis: sesudah deploy, app lama menolak feed baru (`Unknown table "field_clocks"`), jadi berhenti menerima perubahan dan tampil Offline sampai app baru dipasang; perubahannya yang belum terkirim tetap sampai ke Akun. App baru membuka copy lama, mengejar feed, dan semua tabel sama dengan Akun. App baru di depan Worker lama juga tidak bisa membangun ulang copy. Urutan: build app dulu (belum dipasang), tutup app, deploy, langsung pasang
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
 
-- 🔒 Tiket 07: "ya" untuk merge PR #75 ke `main`, lalu deploy Worker (schema v35, tidak bisa di-rollback ke Worker lama, hanya maju), lalu build install Mac. Selama belum, edit saat Offline belum aktif di app Han
+- [ ] 🔒 "ya" untuk deploy Worker dan pasang app Mac baru (Tiket 07)
+  - Cara: balas "ya, deploy dan pasang" di chat; dikerjakan agen. Sesudah deploy, Worker lama menolak schema v35, jadi perbaikan hanya bisa maju
+  - Menahan: Tiket 07: edit saat Offline (keputusan Han 2026-12-11)
 
 
 ## Riwayat sesi
