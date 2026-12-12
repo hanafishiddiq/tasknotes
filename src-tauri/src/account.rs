@@ -42,13 +42,29 @@ pub struct Desk<R: Runtime = Wry> {
     place: Place,
     origin: String,
     secrets: Box<dyn Secrets>,
-    signed: RwLock<Option<Arc<Signed>>>,
-    /// Until [`open`] knows whether this Mac is signed in.
-    opening: AtomicBool,
+    signed: RwLock<SignedIn>,
     /// The sign-in under way can be cancelled.
     signing_in: Mutex<Option<Arc<AtomicBool>>>,
     /// The move read and waiting for the person's go-ahead.
     prepared: Mutex<Option<Prepared>>,
+}
+
+/// Whether this Mac is signed in.
+enum SignedIn {
+    /// Not known until [`open`] is done.
+    Opening,
+    No,
+    To(Arc<Signed>),
+}
+
+impl SignedIn {
+    /// Signs out, and hands back the Account that was signed in to.
+    fn end(&mut self) -> Option<Arc<Signed>> {
+        match std::mem::replace(self, Self::No) {
+            Self::To(signed) => Some(signed),
+            Self::Opening | Self::No => None,
+        }
+    }
 }
 
 /// One signed-in Account.
@@ -96,8 +112,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, data_dir: &std::path::Path, secrets:
         place: Place::new(data_dir),
         origin: origin(),
         secrets,
-        signed: RwLock::new(None),
-        opening: AtomicBool::new(true),
+        signed: RwLock::new(SignedIn::Opening),
         signing_in: Mutex::new(None),
         prepared: Mutex::new(None),
     });
@@ -113,18 +128,27 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, data_dir: &std::path::Path, secrets:
 
 impl<R: Runtime> Desk<R> {
     fn open_saved(&self) {
+        let mut signed = SignedIn::No;
         if let Some((saved, token)) = self.place.signed_in(self.secrets.as_ref()) {
             match self.start(saved, &token) {
-                Ok(signed) => *self.signed.write().expect("account") = Some(signed),
+                Ok(opened) => signed = SignedIn::To(opened),
                 Err(error) => eprintln!("Tasknotes could not open this Mac's copy: {error}"),
             }
         }
-        self.opening.store(false, Ordering::SeqCst);
+        *self.signed.write().expect("account") = signed;
     }
 
     /// Whether it is not known yet if this Mac is signed in.
     pub fn opening(&self) -> bool {
-        self.opening.load(Ordering::SeqCst)
+        matches!(*self.signed.read().expect("account"), SignedIn::Opening)
+    }
+
+    /// Signing in or out waits until it is known what there is to replace.
+    fn opened(&self) -> Result<(), String> {
+        if self.opening() {
+            return Err(OPENING.into());
+        }
+        Ok(())
     }
 
     fn start(&self, saved: Saved, token: &str) -> Result<Arc<Signed>, String> {
@@ -149,13 +173,11 @@ impl<R: Runtime> Desk<R> {
 
     /// The signed-in Account, or why there is none.
     pub fn signed(&self) -> Result<Arc<Signed>, String> {
-        // Read first: once it is false, `signed` is already what it will be.
-        let opening = self.opening();
-        self.signed
-            .read()
-            .expect("account")
-            .clone()
-            .ok_or_else(|| if opening { OPENING } else { SIGNED_OUT }.to_owned())
+        match &*self.signed.read().expect("account") {
+            SignedIn::To(signed) => Ok(Arc::clone(signed)),
+            SignedIn::Opening => Err(OPENING.into()),
+            SignedIn::No => Err(SIGNED_OUT.into()),
+        }
     }
 
     /// Reads from the Device Copy.
@@ -177,12 +199,15 @@ impl<R: Runtime> Desk<R> {
     }
 
     pub fn state(&self) -> AccountState {
-        let opening = self.opening();
-        let signed = self.signed().ok();
+        let (opening, signed) = match &*self.signed.read().expect("account") {
+            SignedIn::Opening => (true, None),
+            SignedIn::No => (false, None),
+            SignedIn::To(signed) => (false, Some(Arc::clone(signed))),
+        };
         let old = self.place.before_accounts();
         let moved = moving::moved(&old);
         AccountState {
-            opening: opening && signed.is_none(),
+            opening,
             signed_in: signed.is_some(),
             account: signed.as_ref().map(|s| s.saved.account.clone()),
             origin: self.origin.clone(),
@@ -193,9 +218,7 @@ impl<R: Runtime> Desk<R> {
     }
 
     fn sign_in(&self) -> Result<AccountState, String> {
-        if self.opening() {
-            return Err(OPENING.into());
-        }
+        self.opened()?;
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(earlier) = self
             .signing_in
@@ -219,19 +242,20 @@ impl<R: Runtime> Desk<R> {
         self.place
             .sign_in(&saved, &session.token, self.secrets.as_ref())?;
         let signed = self.start(saved, &session.token)?;
-        if let Some(previous) = self.signed.write().expect("account").replace(signed) {
+        let mut kept = self.signed.write().expect("account");
+        if let Some(previous) = kept.end() {
             close_later(previous);
         }
+        *kept = SignedIn::To(signed);
+        drop(kept);
         Ok(self.state())
     }
 
     /// Ends the session online when it can, then forgets it here with the
     /// copy. The window has said what goes (unsent changes) first.
     fn sign_out(&self) -> Result<AccountState, String> {
-        if self.opening() {
-            return Err(OPENING.into());
-        }
-        let signed = self.signed.write().expect("account").take();
+        self.opened()?;
+        let signed = self.signed.write().expect("account").end();
         if let Some(signed) = signed {
             if let Err(error) = signed.online.sign_out() {
                 eprintln!("Tasknotes could not end the session online: {error}");
@@ -245,7 +269,7 @@ impl<R: Runtime> Desk<R> {
     /// Called when the Account said the session ended (signed out
     /// elsewhere, Account Deletion): the copy stays for a sign-in again.
     fn session_ended(&self) {
-        if let Some(signed) = self.signed.write().expect("account").take() {
+        if let Some(signed) = self.signed.write().expect("account").end() {
             close_later(signed);
         }
         let _ = self.secrets.remove();

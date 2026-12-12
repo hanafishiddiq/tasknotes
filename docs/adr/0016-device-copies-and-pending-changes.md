@@ -71,6 +71,7 @@ Ticket 01, 2026-12-10: the server half, in `tasknotes-core` (`src/commands.rs`, 
   - A refused change makes the window read again, so it stops showing it. A rebuild's dropped changes are named in a notice that survives the window's reload.
   - The window reaches the shell through one transport (`src/lib/transport.ts`). Its capabilities (Pomodoro, sound, menu bar, Quick Capture, window placement) are all yes on the desktop.
   - The CLI and `tasknotes-mcp` reach only the Account. The local data directory, `ai_access` and `access grant` are retired (ADR 0018).
+  - **Opening (2026-12-12).** The Account opens on a thread of its own, never the main one: macOS may ask the person before it hands over the device session, and WebKit cannot start the page while the main thread waits. Until the shell sends `opened`, `account_state` answers `opening` and the window says what it waits for.
 
 - **The owner's decision on editing while Offline (2026-12-11).** Editing will be taken while Offline too. When the same item changed elsewhere, the version edited last by the clock wins, and the other is kept in a section of its own (likely in Settings). This answers "Offline writes later" above; it is built in batch 6 Ticket 07 (ADR 0021).
 

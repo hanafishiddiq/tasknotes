@@ -4,6 +4,7 @@ import {
   accountApi, accountStore, changeNoticeText, listenForAccount, overwrittenText, refusalText,
   useAccount,
 } from "../lib/account-api";
+import { listenForQuit } from "../lib/quit";
 import SignInView from "./SignInView";
 
 /**
@@ -62,32 +63,56 @@ export default function AccountGate({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  if (!asked) return null;
-  if (state?.opening) {
-    return (
-      <main className="sign-in">
-        <div className="sign-in-card" role="status">
-          <LoaderCircle className="spin" size={18} aria-hidden="true" />
-          <p>Opening your Account…</p>
-          <p className="settings-hint">
-            If macOS asks to use your keychain, enter your Mac password and choose Always Allow.
-            Tasknotes keeps its sign-in there.
-          </p>
-        </div>
-      </main>
-    );
-  }
-  if (state && !state.signedIn) return <SignInView canMove={state.canMove} />;
+  if (!asked) return <BeforeApp />;
+  if (state?.opening) return <BeforeApp><Opening /></BeforeApp>;
+  if (state && !state.signedIn) return <BeforeApp><SignInView canMove={state.canMove} /></BeforeApp>;
   if (state?.status?.loading && !appShown.current) {
-    return (
-      <main className="sign-in">
-        <div className="sign-in-card" role="status">
-          <LoaderCircle className="spin" size={18} aria-hidden="true" />
-          <p>Getting your Tasks and Notes from your Account…</p>
-        </div>
-      </main>
-    );
+    return <BeforeApp><Waiting>Getting your Tasks and Notes from your Account…</Waiting></BeforeApp>;
   }
   appShown.current = true;
   return children;
+}
+
+/**
+ * What the window holds while the app is not in it. The app answers a quit
+ * once its Notes are saved; here there is nothing to save, so quitting goes
+ * ahead at once instead of waiting out the shell's timeout.
+ */
+function BeforeApp({ children }: { children?: ReactNode }) {
+  useEffect(() => {
+    const stop = listenForQuit(() => {});
+    return () => void stop.then((unlisten) => unlisten());
+  }, []);
+  return children;
+}
+
+function Waiting({ children, hint }: { children: ReactNode; hint?: ReactNode }) {
+  return (
+    <main className="sign-in">
+      <div className="sign-in-card" role="status">
+        <LoaderCircle className="spin" size={18} aria-hidden="true" />
+        <p>{children}</p>
+        {hint && <p className="settings-hint">{hint}</p>}
+      </div>
+    </main>
+  );
+}
+
+/** Opening takes a moment; only one that lasts is macOS asking the person. */
+const KEYCHAIN_HINT_MS = 1500;
+
+function Opening() {
+  const [lasting, setLasting] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLasting(true), KEYCHAIN_HINT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <Waiting
+      hint={lasting && "If macOS asks to use your keychain, enter your Mac password and choose "
+        + "Always Allow. Tasknotes keeps its sign-in there."}
+    >
+      Opening your Account…
+    </Waiting>
+  );
 }

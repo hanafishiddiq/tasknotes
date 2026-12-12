@@ -80,6 +80,9 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 
 ## Perlu Han lakukan
 
+- [ ] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
+  - Cara: balas "ya, merge" di chat; dikerjakan agen. Belum memasang apa pun; ikut di build install berikutnya
+  - Menahan: Jendela putih sesudah pasang versi baru
 - [x] 🔒 "ya" untuk deploy Worker dan pasang app Mac baru (Tiket 07)
   - Cara: balas "ya, deploy dan pasang" di chat; dikerjakan agen. Sesudah deploy, Worker lama menolak schema v35, jadi perbaikan hanya bisa maju
   - Menahan: Tiket 07: edit saat Offline (keputusan Han 2026-12-11)

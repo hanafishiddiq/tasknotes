@@ -6,6 +6,7 @@ import AccountGate from "./components/AccountGate";
 import AccountNotices from "./components/AccountNotices";
 import AccountSettings from "./components/AccountSettings";
 import { ACCOUNT_EVENT, RESTORE_RELOAD_WAIT_MS, accountStore, type AccountState } from "./lib/account-api";
+import { QUIT_REQUESTED } from "./lib/quit";
 import { tauriEvents } from "./test/tauri-events";
 
 // Batch 6, Ticket 03: the Mac app inside an Account. The shell is faked at
@@ -86,7 +87,9 @@ describe("signing in", () => {
     render(<AccountGate><p>The app</p></AccountGate>);
     const waiting = await screen.findByRole("status");
     expect(waiting).toHaveTextContent("Opening your Account…");
-    expect(waiting).toHaveTextContent("choose Always Allow");
+    // Only a wait that lasts is macOS asking.
+    expect(waiting).not.toHaveTextContent("Always Allow");
+    await waitFor(() => expect(waiting).toHaveTextContent("choose Always Allow"), { timeout: 3000 });
     expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
     expect(screen.queryByText("The app")).toBeNull();
 
@@ -94,6 +97,22 @@ describe("signing in", () => {
     await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "opened" }));
     expect(await screen.findByText("The app")).toBeInTheDocument();
     expect(heard).toEqual([true, true]);
+  });
+
+  it("quits at once while the app is not in the window, and leaves the answer to the app once it is", async () => {
+    let opening = true;
+    call.mockImplementation(async (command) => command === "account_state"
+      ? (opening ? state({ opening, signedIn: false, account: null, status: null }) : state()) : null);
+    render(<AccountGate><p>The app</p></AccountGate>);
+    await screen.findByText("Opening your Account…");
+    await act(() => tauriEvents.emit(QUIT_REQUESTED, 1));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("quit_ready", { ticket: 1, proceed: true }));
+
+    opening = false;
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "opened" }));
+    await screen.findByText("The app");
+    await act(() => tauriEvents.emit(QUIT_REQUESTED, 2));
+    expect(call).not.toHaveBeenCalledWith("quit_ready", { ticket: 2, proceed: true });
   });
 
   it("goes to the sign-in when the Keychain holds no session for it", async () => {
