@@ -75,12 +75,13 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [ ] Jendela putih sesudah pasang versi baru
     - [x] Penyebab (2026-12-12): app membaca Keychain di thread utama saat start. macOS menahan jawabannya sampai Han mengklik dialog (tiap install, karena signature ad-hoc berubah), WebKit tidak bisa menyalakan halaman selama itu, prosesnya mati, lalu "no current item to reload". Log kejadian asli dan uji dengan Keychain palsu menunjukkan jejak yang sama
     - [x] Perbaikan (Draft PR #76, branch `fix/keychain-wait-at-start`): Akun dibuka di thread sendiri; selama menunggu, jendela bilang "Opening your Account…" dan menyuruh memilih Always Allow. Dibuktikan di app debug: jendela hidup selama menunggu dan pulih walau proses halamannya dimatikan. `/code-review`: tanpa pelanggaran; ⌘Q saat menunggu kini langsung keluar (tadinya 15 detik). Dialog Keychain-nya sendiri tetap muncul tiap install
-    - [ ] Merge ke `main` ("ya" Han); ikut terpasang di build install berikutnya
+    - [x] PR #76 di-merge ke `main` (`340e185`, "ya" Han 2026-12-12, CI hijau 16/16). Ikut diperbaiki: tes jam miring yang kadang merah di CI karena tidak menunggu jawaban yang mengukur jam; kode app-nya benar
+    - [ ] Terpasang lewat build install berikutnya, lalu dicek dengan dialog Keychain asli
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
 
-- [ ] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
+- [x] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
   - Cara: balas "ya, merge" di chat; dikerjakan agen. Belum memasang apa pun; ikut di build install berikutnya
   - Menahan: Jendela putih sesudah pasang versi baru
 - [x] 🔒 "ya" untuk deploy Worker dan pasang app Mac baru (Tiket 07)
