@@ -139,6 +139,8 @@ pub enum TaskError {
     LinkNotFound,
     #[error("Subtask not found")]
     SubtaskNotFound,
+    #[error("This Overwritten Version was not found")]
+    OverwrittenNotFound,
     #[error("A subtask needs some text")]
     EmptySubtask,
     #[error("A subtask must be 10,000 characters or fewer")]
@@ -321,7 +323,9 @@ impl TaskError {
             | InvalidAuditCursor
             | InvalidListCursor => "invalid_cursor",
             NotFound | ListNotFound | NoteNotFound | NoteFolderNotFound | LinkNotFound
-            | SubtaskNotFound | TaskImageNotFound | BulkRequestNotFound => "not_found",
+            | SubtaskNotFound | TaskImageNotFound | BulkRequestNotFound | OverwrittenNotFound => {
+                "not_found"
+            }
             TaskImageElsewhere => "image_elsewhere",
             AccountNotEmpty => "account_not_empty",
             InvalidAccountId | InvalidAgentKey => "invalid_input",
@@ -1042,7 +1046,7 @@ const WONT_DO_FROM_COLUMN: usize = 15;
 pub(crate) const COLUMN_COUNT: usize = 16;
 
 /// The database schema this core reads and writes.
-pub const SCHEMA_VERSION: i64 = 34;
+pub const SCHEMA_VERSION: i64 = 35;
 
 /// How long a write waits for another process (the CLI, MCP) holding the database lock.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1352,6 +1356,11 @@ pub(crate) fn migrate_to(connection: &mut Connection, target: i64) -> Result<(),
     if version < 34 && 34 <= target {
         let migration = connection.transaction()?;
         crate::audit::migrate_v34(&migration)?;
+        migration.commit()?;
+    }
+    if version < 35 && 35 <= target {
+        let migration = connection.transaction()?;
+        crate::overwritten::migrate_v35(&migration)?;
         migration.commit()?;
     }
     Ok(())

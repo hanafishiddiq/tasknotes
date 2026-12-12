@@ -55,6 +55,33 @@ fn signing_out_forgets_the_session_and_the_copy_but_never_the_old_data() {
 }
 
 #[test]
+fn signing_out_keeps_a_copy_that_holds_unsent_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let place = Place::new(root.path());
+    let secrets = InMemory::default();
+    place
+        .sign_in(&saved("acct_1"), "tns_synthetic", &secrets)
+        .unwrap();
+    let copy = DeviceCopy::open(&place.copy_path("acct_1"), "acct_1").unwrap();
+    copy.begin_rebuild(false).unwrap();
+    copy.finish_rebuild(0).unwrap();
+    copy.apply_local(
+        "create_task",
+        serde_json::json!({"title": "Typed offline", "description": ""}),
+    )
+    .unwrap();
+    drop(copy);
+    place.sign_out(&secrets).unwrap();
+    assert!(place.signed_in(&secrets).is_none());
+    // Signed in again to the same Account, the change is still there to send.
+    place
+        .sign_in(&saved("acct_1"), "tns_synthetic", &secrets)
+        .unwrap();
+    let copy = DeviceCopy::open(&place.copy_path("acct_1"), "acct_1").unwrap();
+    assert_eq!(copy.pending().unwrap().len(), 1);
+}
+
+#[test]
 fn a_session_missing_from_the_keychain_is_signed_out() {
     let root = tempfile::tempdir().unwrap();
     let place = Place::new(root.path());

@@ -60,14 +60,21 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04–06
-- [ ] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
+- [x] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
   - [x] Dibangun (2026-12-11, branch `feat/batch6-08-snapshots-in-settings`): Settings menampilkan Snapshot Akun (terbaru dulu, jenis, waktu, ukuran; Pre-restore ditandai tidak pernah dihapus otomatis), "Take a Snapshot now", restore yang bertanya dulu dan menyebut apa yang tetap disimpan; jendela reload setelah copy Mac ini dibangun ulang lalu kembali ke Settings. Snapshot schema lama (v33) dibawa maju lewat migrasi yang sama dengan Backup file, dibuktikan dengan fixture asli dari kode v33
   - [x] Draft PR #74 + `/code-review` (2026-12-11): tidak ada pelanggaran aturan; 5 temuan diperbaiki dengan tes. Durable Object sementara untuk Snapshot lama tidak pernah menyimpan data Akun (transaksinya selalu dibatalkan); urutan tabel di Snapshot tidak lagi membuat restore ditolak; tes menjaga tiap migrasi berhenti di schema yang diminta; ukuran Snapshot ikut di jawaban; jendela tetap reload 20 detik sesudah restore walau Mac sedang offline. Semua suite hijau lokal kecuali satu tes jendela pencarian yang lolos 3/3 saat dijalankan sendiri dan tidak disentuh branch ini
-  - [ ] 🔒 Merge dan deploy ("ya" Han)
-- [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11; spec dulu lewat `/grill-with-docs`)
+  - [x] PR #74 di-merge ke `main` (`57d12d9`, "ya" Han 2026-12-11, CI hijau) dan di-deploy (versi Worker `526ffe03`, "ya" Han; rollback ke `e05bdb62`). Dicek live: `/privacy` 200, `/signin` → Google, `/admin` dan Snapshot tanpa sesi 401, Akun Han terbaca lewat MCP. Bagian Settings baru tampil di app Mac sesudah build install berikutnya, dan di website lewat Tiket 04
+- [ ] Tiket 07: edit saat Offline (keputusan Han 2026-12-11)
+  - [x] `/grill-with-docs` selesai (2026-12-11, 3 ronde, Han "ya semua"): per field, yang diedit terakhir menurut jam menang, versi lain jadi Overwritten Version di Settings dan disimpan sampai di-dismiss. Private selalu menang; CLI/MCP tetap pakai cek revisi; tag digabung; tidak ada edit yang dibuang tanpa jalan kembali. Dicatat di ADR 0021, glosarium, dan file tiket
+  - [x] `/to-spec` (2026-12-12): spec di file tiket 07, status ready-for-agent. 50 user story; aturannya hidup di core dan diuji di tiga titik yang Han setujui (core di file + Durable Object, client Mac in-process dengan jam palsu, jendela), plus satu uji ujung-ke-ujung lewat Worker lokal. Schema v35
+  - [x] Dibangun (2026-12-12, branch `feat/batch6-07-offline-editing`): Mac menerima semua edit saat Offline (banner "Offline — your changes are sent when you're back" + jumlah yang menunggu); field yang sama diedit di dua tempat diputus jam, versi yang kalah jadi Overwritten Version di Settings › Overwritten (Bring back, Dismiss, Show dismissed, Undismiss). Schema v35 (`field_clocks`, `overwritten_versions`). Mac yang lewat 30 hari tetap mengirim perubahannya; sesudah Restore perubahan disimpan jadi Overwritten Version. Pending Change tahan restart dan sign-out. Approve/Decline Bulk Change mati saat Offline. Admin hanya melihat jumlah. Ikut diperbaiki: bug lama di mana memilih sort lagi, menautkan Note lagi, atau menampilkan Task di List lagi gagal di dalam command (upsert vs trigger feed)
+  - [x] Draft PR #75 + `/code-review` (2026-12-12): 4 temuan nyata diperbaiki dengan tes. (1) Claude/CLI yang mengaku "simpan sebagai Overwritten" bisa menulis menimpa hasil Restore; sekarang tetap ditolak `database_restored`. (2) Bring back judul/status/teks Note belum tercatat di riwayat (Audit Entry); sekarang tercatat. (3) Gambar yang menunggu saat ada Restore membuat Mac membangun ulang tanpa henti dan menahan semua perubahan di belakangnya; sekarang gambar tetap ditambahkan (tidak bisa bentrok). (4) Perubahan yang hanya mengubah tag sebelum Restore hilang tanpa jejak; sekarang disimpan utuh sebagai Overwritten Version. Semua suite hijau lokal
+  - [ ] 🔒 Merge, deploy, build install ("ya" Han)
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
+
+- 🔒 Tiket 07: "ya" untuk merge PR #75 ke `main`, lalu deploy Worker (schema v35, tidak bisa di-rollback ke Worker lama, hanya maju), lalu build install Mac. Selama belum, edit saat Offline belum aktif di app Han
 
 
 ## Riwayat sesi
@@ -75,3 +82,4 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - 2026-12-09 · 53bb3154
 - 2026-12-09 · 97e95a1d
 - 2026-12-11 · 94ade3fe
+- 2026-12-12 · 074a97f6

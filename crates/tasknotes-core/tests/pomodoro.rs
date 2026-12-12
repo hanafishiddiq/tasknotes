@@ -499,7 +499,7 @@ fn a_v23_database_keeps_its_sessions_and_learns_ended_early() {
         // Back to v23, as batch 2 left it, with one session of each kind.
         let db = sql(&path).unwrap();
         db.execute_batch(
-            &format!("DROP TABLE pomodoro_sessions;
+            &format!("{BEFORE_V35} DROP TABLE pomodoro_sessions;
              CREATE TABLE pomodoro_sessions (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
@@ -579,7 +579,7 @@ fn a_v22_database_keeps_its_sessions_without_an_offset_or_stop_time() {
         // Back to v22, as Ticket 02 left it, with one session of each kind.
         let db = sql(&path).unwrap();
         db.execute_batch(&format!(
-            "ALTER TABLE pomodoro_sessions DROP COLUMN stopped_after_seconds;
+            "{BEFORE_V35} ALTER TABLE pomodoro_sessions DROP COLUMN stopped_after_seconds;
              ALTER TABLE pomodoro_sessions DROP COLUMN utc_offset_seconds;
              {BEFORE_V29} PRAGMA user_version = 22;"
         ))
@@ -632,7 +632,7 @@ fn a_v19_database_gains_the_session_table_and_keeps_its_tasks() {
         // it: no Custom Order (v20), no nested Lists (v21), no sessions (v22).
         let db = sql(&path).unwrap();
         db.execute_batch(&format!(
-            "DROP TABLE pomodoro_sessions;
+            "{BEFORE_V35} DROP TABLE pomodoro_sessions;
              DROP INDEX lists_parent; DROP INDEX lists_manual_order;
              DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
              CREATE UNIQUE INDEX lists_active_name ON lists(name COLLATE NOCASE)

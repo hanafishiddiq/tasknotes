@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import type { Task } from "./lib/task-api";
 import { approvalApi, type PendingBulkRequest } from "./lib/approval-api";
+import { accountStore } from "./lib/account-api";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
@@ -130,6 +131,25 @@ describe("Waiting for approval", () => {
     expect(within(item).getByText(/Something changed since this was asked/)).toBeInTheDocument();
     expect(within(item).getByRole("button", { name: /^Approve/ })).toBeDisabled();
     expect(within(item).getByRole("button", { name: /^Decline/ })).toBeEnabled();
+  });
+
+  it("turns Approve and Decline off while Offline, saying why", async () => {
+    pending = [request("req-4")];
+    accountStore.setState({
+      signedIn: true, account: null, origin: "https://tasknotes.example",
+      status: { offline: true, loading: false, pending: 0 }, canMove: false, moved: null,
+    });
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      const view = await openApprovals(user);
+      const item = await within(view).findByRole("listitem", { name: "Move 2 Tasks to Removed" });
+      expect(within(item).getByText(/Approve and Decline need Tasknotes online/)).toBeInTheDocument();
+      expect(within(item).getByRole("button", { name: /^Approve/ })).toBeDisabled();
+      expect(within(item).getByRole("button", { name: /^Decline/ })).toBeDisabled();
+    } finally {
+      accountStore.setState(null);
+    }
   });
 
   it("keeps saying why an approval was refused after the list asks again", async () => {

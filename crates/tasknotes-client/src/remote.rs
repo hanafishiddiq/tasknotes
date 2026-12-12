@@ -51,9 +51,12 @@ pub enum FeedMessage {
     Entry(FeedEntry),
     /// Everything up to this sequence has been sent.
     CaughtUp(i64),
-    /// What the copy lacks is no longer kept, or the Account was restored:
-    /// rebuild it.
-    Resync(i64),
+    /// What the copy lacks is no longer kept, or the Account was restored
+    /// (`restored`): rebuild it.
+    Resync {
+        last_seq: i64,
+        restored: bool,
+    },
     /// Nothing arrived for a moment; the socket is still open.
     Idle,
 }
@@ -317,8 +320,14 @@ struct SocketFeed {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Wire {
     Entry(FeedEntry),
-    CaughtUp { last_seq: i64 },
-    Resync { last_seq: i64 },
+    CaughtUp {
+        last_seq: i64,
+    },
+    Resync {
+        last_seq: i64,
+        #[serde(default)]
+        restored: bool,
+    },
 }
 
 impl Feed for SocketFeed {
@@ -334,7 +343,9 @@ impl Feed for SocketFeed {
                                 Ok(Wire::CaughtUp { last_seq }) => {
                                     Ok(FeedMessage::CaughtUp(last_seq))
                                 }
-                                Ok(Wire::Resync { last_seq }) => Ok(FeedMessage::Resync(last_seq)),
+                                Ok(Wire::Resync { last_seq, restored }) => {
+                                    Ok(FeedMessage::Resync { last_seq, restored })
+                                }
                                 Err(e) => Err(RemoteError::Unreachable(e.to_string())),
                             };
                         }

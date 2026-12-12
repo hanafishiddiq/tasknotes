@@ -152,11 +152,15 @@ The copy of an Account's data (and the Shared Lists it belongs to) that each sig
 _Avoid_: Cache (in UI text), Replica, Offline copy, Local database.
 
 **Pending Change**:
-A change already shown from the Device Copy that the Account's database online has not yet confirmed. Confirmed, it stays; refused (a revision conflict or a permission), it is taken back and the person is told.
+A change already shown from the Device Copy that the Account's database online has not yet confirmed. Confirmed, it stays, decided field by field against edits made elsewhere meanwhile (ADR 0021); refused (a permission or a limit), it is taken back and the person is told. It stays on the device across a restart and a sign-out until it is sent.
 _Avoid_: Unsaved (that is an edit not yet submitted), Queued, Draft.
 
+**Overwritten Version**:
+The value a field held from one writer (a device, an Agent Key or a Member) that a later edit of the same field replaced, when the two edits did not see each other: the edit made last by the clock wins, and the other is kept here. Kept until the person dismisses it, which hides it and can be undone; bringing one back is a new edit made now.
+_Avoid_: Conflict (that is a refused change), Lost edit, Losing version.
+
 **Offline**:
-A device that has lost its connection for longer than a short grace (about 30 seconds). It keeps showing its Device Copy, read only, except that a Task added through Quick Capture and a finished Pomodoro Session are still taken; it sends its Pending Changes once it is back.
+A device that has lost its connection for longer than a short grace (about 30 seconds). It keeps showing its Device Copy and takes every edit as a Pending Change, under the banner "Offline — your changes are sent when you're back" with how many wait; only approving or declining a Bulk Change waits for it to be back (ADR 0021). It sends its Pending Changes once it is back.
 
 **Agent Key**:
 A secret an Account creates in Settings for one AI agent or the CLI, shown once, named, revocable, with its last use shown. Every AI request names one; it replaces the local grant of the CLI and MCP (ADR 0018).

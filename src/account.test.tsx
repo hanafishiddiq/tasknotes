@@ -87,30 +87,56 @@ describe("signing in", () => {
 });
 
 describe("the Account's notices in the Task view", () => {
-  it("says Offline, read only past the grace, and a refused change like a conflict", async () => {
+  it("says Offline with what waits past the grace, and a refused change like a conflict", async () => {
     call.mockImplementation(async (command) => (command === "account_state" ? state() : null));
     render(<AccountGate><AccountNotices onOpenSettings={() => {}} /></AccountGate>);
     await waitFor(() => expect(accountStore.get().state).not.toBeNull());
-    expect(screen.queryByRole("status", { name: "Offline, read only" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Offline" })).toBeNull();
 
     await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "status", status: { offline: true, loading: false, pending: 2 } }));
-    expect(screen.getByRole("status", { name: "Offline, read only" })).toHaveTextContent(/Quick Capture and Pomodoro still work/);
+    expect(screen.getByRole("status", { name: "Offline" })).toHaveTextContent(
+      "Offline — your changes are sent when you're back. 2 waiting.");
 
     await act(() => tauriEvents.emit(ACCOUNT_EVENT, {
-      kind: "refused", command: "update_task", code: "revision_conflict",
-      message: "This item was changed somewhere else.",
+      kind: "refused", command: "move_list", code: "invalid_input",
+      message: "A List can't be moved into itself or a List inside it",
     }));
     const refused = screen.getByRole("alert");
-    expect(refused).toHaveTextContent("A change to a Task could not be kept: This item was changed somewhere else.");
+    expect(refused).toHaveTextContent("A change could not be kept: A List can't be moved into itself");
     await userEvent.click(within(refused).getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("alert")).toBeNull();
-
-    await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "dropped", commands: ["create_task", "update_note"] }));
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      /2 changes made on this Mac could not be kept.*: Adding a Task; A change to a Note\./);
   });
 
-  it("keeps the dropped changes' notice over the reload a rebuilt copy brings", async () => {
+  it("tells once what a change of this Mac's met: overwritten, kept in Removed, renamed", async () => {
+    call.mockImplementation(async (command) => (command === "account_state" ? state() : null));
+    render(<AccountGate><AccountNotices onOpenSettings={() => {}} /></AccountGate>);
+    await waitFor(() => expect(accountStore.get().state).not.toBeNull());
+
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "overwritten", count: 1 }));
+    expect(screen.getByRole("alert")).toHaveTextContent("1 edit was overwritten — see Settings › Overwritten.");
+    await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Dismiss" }));
+
+    // An Overwritten notice from a change is counted, not told again.
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, {
+      kind: "notice", notice: { notice: "overwritten", kind: "task", id: "t1", field: "title" },
+    }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, {
+      kind: "notice", notice: { notice: "kept_in_removed", kind: "task", id: "t1" },
+    }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Your change went into a Task that was moved to Removed elsewhere; it stays in Removed with your change.");
+    await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Dismiss" }));
+
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, {
+      kind: "notice", notice: { notice: "renamed", kind: "list", id: "l1", name: "Work 2" },
+    }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "A List with that name was added elsewhere, so yours is called “Work 2”.");
+  });
+
+  it("keeps the overwritten notice over the reload a rebuilt copy brings", async () => {
     const reload = vi.fn();
     const location = window.location;
     Object.defineProperty(window, "location", { configurable: true, value: { ...location, reload } });
@@ -118,14 +144,14 @@ describe("the Account's notices in the Task view", () => {
       call.mockImplementation(async (command) => (command === "account_state" ? state() : null));
       render(<AccountGate><p>The app</p></AccountGate>);
       await screen.findByText("The app");
-      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "dropped", commands: ["update_task"] }));
+      await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "overwritten", count: 2 }));
       await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "rebuilt" }));
       expect(reload).toHaveBeenCalled();
       // The window the reload brings starts with the notice.
       vi.resetModules();
       const fresh = await import("./lib/account-api");
       expect(fresh.accountStore.get().notices.map((n) => n.text)).toEqual([
-        expect.stringMatching(/^A change made on this Mac could not be kept.*: A change to a Task\.$/),
+        "2 edits were overwritten — see Settings › Overwritten.",
       ]);
       // Once only.
       vi.resetModules();
@@ -232,6 +258,8 @@ describe("the Account in Settings", () => {
     accountStore.setState(state({ status: { offline: false, loading: false, pending: 3 } }));
     call.mockImplementation(async (command, args) => {
       if (command === "list_agent_keys") return [];
+      if (command === "list_overwritten") return [];
+      if (command === "count_overwritten") return 0;
       if (command === "set_display_name") return { ...ACCOUNT, display_name: (args as { name: string }).name };
       if (command === "sign_out") return state({ signedIn: false, account: null, status: null });
       return null;
@@ -247,7 +275,8 @@ describe("the Account in Settings", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Sign out…" }));
     const question = screen.getByRole("group", { name: "Sign out of this Mac?" });
-    expect(question).toHaveTextContent("with 3 changes not yet sent, which will be lost");
+    expect(question).toHaveTextContent(
+      "3 changes not yet sent stay on this Mac and are sent when you sign in to this Account again.");
     expect(call).not.toHaveBeenCalledWith("sign_out", undefined);
     await userEvent.click(within(question).getByRole("button", { name: "Sign out" }));
     expect(call).toHaveBeenCalledWith("sign_out", undefined);
@@ -317,5 +346,70 @@ describe("the Account in Settings", () => {
   it("shows nothing without an Account", () => {
     const { container } = render(<AccountSettings active />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("Settings › Overwritten", () => {
+  const VERSION = {
+    id: "ov-1", kind: "task", itemId: "t1", field: "title", value: { title: "Book the hotel (Mac)" },
+    editedAt: Date.UTC(2027, 0, 4, 9, 0), writer: "device:mac", writerName: "Synthetic Mac",
+    overwrittenAt: Date.UTC(2027, 0, 4, 9, 5), dismissedAt: null, itemTitle: "Book the hotel (phone)",
+  };
+
+  it("lists what was replaced with who wrote it, brings one back, dismisses, and shows dismissed again", async () => {
+    accountStore.setState(state());
+    let dismissed = false;
+    let brought = false;
+    call.mockImplementation(async (command, args) => {
+      const asked = args as { dismissed?: boolean; id?: string } | undefined;
+      if (command === "list_agent_keys") return [];
+      if (command === "count_overwritten") return dismissed ? 0 : 1;
+      if (command === "list_overwritten") {
+        if (dismissed && !asked?.dismissed) return [];
+        return [{ ...VERSION, dismissedAt: dismissed ? Date.UTC(2027, 0, 5) : null }];
+      }
+      if (command === "bring_back_overwritten") { brought = true; return {}; }
+      if (command === "dismiss_overwritten") { dismissed = true; return {}; }
+      if (command === "undismiss_overwritten") { dismissed = false; return {}; }
+      return null;
+    });
+    render(<AccountSettings active />);
+    expect(await screen.findByRole("heading", { name: "Overwritten (1)" })).toBeInTheDocument();
+    const item = await screen.findByRole("listitem", { name: "Title of Task “Book the hotel (phone)”" });
+    expect(item).toHaveTextContent("Book the hotel (Mac)");
+    expect(item).toHaveTextContent("Written by Synthetic Mac");
+
+    await userEvent.click(within(item).getByRole("button", { name: "Bring back" }));
+    expect(call).toHaveBeenCalledWith("bring_back_overwritten", { id: "ov-1" });
+    expect(brought).toBe(true);
+
+    await userEvent.click(within(await screen.findByRole("listitem", { name: /Title of Task/ }))
+      .getByRole("button", { name: "Dismiss" }));
+    expect(call).toHaveBeenCalledWith("dismiss_overwritten", { id: "ov-1" });
+    expect(await screen.findByText("Nothing has been overwritten.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Overwritten" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Show dismissed" }));
+    expect(call).toHaveBeenCalledWith("list_overwritten", { dismissed: true });
+    const shown = await screen.findByRole("listitem", { name: /Title of Task/ });
+    await userEvent.click(within(shown).getByRole("button", { name: "Undismiss" }));
+    expect(call).toHaveBeenCalledWith("undismiss_overwritten", { id: "ov-1" });
+    expect(await screen.findByRole("heading", { name: "Overwritten (1)" })).toBeInTheDocument();
+  });
+
+  it("reads again when this Mac is told an edit was overwritten", async () => {
+    let count = 0;
+    call.mockImplementation(async (command) => {
+      if (command === "account_state") return state();
+      if (command === "list_agent_keys") return [];
+      if (command === "count_overwritten") return count;
+      if (command === "list_overwritten") return count ? [VERSION] : [];
+      return null;
+    });
+    render(<AccountGate><AccountSettings active /></AccountGate>);
+    expect(await screen.findByRole("heading", { name: "Overwritten" })).toBeInTheDocument();
+    count = 1;
+    await act(() => tauriEvents.emit(ACCOUNT_EVENT, { kind: "overwritten", count: 1 }));
+    expect(await screen.findByRole("heading", { name: "Overwritten (1)" })).toBeInTheDocument();
   });
 });

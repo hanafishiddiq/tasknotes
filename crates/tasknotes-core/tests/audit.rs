@@ -312,7 +312,7 @@ fn v9_database(db: &TestDb) -> String {
     sql(db)
         .unwrap()
         .execute_batch(
-            &format!("DROP TABLE pomodoro_sessions;
+            &format!("{BEFORE_V35} DROP TABLE pomodoro_sessions;
              DROP TRIGGER audit_entries_append_only_update;
              DROP TRIGGER audit_entries_append_only_delete;
              DROP TABLE audit_entries;

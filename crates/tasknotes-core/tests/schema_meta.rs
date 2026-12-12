@@ -9,7 +9,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
-use support::BEFORE_V29;
+use support::{BEFORE_V29, BEFORE_V35};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -71,8 +71,8 @@ fn a_new_database_keeps_its_version_in_schema_meta_and_user_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("new.db");
     TaskStore::open(&db).unwrap();
-    assert_eq!(SCHEMA_VERSION, 34);
-    assert_eq!(versions(&db), (34, Some(34)));
+    assert_eq!(SCHEMA_VERSION, 35);
+    assert_eq!(versions(&db), (35, Some(35)));
 }
 
 fn synthetic_database(db: &Path) {
@@ -101,6 +101,26 @@ fn synthetic_database(db: &Path) {
         .unwrap();
 }
 
+/// The rows as they were before v35, which added the field clocks and the
+/// Overwritten Versions (both empty after an upgrade) and three columns of
+/// the feed's state (empty until a command runs).
+fn without_v35(
+    mut rows: std::collections::BTreeMap<String, Vec<String>>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    for table in ["field_clocks", "overwritten_versions"] {
+        assert_eq!(rows.remove(table), Some(Vec::new()), "{table}");
+    }
+    if let Some(state) = rows.get_mut("feed_state") {
+        for row in state {
+            *row = row
+                .strip_suffix("|Null|Null|Null")
+                .expect("v35's feed_state columns start empty")
+                .to_owned();
+        }
+    }
+    rows
+}
+
 /// Upgrades the file and checks that every table it had keeps every row,
 /// that the feed's own tables start empty but for its one state row, and
 /// that the settings start on this computer's zone.
@@ -108,7 +128,7 @@ fn upgrades_without_changing_any_row(db: &Path, from: i64) {
     let before = every_row(db);
     TaskStore::open(db).unwrap();
     assert_eq!(versions(db), (SCHEMA_VERSION, Some(SCHEMA_VERSION)));
-    let mut after = every_row(db);
+    let mut after = without_v35(every_row(db));
     for (table, rows) in &before {
         assert_eq!(
             after.remove(table).as_ref(),
@@ -156,7 +176,9 @@ fn a_v28_database_upgrades_without_changing_any_row() {
     // As v28 left it: no `schema_meta`, no feed, the version in `user_version`.
     Connection::open(&db)
         .unwrap()
-        .execute_batch(&format!("{BEFORE_V29} PRAGMA user_version = 28;"))
+        .execute_batch(&format!(
+            "{BEFORE_V35} {BEFORE_V29} PRAGMA user_version = 28;"
+        ))
         .unwrap();
     assert_eq!(versions(&db), (28, None));
     upgrades_without_changing_any_row(&db, 28);
@@ -170,7 +192,7 @@ fn a_v29_database_gains_an_empty_feed_and_keeps_every_row() {
     // As v29 left it: `schema_meta` at 29, no feed.
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch(&format!(
-        "{BEFORE_V29} {} INSERT INTO schema_meta (id, version) VALUES (1, 29);
+        "{BEFORE_V35} {BEFORE_V29} {} INSERT INTO schema_meta (id, version) VALUES (1, 29);
          PRAGMA user_version = 29;",
         tasknotes_core::db::SCHEMA_META_SQL.to_string() + ";"
     ))
@@ -188,11 +210,11 @@ fn a_v30_database_gains_the_accounts_settings_and_feeds_them() {
     // As v30 left it: everything but the settings.
     Connection::open(&db)
         .unwrap()
-        .execute_batch(
-            "DROP TABLE account_settings;
+        .execute_batch(&format!(
+            "{BEFORE_V35} DROP TABLE account_settings;
              UPDATE schema_meta SET version = 30;
-             PRAGMA user_version = 30;",
-        )
+             PRAGMA user_version = 30;"
+        ))
         .unwrap();
     assert_eq!(versions(&db), (30, Some(30)));
     upgrades_without_changing_any_row(&db, 30);
@@ -204,6 +226,7 @@ fn a_v30_database_gains_the_accounts_settings_and_feeds_them() {
             args: serde_json::json!({"timeZone": "Asia/Jakarta", "expectedRevision": 1}),
             read_revision: 0,
             client_change_id: "tz-upgrade".into(),
+            ..Default::default()
         })
         .unwrap();
     assert!(outcome.ok, "{outcome:?}");
@@ -242,8 +265,8 @@ fn a_v31_database_keeps_its_images_and_gains_their_size_and_digest() {
     // As v31 left it: bytes required, no size, no digest.
     Connection::open(&db)
         .unwrap()
-        .execute_batch(
-            "CREATE TABLE old_images (
+        .execute_batch(&format!(
+            "{BEFORE_V35} CREATE TABLE old_images (
                  id TEXT PRIMARY KEY NOT NULL,
                  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
                  media_type TEXT NOT NULL,
@@ -256,18 +279,18 @@ fn a_v31_database_keeps_its_images_and_gains_their_size_and_digest() {
              ALTER TABLE old_images RENAME TO task_images;
              CREATE INDEX task_images_task ON task_images(task_id, created_at);
              UPDATE schema_meta SET version = 31;
-             PRAGMA user_version = 31;",
-        )
+             PRAGMA user_version = 31;"
+        ))
         .unwrap();
     assert_eq!(versions(&db), (31, Some(31)));
     let before = every_row(&db);
     let store = TaskStore::open(&db).unwrap();
-    assert_eq!(versions(&db), (34, Some(34)));
+    assert_eq!(versions(&db), (SCHEMA_VERSION, Some(SCHEMA_VERSION)));
     let (kept, bytes) = store.read_task_image(&image.id).unwrap();
     assert_eq!(bytes, png);
     assert_eq!(kept, image);
     // Every other table is as it was, and the rebuilt one is fed again.
-    let mut after = every_row(&db);
+    let mut after = without_v35(every_row(&db));
     after.remove("task_images");
     let mut before = before;
     before.remove("task_images");
@@ -282,7 +305,8 @@ fn before_v29_takes_out_everything_v29_and_v30_added() {
     let db = dir.path().join("t.db");
     TaskStore::open(&db).unwrap();
     let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(BEFORE_V29).unwrap();
+    conn.execute_batch(&format!("{BEFORE_V35} {BEFORE_V29}"))
+        .unwrap();
     let left: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE name = 'schema_meta'
@@ -413,6 +437,7 @@ fn a_v32_database_keeps_every_audit_entry_and_bulk_change_and_takes_the_website(
     // As v32 left them: no `web`, no Account.
     {
         let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(BEFORE_V35).unwrap();
         conn.execute_batch(
             "ALTER TABLE audit_entries DROP COLUMN agent_key;
              ALTER TABLE audit_entries DROP COLUMN account_id;",
@@ -448,7 +473,7 @@ fn a_v32_database_keeps_every_audit_entry_and_bulk_change_and_takes_the_website(
         .unwrap()
         .acting_account("acct_synthetic")
         .unwrap();
-    assert_eq!(versions(&db), (34, Some(34)));
+    assert_eq!(versions(&db), (SCHEMA_VERSION, Some(SCHEMA_VERSION)));
     assert_eq!(
         audit_and_bulk_rows(&db),
         before,
@@ -494,6 +519,7 @@ fn a_v33_database_keeps_every_audit_entry_and_takes_the_agent_key() {
     }
     {
         let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(BEFORE_V35).unwrap();
         conn.execute_batch(
             "ALTER TABLE audit_entries DROP COLUMN agent_key;
              UPDATE schema_meta SET version = 33; PRAGMA user_version = 33;",
@@ -505,7 +531,7 @@ fn a_v33_database_keeps_every_audit_entry_and_takes_the_agent_key() {
         .unwrap()
         .acting_key("Synthetic agent")
         .unwrap();
-    assert_eq!(versions(&db), (34, Some(34)));
+    assert_eq!(versions(&db), (SCHEMA_VERSION, Some(SCHEMA_VERSION)));
     assert_eq!(
         audit_and_bulk_rows(&db),
         before,

@@ -1,9 +1,10 @@
 import { accountStore, useAccount } from "../lib/account-api";
 
 /**
- * The Account's notices in the Task view's banner row: Offline, read only;
- * a change the Account refused (shown like a conflict); and data from
- * before Accounts still waiting to move. Nothing without an Account.
+ * The Account's notices in the Task view's banner row: Offline, with the
+ * changes waiting to be sent; what a change met (refused, overwritten, kept
+ * in Removed, renamed); and data from before Accounts still waiting to
+ * move. Nothing without an Account.
  */
 export default function AccountNotices({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { state, notices } = useAccount();
@@ -11,10 +12,10 @@ export default function AccountNotices({ onOpenSettings }: { onOpenSettings: () 
   return (
     <>
       {state.status?.offline && (
-        <div role="status" aria-label="Offline, read only" className="notice-banner">
+        <div role="status" aria-label="Offline" className="notice-banner">
           <span>
-            Offline, read only. Changes can be made again once Tasknotes is back online;
-            Quick Capture and Pomodoro still work.
+            Offline — your changes are sent when you're back.
+            {state.status.pending > 0 && ` ${state.status.pending} waiting.`}
           </span>
         </div>
       )}

@@ -47,7 +47,7 @@ fn v6_database(db: &TestDb) {
     sql(db)
         .unwrap()
         .execute_batch(
-            &format!("DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
+            &format!("{BEFORE_V35} DROP INDEX tasks_removed_order; DROP INDEX lists_removed_order;
              DROP TABLE task_note_links;
              DROP TRIGGER notes_fts_insert; DROP TRIGGER notes_fts_update;
              DROP TRIGGER notes_fts_delete; DROP TABLE notes_fts;

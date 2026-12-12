@@ -688,7 +688,7 @@ fn back_to_v20(db: &TestDb) {
     sql(db)
         .unwrap()
         .execute_batch(&format!(
-            "DROP TABLE pomodoro_sessions;
+            "{BEFORE_V35} DROP TABLE pomodoro_sessions;
              DROP INDEX lists_parent; DROP INDEX lists_manual_order;
              DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
              CREATE UNIQUE INDEX lists_active_name ON lists(name COLLATE NOCASE)

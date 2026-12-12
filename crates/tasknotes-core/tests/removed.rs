@@ -288,7 +288,7 @@ fn v8_database(db: &TestDb) -> (String, String) {
     sql(db)
         .unwrap()
         .execute_batch(
-            &format!("DROP INDEX tasks_removed_order; DROP INDEX notes_removed_order;
+            &format!("{BEFORE_V35} DROP INDEX tasks_removed_order; DROP INDEX notes_removed_order;
              DROP INDEX lists_removed_order; DROP INDEX note_folders_removed_order;
              DROP INDEX note_folders_sibling_name;
              ALTER TABLE notes DROP COLUMN removed_at;

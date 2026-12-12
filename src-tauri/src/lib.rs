@@ -6,6 +6,7 @@ use tasknotes_core::device_copy::OutsideChanges;
 use tasknotes_core::links::{LinkPage, LinkedNote, LinkedTask};
 use tasknotes_core::note_folders::NoteFolderPage;
 use tasknotes_core::notes::{Note, NotePage, NoteQuery, NoteScope};
+use tasknotes_core::overwritten::OverwrittenVersion;
 use tasknotes_core::pomodoro::{HistoryRange, PomodoroHistoryPage, PomodoroTotals};
 use tasknotes_core::removed::RemovedPage;
 use tasknotes_core::subtasks::Subtask;
@@ -126,10 +127,8 @@ fn create_task(
     }
     // Images pasted into a new Task's notes (batch 5): checked first, then
     // the Task and each image the notes still show, under its own key.
+    // Offline too: the bytes wait on this Mac and upload once back.
     let signed = desk.signed()?;
-    if signed.session.status().offline {
-        return Err(tasknotes_client::session::OFFLINE_REASON.into());
-    }
     // Every image is checked before the Task is added, so a refused one
     // leaves nothing behind; after that each is a change of its own.
     let images = drafts.take(&keys).map_err(|error| error.to_string())?;
@@ -366,6 +365,41 @@ fn move_note_folder(desk: State<'_, Desk>, input: Value) -> Result<Value, String
 #[tauri::command]
 fn place_note_folder(desk: State<'_, Desk>, input: Value) -> Result<Value, String> {
     desk.change(ChangeKind::Edit, "place_note_folder", input)
+}
+
+/// Settings › Overwritten (ADR 0021): the values an edit made elsewhere
+/// replaced, newest first; with `dismissed`, those put away too.
+#[tauri::command]
+fn list_overwritten(
+    desk: State<'_, Desk>,
+    dismissed: bool,
+) -> Result<Vec<OverwrittenVersion>, String> {
+    desk.read(|store| store.list_overwritten(dismissed))
+}
+
+#[tauri::command]
+fn count_overwritten(desk: State<'_, Desk>) -> Result<i64, String> {
+    desk.read(|store| store.count_overwritten())
+}
+
+/// Puts a kept value back; what it replaces is kept in turn.
+#[tauri::command]
+fn bring_back_overwritten(desk: State<'_, Desk>, id: String) -> Result<Value, String> {
+    desk.change(
+        ChangeKind::Edit,
+        "bring_back_overwritten",
+        json!({"id": id}),
+    )
+}
+
+#[tauri::command]
+fn dismiss_overwritten(desk: State<'_, Desk>, id: String) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "dismiss_overwritten", json!({"id": id}))
+}
+
+#[tauri::command]
+fn undismiss_overwritten(desk: State<'_, Desk>, id: String) -> Result<Value, String> {
+    desk.change(ChangeKind::Edit, "undismiss_overwritten", json!({"id": id}))
 }
 
 #[tauri::command]
@@ -666,6 +700,11 @@ pub fn run() {
             get_note,
             create_note,
             update_note,
+            list_overwritten,
+            count_overwritten,
+            bring_back_overwritten,
+            dismiss_overwritten,
+            undismiss_overwritten,
             move_note,
             set_note_pinned,
             set_note_exclude_from_ai,

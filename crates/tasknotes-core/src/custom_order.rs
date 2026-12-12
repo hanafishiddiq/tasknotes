@@ -108,16 +108,24 @@ fn parse_view(key: &str) -> Option<TaskView> {
 /// Remembers `sort` for `view`. Showing Custom also marks the List's
 /// Custom Order as its own from then on.
 fn store_sort(tx: &Transaction, view: &TaskView, sort: SortMode) -> Result<(), TaskError> {
-    tx.execute(
-        "INSERT INTO view_sorts(view, sort, custom_kept) VALUES (?1, ?2, ?3)
-         ON CONFLICT(view) DO UPDATE SET
-             sort = excluded.sort, custom_kept = max(custom_kept, excluded.custom_kept)",
-        params![
-            view.cursor_key(),
-            sort.as_cursor(),
-            i64::from(sort == SortMode::Custom)
-        ],
+    // An update, then an insert when there was no row: an upsert's
+    // conflict clause would override the feed triggers' own
+    // `INSERT OR IGNORE` inside a command (batch 6, Ticket 07).
+    let values = params![
+        view.cursor_key(),
+        sort.as_cursor(),
+        i64::from(sort == SortMode::Custom)
+    ];
+    let updated = tx.execute(
+        "UPDATE view_sorts SET sort = ?2, custom_kept = max(custom_kept, ?3) WHERE view = ?1",
+        values,
     )?;
+    if updated == 0 {
+        tx.execute(
+            "INSERT INTO view_sorts(view, sort, custom_kept) VALUES (?1, ?2, ?3)",
+            values,
+        )?;
+    }
     Ok(())
 }
 

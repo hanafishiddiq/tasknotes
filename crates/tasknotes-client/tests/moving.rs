@@ -28,6 +28,7 @@ fn run(store: &TaskStore, n: &mut u32, command: &str, args: Value) -> Value {
             args,
             read_revision: store.feed_last_seq().unwrap(),
             client_change_id: format!("fixture-{n}"),
+            ..Default::default()
         })
         .unwrap();
     assert!(outcome.ok, "{outcome:?}");
@@ -92,7 +93,10 @@ fn old_database(path: &Path) {
 
     let conn = rusqlite::Connection::open(path).unwrap();
     let triggers: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'feed\\_%' ESCAPE '\\'")
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger'
+             AND (name LIKE 'feed\\_%' ESCAPE '\\' OR name LIKE 'clock\\_%' ESCAPE '\\')",
+        )
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
@@ -103,7 +107,10 @@ fn old_database(path: &Path) {
             .unwrap();
     }
     conn.execute_batch(
-        "DROP TABLE IF EXISTS account_settings;
+        "DROP VIEW IF EXISTS clock_stamp;
+         DROP TABLE IF EXISTS field_clocks;
+         DROP TABLE IF EXISTS overwritten_versions;
+         DROP TABLE IF EXISTS account_settings;
          DROP TABLE IF EXISTS schema_meta;
          DROP TABLE IF EXISTS feed_state;
          DROP TABLE IF EXISTS change_feed;

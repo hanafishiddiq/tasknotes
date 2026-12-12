@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::bulk::BulkAction;
 use crate::custom_order::ViewSort;
 use crate::db::{OptionalExtension, Transaction, params};
+use crate::overwritten::{DeviceEdit, FieldEdit, Notice};
 use crate::tasks::{TaskError, TaskStore, current_millis};
 
 /// How long the feed, and the answers kept for repeated changes, are kept.
@@ -29,7 +30,7 @@ pub const FEED_PAGE_MAX: u32 = 500;
 const CLIENT_CHANGE_ID_MAX: usize = 100;
 
 /// One change, as a client sends it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     /// A name from [`COMMANDS`].
     pub command: String,
@@ -41,6 +42,21 @@ pub struct Envelope {
     pub read_revision: i64,
     /// The client's id for this change, 1–100 characters.
     pub client_change_id: String,
+    /// A device's change (ADR 0021): when it was made, by the device's clock
+    /// corrected by its measured difference from the Account's. With it the
+    /// change is decided field by field by the clock; without it (the CLI,
+    /// MCP) the revision check stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<i64>,
+    /// The fields the change changed against what the device read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldEdit>,
+    /// The device's name, shown with its Overwritten Versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// Made before a Restore: kept as Overwritten Versions, not applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_as_overwritten: bool,
 }
 
 /// Why the core refused a command: its stable code and its message.
@@ -51,7 +67,7 @@ pub struct Refusal {
 }
 
 /// What became of one command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub client_change_id: String,
     pub ok: bool,
@@ -65,6 +81,13 @@ pub struct Outcome {
     /// True when this is the answer kept from the first time it was sent.
     #[serde(default)]
     pub replayed: bool,
+    /// What the person is told once about a device's change (ADR 0021).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<Notice>,
+    /// The Account's clock when it answered, for a device to measure its
+    /// own clock's difference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<i64>,
 }
 
 /// One row a change left: its table, its primary key and its new values,
@@ -98,6 +121,10 @@ pub enum FeedRead {
     },
     Resync {
         last_seq: i64,
+        /// Because of a Restore, rather than a reader too far behind: its
+        /// Pending Changes are kept as Overwritten Versions, not applied.
+        #[serde(default)]
+        restored: bool,
     },
 }
 
@@ -148,6 +175,8 @@ pub(crate) const FED_TABLES: &[(&str, &[&str])] = &[
     ("audit_entries", &["sequence"]),
     ("retired_revisions", &["entity_id"]),
     ("view_sorts", &["view"]),
+    ("field_clocks", &["tbl", "item", "field"]),
+    ("overwritten_versions", &["id"]),
 ];
 
 /// Tables a copy keeps for itself: the feed's own, the version, the Restore
@@ -243,6 +272,18 @@ fn capture_triggers(table: &str, key: &[&str]) -> String {
 }
 
 pub(crate) type Call = Box<dyn FnOnce(&TaskStore) -> Result<Value, TaskError>>;
+
+/// What one command does inside its transaction.
+type Work = Box<dyn FnOnce(&TaskStore, &Transaction, &mut Vec<Notice>) -> Result<Value, TaskError>>;
+
+/// The time and writer a command's field clocks are stamped with.
+struct Edit {
+    at: i64,
+    writer: String,
+    writer_name: String,
+    /// A change read before a Restore, kept rather than applied.
+    keep: bool,
+}
 
 fn args<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, TaskError> {
     serde_json::from_value(args)
@@ -363,6 +404,9 @@ commands! {
     "approve_bulk_request" => |s, a: ById| s.approve_bulk_request(&a.id),
     "decline_bulk_request" => |s, a: ById| s.decline_bulk_request(&a.id),
     "record_pomodoro_session" => |s, a: crate::pomodoro::EndedSession| s.record_pomodoro_session(a),
+    "bring_back_overwritten" => |s, a: crate::overwritten::OverwrittenId| s.bring_back_overwritten(&a.id),
+    "dismiss_overwritten" => |s, a: crate::overwritten::OverwrittenId| s.dismiss_overwritten(&a.id, true),
+    "undismiss_overwritten" => |s, a: crate::overwritten::OverwrittenId| s.dismiss_overwritten(&a.id, false),
 }
 
 struct FeedState {
@@ -392,12 +436,55 @@ impl TaskStore {
     /// core is an `Ok` outcome that is not `ok`, kept and fed like any other,
     /// with the rejected Audit Entry the core wrote for it.
     pub fn run_command(&self, envelope: Envelope) -> Result<Outcome, TaskError> {
-        let call = parse(&envelope.command, envelope.args.clone())?;
+        self.run_command_at(envelope, current_millis()?)
+    }
+
+    /// [`Self::run_command`] at the Account's time `now`.
+    pub fn run_command_at(&self, envelope: Envelope, now: i64) -> Result<Outcome, TaskError> {
+        // Unknown or unreadable: refused before anything runs.
+        drop(parse(&envelope.command, envelope.args.clone())?);
+        // Who writes, once. Only the person's own interface sends a device's
+        // edit time; anything an AI interface claims of one is ignored, so
+        // it keeps its revision check and its `database_restored`.
+        let (writer, writer_name) = crate::overwritten::writer_of(
+            self,
+            Some(&envelope.client_change_id),
+            envelope.device_name.as_deref(),
+        );
+        let device = envelope
+            .edited_at
+            .filter(|_| self.interface().is_persons_own())
+            .map(|edited_at| DeviceEdit {
+                edited_at,
+                read_revision: envelope.read_revision,
+                fields: envelope.fields.clone(),
+                keep: envelope.keep_as_overwritten,
+                writer: writer.clone(),
+                writer_name: writer_name.clone(),
+            });
+        let edit = Edit {
+            at: device.as_ref().map_or(now, |d| d.edited_at),
+            keep: device.as_ref().is_some_and(|d| d.keep),
+            writer,
+            writer_name,
+        };
+        let command = envelope.command.clone();
+        let args = envelope.args;
+        let work: Work = Box::new(
+            move |store: &TaskStore, tx: &Transaction, notices: &mut Vec<Notice>| match &device {
+                Some(edit) => {
+                    crate::overwritten::run_device(store, tx, &command, args, edit, now, notices)
+                }
+                None => parse(&command, args)?(store),
+            },
+        );
         self.run_call(
             &envelope.command,
             envelope.read_revision,
             envelope.client_change_id,
-            call,
+            now,
+            edit,
+            work,
         )
     }
 
@@ -411,17 +498,27 @@ impl TaskStore {
         read_revision: i64,
         client_change_id: String,
     ) -> Result<Outcome, TaskError> {
-        let call: Call = Box::new(move |s: &TaskStore| {
+        let work: Work = Box::new(move |s: &TaskStore, _: &Transaction, _: &mut Vec<Notice>| {
             // ADR 0012: images are the person's; AI only keeps references.
             s.require_persons_own()?;
             let now = current_millis()?;
             answer(s.write(|tx| crate::task_images::record_stored(s, tx, &image, now)))
         });
+        let now = current_millis()?;
+        let (writer, writer_name) =
+            crate::overwritten::writer_of(self, Some(&client_change_id), None);
         self.run_call(
             "add_stored_task_image",
             read_revision,
             client_change_id,
-            call,
+            now,
+            Edit {
+                at: now,
+                writer,
+                writer_name,
+                keep: false,
+            },
+            work,
         )
     }
 
@@ -430,14 +527,15 @@ impl TaskStore {
         command: &str,
         read_revision: i64,
         id: String,
-        call: Call,
+        now: i64,
+        edit: Edit,
+        work: Work,
     ) -> Result<Outcome, TaskError> {
         if id.is_empty() || id.chars().count() > CLIENT_CHANGE_ID_MAX {
             return Err(TaskError::InvalidCommand(
                 "client_change_id must be 1–100 characters".into(),
             ));
         }
-        let now = current_millis()?;
         self.in_one_command(|| {
             self.write(|tx| {
                 let state = feed_state(tx)?;
@@ -447,15 +545,25 @@ impl TaskStore {
                         state.last_seq
                     )));
                 }
-                if read_revision < state.restored_at {
+                // A device's change read before a Restore is kept as
+                // Overwritten Versions instead (ADR 0021). An image only
+                // adds and cannot conflict, so it is added: refused, the
+                // Mac would rebuild and send it again for ever.
+                if read_revision < state.restored_at
+                    && !edit.keep
+                    && command != "add_stored_task_image"
+                {
                     return Err(TaskError::DatabaseRestored);
                 }
                 prune(tx, now)?;
-                if let Some(kept) = kept_outcome(tx, &id)? {
+                if let Some(mut kept) = kept_outcome(tx, &id)? {
+                    kept.now = Some(now);
                     return Ok(kept);
                 }
                 tx.execute("UPDATE feed_state SET capturing = 1 WHERE id = 1", ())?;
-                let answer = crate::ids::seeded(&id, || call(self));
+                crate::overwritten::set_edit(tx, edit.at, &edit.writer, &edit.writer_name)?;
+                let mut notices = Vec::new();
+                let answer = crate::ids::seeded(&id, || work(self, tx, &mut notices));
                 tx.execute("UPDATE feed_state SET capturing = 0 WHERE id = 1", ())?;
                 if let Err(error) = &answer
                     && matches!(error.code(), "storage_unavailable" | "database_restored")
@@ -474,20 +582,19 @@ impl TaskStore {
                         client_change_id: id.clone(),
                         ok: true,
                         result: Some(result),
-                        error: None,
                         seq,
-                        replayed: false,
+                        notices,
+                        ..Outcome::default()
                     },
                     Err(error) => Outcome {
                         client_change_id: id.clone(),
                         ok: false,
-                        result: None,
                         error: Some(Refusal {
                             code: error.code().into(),
                             message: error.to_string(),
                         }),
                         seq,
-                        replayed: false,
+                        ..Outcome::default()
                     },
                 };
                 let kept = serde_json::to_string(&outcome)
@@ -496,7 +603,10 @@ impl TaskStore {
                     "INSERT INTO command_results (client_change_id, at, outcome) VALUES (?1, ?2, ?3)",
                     params![id, now, kept],
                 )?;
-                Ok(outcome)
+                Ok(Outcome {
+                    now: Some(now),
+                    ..outcome
+                })
             })
         })
     }
@@ -521,6 +631,8 @@ impl TaskStore {
             self.write(|tx| {
                 prune(tx, now)?;
                 tx.execute("UPDATE feed_state SET capturing = 1 WHERE id = 1", ())?;
+                let (writer, writer_name) = crate::overwritten::writer_of(self, None, None);
+                crate::overwritten::set_edit(tx, now, &writer, &writer_name)?;
                 let answer = call(self);
                 tx.execute("UPDATE feed_state SET capturing = 0 WHERE id = 1", ())?;
                 let rows = drain_capture(tx)?;
@@ -565,6 +677,7 @@ impl TaskStore {
         if after < state.pruned_through.max(state.restored_at) {
             return Ok(FeedRead::Resync {
                 last_seq: state.last_seq,
+                restored: after < state.restored_at,
             });
         }
         let mut stmt = tx.prepare(
@@ -726,6 +839,11 @@ impl TaskStore {
                 report.unclassified.push(table);
             }
         }
+        for name in crate::overwritten::clock_trigger_names() {
+            if !triggers.contains(&name) {
+                report.missing_triggers.push(name);
+            }
+        }
         Ok(report)
     }
 }
@@ -820,7 +938,7 @@ fn drain_capture(tx: &Transaction) -> Result<Vec<FeedRow>, TaskError> {
 /// `SELECT json_object(...)` of one row of `table` by its key, given as the
 /// JSON array the triggers wrote. Blob columns (an image's bytes) are left
 /// out: copies fetch images on their own (ADR 0020).
-fn row_select(tx: &Transaction, table: &str, key: &[&str]) -> Result<String, TaskError> {
+pub(crate) fn row_select(tx: &Transaction, table: &str, key: &[&str]) -> Result<String, TaskError> {
     let matches: Vec<String> = key
         .iter()
         .enumerate()
@@ -859,7 +977,9 @@ pub(crate) fn row_values(tx: &Transaction, table: &str) -> Result<String, TaskEr
 pub(crate) fn snapshot_tables() -> Vec<(&'static str, &'static [&'static str])> {
     FED_TABLES
         .iter()
-        .filter(|(name, _)| *name != "account_settings")
+        // The Account's settings and its Overwritten Versions outlast a
+        // Restore: what was kept aside stays where it can be brought back.
+        .filter(|(name, _)| !matches!(*name, "account_settings" | "overwritten_versions"))
         .copied()
         .collect()
 }

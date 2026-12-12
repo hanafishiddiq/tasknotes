@@ -69,10 +69,19 @@ fn an_older_snapshot_is_brought_forward_through_the_migrations() {
     assert_eq!(current.schema_version, SCHEMA_VERSION);
     assert_eq!(current.taken_at, old.taken_at, "it is still that moment");
     assert_eq!(current.images, old.images);
+    // v35 added the field clocks (Ticket 07), empty: nothing was edited
+    // since by anyone the clock rule would meet.
+    let mut names: Vec<&str> = old.tables.iter().map(|t| t.name.as_str()).collect();
+    names.push("field_clocks");
     assert_eq!(
-        current.tables.iter().map(|t| &t.name).collect::<Vec<_>>(),
-        old.tables.iter().map(|t| &t.name).collect::<Vec<_>>()
+        current
+            .tables
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        names
     );
+    assert!(current.tables.last().unwrap().rows.is_empty());
     // Every row arrives; v34's column is added empty, as on a file.
     for (before, after) in old.tables.iter().zip(&current.tables) {
         assert_eq!(after.rows.len(), before.rows.len(), "{}", before.name);

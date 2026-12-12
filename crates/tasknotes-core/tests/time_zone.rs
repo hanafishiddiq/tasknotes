@@ -183,6 +183,7 @@ fn setting_the_time_zone_is_a_command_and_reaches_every_copy() {
             args: json!({"timeZone": "Asia/Jakarta", "expectedRevision": 1}),
             read_revision: 0,
             client_change_id: "tz-1".into(),
+            ..Default::default()
         })
         .unwrap();
     assert!(outcome.ok, "{outcome:?}");

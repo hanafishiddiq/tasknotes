@@ -301,7 +301,7 @@ fn a_difficulty_filter_reads_and_writes_a_level_name_or_none() {
 fn back_to_v16(db: &TestDb) {
     let conn = sql(db).unwrap();
     conn.execute_batch(
-        &format!("DROP TABLE pomodoro_sessions;
+        &format!("{BEFORE_V35} DROP TABLE pomodoro_sessions;
          DROP INDEX lists_parent; DROP INDEX lists_manual_order;
          DROP INDEX lists_sibling_name; ALTER TABLE lists DROP COLUMN parent_id;
          CREATE INDEX lists_manual_order ON lists(position, id);

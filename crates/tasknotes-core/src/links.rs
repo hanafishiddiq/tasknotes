@@ -175,19 +175,36 @@ impl TaskStore {
             crate::removed::require_writable_task(tx, task_id)?;
             self.require_note_shown(tx, note_id)?;
             crate::removed::require_writable_note(tx, note_id)?;
-            let link = tx.query_row(
-                &format!(
-                    "INSERT INTO task_note_links ({COLUMNS})
-                     SELECT ?1, ?2, ?3, stamp, NULL FROM ({}) WHERE true
-                     ON CONFLICT(task_id, note_id) DO UPDATE SET unlinked_at = NULL,
-                       linked_at = CASE WHEN unlinked_at IS NULL THEN linked_at
-                                        ELSE excluded.linked_at END
-                     RETURNING {COLUMNS}",
-                    self.next_link_stamp_sql()
-                ),
-                params![crate::ids::new_id(), task_id, note_id, now],
-                read_link,
-            )?;
+            // An update, then an insert when there was no row: an upsert's
+            // conflict clause would override the feed triggers' own
+            // `INSERT OR IGNORE` inside a command (batch 6, Ticket 07).
+            let relinked = tx
+                .query_row(
+                    &format!(
+                        "UPDATE task_note_links SET unlinked_at = NULL,
+                           linked_at = CASE WHEN unlinked_at IS NULL THEN linked_at
+                                            ELSE ({}) END
+                         WHERE task_id = ?2 AND note_id = ?3 AND ?1 = ?1
+                         RETURNING {COLUMNS}",
+                        self.next_link_stamp_sql()
+                    ),
+                    params![crate::ids::new_id(), task_id, note_id, now],
+                    read_link,
+                )
+                .optional()?;
+            let link = match relinked {
+                Some(link) => link,
+                None => tx.query_row(
+                    &format!(
+                        "INSERT INTO task_note_links ({COLUMNS})
+                         SELECT ?1, ?2, ?3, stamp, NULL FROM ({})
+                         RETURNING {COLUMNS}",
+                        self.next_link_stamp_sql()
+                    ),
+                    params![crate::ids::new_id(), task_id, note_id, now],
+                    read_link,
+                )?,
+            };
             self.audit_applied(tx, AuditAction::LinkCreate, &link.id, None)?;
             Ok(link)
         })

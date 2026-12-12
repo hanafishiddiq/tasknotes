@@ -35,6 +35,7 @@ fn envelope(command: &str, args: Value, read_revision: i64, id: &str) -> Envelop
         args,
         read_revision,
         client_change_id: id.into(),
+        ..Default::default()
     }
 }
 
@@ -269,7 +270,10 @@ fn a_reader_older_than_thirty_days_is_told_to_resync() {
     w.desktop.prune_feed_at(later).unwrap();
     assert!(matches!(
         w.desktop.feed_after(0, 10).unwrap(),
-        FeedRead::Resync { last_seq: 3 }
+        FeedRead::Resync {
+            last_seq: 3,
+            restored: false
+        }
     ));
     assert!(matches!(
         w.desktop.feed_after(2, 10).unwrap(),
@@ -300,7 +304,10 @@ fn after_a_restore_every_reader_resyncs_and_older_commands_are_refused() {
     for after in [0, 1] {
         assert!(matches!(
             w.desktop.feed_after(after, 10).unwrap(),
-            FeedRead::Resync { last_seq: 2 }
+            FeedRead::Resync {
+                last_seq: 2,
+                restored: true
+            }
         ));
     }
     assert!(entries(&w.desktop, 2).is_empty());
@@ -599,4 +606,87 @@ fn an_ai_call_outside_an_envelope_is_fed_as_one_entry() {
     assert!(refused.is_err());
     assert_eq!(seq, Some(2));
     assert_eq!(entries(&w.desktop, 0).len(), 2);
+}
+
+/// A write that updates a row it would otherwise insert (a sort chosen
+/// again, a Note linked again, a Task shown in a List again) runs inside a
+/// command and is fed: the second time used to break the feed's capture.
+#[test]
+fn a_row_written_again_inside_a_command_is_fed_once() {
+    let w = world();
+    let sort = |sort: &str, id: &str| {
+        run(
+            &w.desktop,
+            "set_view_sort",
+            json!({"view": {"kind": "inbox"}, "sort": sort}),
+            id,
+        )
+    };
+    assert!(sort("priority", "again-1").ok);
+    let again = sort("difficulty", "again-2");
+    assert!(again.ok, "{again:?}");
+    let fed = entries(&w.desktop, again.seq.unwrap() - 1);
+    assert_eq!(rows_of(&fed[0], "view_sorts").len(), 1);
+
+    let task = new_task(&w.desktop, "Synthetic errand", "again-3");
+    let note = run(
+        &w.desktop,
+        "create_note",
+        json!({"markdown": "Synthetic"}),
+        "again-4",
+    )
+    .result
+    .unwrap();
+    let link = |id: &str| {
+        run(
+            &w.desktop,
+            "link_note",
+            json!({"taskId": task["id"], "noteId": note["id"]}),
+            id,
+        )
+    };
+    let linked = link("again-5").result.unwrap();
+    assert!(
+        run(
+            &w.desktop,
+            "unlink_note",
+            json!({"linkId": linked["id"]}),
+            "again-6"
+        )
+        .ok
+    );
+    let relinked = link("again-7");
+    assert!(relinked.ok, "{relinked:?}");
+    assert_eq!(relinked.result.unwrap()["id"], linked["id"]);
+
+    let list = run(
+        &w.desktop,
+        "create_list",
+        json!({"name": "Synthetic"}),
+        "again-8",
+    )
+    .result
+    .unwrap();
+    let show = |revision: &Value, command: &str, id: &str| {
+        run(
+            &w.desktop,
+            command,
+            json!({"id": task["id"], "expectedRevision": revision, "listId": list["id"]}),
+            id,
+        )
+    };
+    let shown = show(&task["revision"], "show_task_in", "again-9");
+    assert!(shown.ok, "{shown:?}");
+    let hidden = show(
+        &shown.result.unwrap()["revision"],
+        "hide_task_from",
+        "again-10",
+    );
+    assert!(hidden.ok, "{hidden:?}");
+    let again = show(
+        &hidden.result.unwrap()["revision"],
+        "show_task_in",
+        "again-11",
+    );
+    assert!(again.ok, "{again:?}");
 }

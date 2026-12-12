@@ -1103,12 +1103,16 @@ impl Account {
         let image_bytes = store.task_image_bytes().unwrap_or(0);
         let images = store.list_task_images().map(|i| i.len()).unwrap_or(0);
         let snapshots = self.list_snapshots(account).await?.len();
+        // How many Overwritten Versions wait for the person (Ticket 07):
+        // a count only, never what they hold.
+        let overwritten = store.count_overwritten().unwrap_or(0);
         Response::from_json(&json!({
             "database_bytes": database_bytes,
             "image_bytes": image_bytes,
             "storage_bytes": database_bytes + image_bytes,
             "images": images,
             "snapshots": snapshots,
+            "overwritten": overwritten,
         }))
     }
 
@@ -1277,9 +1281,11 @@ fn catch_up(store: &TaskStore, socket: &WebSocket) -> Result<()> {
                     return Ok(());
                 }
             }
-            FeedRead::Resync { last_seq } => {
-                socket
-                    .send_with_str(json!({"type": "resync", "last_seq": last_seq}).to_string())?;
+            FeedRead::Resync { last_seq, restored } => {
+                socket.send_with_str(
+                    json!({"type": "resync", "last_seq": last_seq, "restored": restored})
+                        .to_string(),
+                )?;
                 socket.close(Some(4000), Some("resync"))?;
                 return Ok(());
             }
