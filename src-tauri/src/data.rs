@@ -50,6 +50,8 @@ pub fn follow_time_zone(app: AppHandle) {
                 }
                 std::thread::sleep(if told {
                     ZONE_CHECK
+                } else if desk.opening() {
+                    Duration::from_millis(250)
                 } else {
                     Duration::from_secs(30)
                 });

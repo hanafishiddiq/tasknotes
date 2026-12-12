@@ -666,7 +666,7 @@ pub fn run() {
             // Signed in, everything is the Account's (ADR 0016): no local
             // Backups any more, and the data from before Accounts is only
             // read, to move it.
-            app.manage(Desk::open(app.handle(), &app_data_dir));
+            account::open(app.handle(), &app_data_dir, account::secrets());
             data::follow_time_zone(app.handle().clone());
             #[cfg(desktop)]
             window_place::start(app.handle(), &app_data_dir);

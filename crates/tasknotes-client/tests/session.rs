@@ -505,7 +505,11 @@ fn a_skewed_device_clock_is_corrected_and_the_losing_edit_is_kept() {
         )
         .unwrap();
     assert!(w.settled(&session));
-    assert_eq!(session.copy().clock_offset().unwrap(), -hour);
+    // The feed may settle the change a moment before its answer, which the
+    // clock is measured from, arrives.
+    assert!(eventually(Duration::from_secs(10), || {
+        session.copy().clock_offset().unwrap() == -hour
+    }));
     w.network.cut();
     // Offline, the Mac renames it (by its own clock an hour on, so a
     // minute or so by the Account's); the phone renames it five minutes on.

@@ -136,7 +136,7 @@ describe("Waiting for approval", () => {
   it("turns Approve and Decline off while Offline, saying why", async () => {
     pending = [request("req-4")];
     accountStore.setState({
-      signedIn: true, account: null, origin: "https://tasknotes.example",
+      opening: false, signedIn: true, account: null, origin: "https://tasknotes.example",
       status: { offline: true, loading: false, pending: 0 }, canMove: false, moved: null,
     });
     try {

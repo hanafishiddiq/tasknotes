@@ -23,7 +23,7 @@ use tasknotes_client::signed::{Place, Saved};
 use tasknotes_core::device_copy::DeviceCopy;
 use tasknotes_core::directory::{AccountInfo, AgentKeyInfo};
 use tasknotes_core::tasks::{TaskError, TaskStore};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, Wry};
 
 /// Where Tasknotes online is (spec Q8).
 const ORIGIN: &str = "https://tasknotes.adamaja.store";
@@ -33,18 +33,38 @@ pub const ACCOUNT_EVENT: &str = "tasknotes://account";
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
 /// What a read or a change says while signed out.
 const SIGNED_OUT: &str = "Sign in to Tasknotes to see your Tasks and Notes";
+/// What they say while [`open`] is not done yet.
+const OPENING: &str = "Tasknotes is still opening your Account; try again in a moment";
 
 /// This Mac's Account, if it is signed in to one.
-pub struct Desk {
-    app: AppHandle,
+pub struct Desk<R: Runtime = Wry> {
+    app: AppHandle<R>,
     place: Place,
     origin: String,
     secrets: Box<dyn Secrets>,
-    signed: RwLock<Option<Arc<Signed>>>,
+    signed: RwLock<SignedIn>,
     /// The sign-in under way can be cancelled.
     signing_in: Mutex<Option<Arc<AtomicBool>>>,
     /// The move read and waiting for the person's go-ahead.
     prepared: Mutex<Option<Prepared>>,
+}
+
+/// Whether this Mac is signed in.
+enum SignedIn {
+    /// Not known until [`open`] is done.
+    Opening,
+    No,
+    To(Arc<Signed>),
+}
+
+impl SignedIn {
+    /// Signs out, and hands back the Account that was signed in to.
+    fn end(&mut self) -> Option<Arc<Signed>> {
+        match std::mem::replace(self, Self::No) {
+            Self::To(signed) => Some(signed),
+            Self::Opening | Self::No => None,
+        }
+    }
 }
 
 /// One signed-in Account.
@@ -58,6 +78,9 @@ pub struct Signed {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountState {
+    /// Not known yet: the Keychain has not answered, or the copy is being
+    /// opened. `{"kind": "opened"}` follows.
+    pub opening: bool,
     pub signed_in: bool,
     pub account: Option<AccountInfo>,
     pub origin: String,
@@ -75,25 +98,57 @@ pub struct MovePreview {
     pub backup: std::path::PathBuf,
 }
 
-impl Desk {
-    /// Opens the Account this Mac is signed in to, if any.
-    pub fn open(app: &AppHandle, data_dir: &std::path::Path) -> Self {
-        let desk = Self {
-            app: app.clone(),
-            place: Place::new(data_dir),
-            origin: origin(),
-            secrets: secrets(),
-            signed: RwLock::new(None),
-            signing_in: Mutex::new(None),
-            prepared: Mutex::new(None),
-        };
-        if let Some((saved, token)) = desk.place.signed_in(desk.secrets.as_ref()) {
-            match desk.start(saved, &token) {
-                Ok(signed) => *desk.signed.write().expect("account") = Some(signed),
+/// Opens the Account this Mac is signed in to, if any, on a thread of its own
+/// and tells the window once that is done.
+///
+/// Never on the main thread: macOS may ask the person before it hands over the
+/// device session (after each install, as an ad-hoc signature changes with the
+/// build), and the Keychain call lasts until they answer. WebKit needs the main
+/// thread to start the window's page; kept waiting long enough, it gives the
+/// page up and the window stays white until the app is opened again.
+pub fn open<R: Runtime>(app: &AppHandle<R>, data_dir: &std::path::Path, secrets: Box<dyn Secrets>) {
+    app.manage(Desk {
+        app: app.clone(),
+        place: Place::new(data_dir),
+        origin: origin(),
+        secrets,
+        signed: RwLock::new(SignedIn::Opening),
+        signing_in: Mutex::new(None),
+        prepared: Mutex::new(None),
+    });
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("tasknotes-opening".into())
+        .spawn(move || {
+            app.state::<Desk<R>>().open_saved();
+            let _ = app.emit(ACCOUNT_EVENT, json!({"kind": "opened"}));
+        })
+        .expect("Unable to start the thread that opens the Account");
+}
+
+impl<R: Runtime> Desk<R> {
+    fn open_saved(&self) {
+        let mut signed = SignedIn::No;
+        if let Some((saved, token)) = self.place.signed_in(self.secrets.as_ref()) {
+            match self.start(saved, &token) {
+                Ok(opened) => signed = SignedIn::To(opened),
                 Err(error) => eprintln!("Tasknotes could not open this Mac's copy: {error}"),
             }
         }
-        desk
+        *self.signed.write().expect("account") = signed;
+    }
+
+    /// Whether it is not known yet if this Mac is signed in.
+    pub fn opening(&self) -> bool {
+        matches!(*self.signed.read().expect("account"), SignedIn::Opening)
+    }
+
+    /// Signing in or out waits until it is known what there is to replace.
+    fn opened(&self) -> Result<(), String> {
+        if self.opening() {
+            return Err(OPENING.into());
+        }
+        Ok(())
     }
 
     fn start(&self, saved: Saved, token: &str) -> Result<Arc<Signed>, String> {
@@ -118,11 +173,11 @@ impl Desk {
 
     /// The signed-in Account, or why there is none.
     pub fn signed(&self) -> Result<Arc<Signed>, String> {
-        self.signed
-            .read()
-            .expect("account")
-            .clone()
-            .ok_or_else(|| SIGNED_OUT.to_owned())
+        match &*self.signed.read().expect("account") {
+            SignedIn::To(signed) => Ok(Arc::clone(signed)),
+            SignedIn::Opening => Err(OPENING.into()),
+            SignedIn::No => Err(SIGNED_OUT.into()),
+        }
     }
 
     /// Reads from the Device Copy.
@@ -144,10 +199,15 @@ impl Desk {
     }
 
     pub fn state(&self) -> AccountState {
-        let signed = self.signed().ok();
+        let (opening, signed) = match &*self.signed.read().expect("account") {
+            SignedIn::Opening => (true, None),
+            SignedIn::No => (false, None),
+            SignedIn::To(signed) => (false, Some(Arc::clone(signed))),
+        };
         let old = self.place.before_accounts();
         let moved = moving::moved(&old);
         AccountState {
+            opening,
             signed_in: signed.is_some(),
             account: signed.as_ref().map(|s| s.saved.account.clone()),
             origin: self.origin.clone(),
@@ -158,6 +218,7 @@ impl Desk {
     }
 
     fn sign_in(&self) -> Result<AccountState, String> {
+        self.opened()?;
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(earlier) = self
             .signing_in
@@ -181,16 +242,20 @@ impl Desk {
         self.place
             .sign_in(&saved, &session.token, self.secrets.as_ref())?;
         let signed = self.start(saved, &session.token)?;
-        if let Some(previous) = self.signed.write().expect("account").replace(signed) {
+        let mut kept = self.signed.write().expect("account");
+        if let Some(previous) = kept.end() {
             close_later(previous);
         }
+        *kept = SignedIn::To(signed);
+        drop(kept);
         Ok(self.state())
     }
 
     /// Ends the session online when it can, then forgets it here with the
     /// copy. The window has said what goes (unsent changes) first.
     fn sign_out(&self) -> Result<AccountState, String> {
-        let signed = self.signed.write().expect("account").take();
+        self.opened()?;
+        let signed = self.signed.write().expect("account").end();
         if let Some(signed) = signed {
             if let Err(error) = signed.online.sign_out() {
                 eprintln!("Tasknotes could not end the session online: {error}");
@@ -204,7 +269,7 @@ impl Desk {
     /// Called when the Account said the session ended (signed out
     /// elsewhere, Account Deletion): the copy stays for a sign-in again.
     fn session_ended(&self) {
-        if let Some(signed) = self.signed.write().expect("account").take() {
+        if let Some(signed) = self.signed.write().expect("account").end() {
             close_later(signed);
         }
         let _ = self.secrets.remove();
@@ -263,13 +328,14 @@ fn origin() -> String {
     ORIGIN.to_owned()
 }
 
+/// Where this Mac keeps its device session.
 #[cfg(target_os = "macos")]
-fn secrets() -> Box<dyn Secrets> {
+pub fn secrets() -> Box<dyn Secrets> {
     Box::new(tasknotes_client::keychain::Keychain::device_session())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn secrets() -> Box<dyn Secrets> {
+pub fn secrets() -> Box<dyn Secrets> {
     // Windows' Credential Manager is Ticket 06's.
     Box::new(tasknotes_client::keychain::InMemory::default())
 }
@@ -290,7 +356,7 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 }
 
 /// What the window hears of the session.
-fn tell_windows(app: &AppHandle, event: &Event) {
+fn tell_windows<R: Runtime>(app: &AppHandle<R>, event: &Event) {
     let payload = match event {
         Event::Status(status) => json!({"kind": "status", "status": status}),
         Event::Applied(applied) => json!({"kind": "applied", "outside": applied.outside}),
@@ -303,7 +369,7 @@ fn tell_windows(app: &AppHandle, event: &Event) {
         Event::Notice(notice) => json!({"kind": "notice", "notice": notice}),
         Event::Rebuilt => json!({"kind": "rebuilt"}),
         Event::SignedOut => {
-            if let Some(desk) = tauri::Manager::try_state::<Desk>(app) {
+            if let Some(desk) = app.try_state::<Desk<R>>() {
                 desk.session_ended();
             }
             json!({"kind": "signedOut"})
@@ -410,5 +476,105 @@ pub fn send_move(desk: State<'_, Desk>) -> Result<Report, String> {
             serde_json::to_string(&report).unwrap_or_default()
         )),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{Receiver, channel};
+
+    use tasknotes_core::directory::AccountInfo;
+    use tauri::Listener;
+    use tauri::test::{MockRuntime, mock_app};
+
+    use super::*;
+
+    /// A Keychain that answers only once the person did, as macOS's does.
+    struct Asking(Mutex<Receiver<Option<String>>>);
+
+    impl Secrets for Asking {
+        fn get(&self) -> Result<Option<String>, String> {
+            // Asked on the thread that starts the app, it gives up and the
+            // tests fail rather than hang.
+            let answer = self.0.lock().unwrap();
+            Ok(answer.recv_timeout(Duration::from_secs(10)).unwrap_or(None))
+        }
+        fn set(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn remove(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn signed_in_mac() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Saved {
+            // Nothing listens there: the copy opens, the Account stays away.
+            origin: "http://127.0.0.1:9".into(),
+            account: AccountInfo {
+                id: "acct_synthetic".into(),
+                email: "river@example.com".into(),
+                display_name: "River".into(),
+                time_zone: None,
+                created_at: 1,
+                last_active_at: 1,
+                quota_bytes: 1_000_000,
+                deleting_at: None,
+            },
+        };
+        std::fs::write(
+            dir.path().join("account.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// Opens a Mac signed in before whose Keychain is asking the person;
+    /// `answer` is their answer. Returns what the window knew while it asked,
+    /// and after.
+    fn opened_by(answer: Option<String>) -> (AccountState, AccountState) {
+        let dir = signed_in_mac();
+        let app = mock_app();
+        let (opened, heard) = channel();
+        app.listen_any(ACCOUNT_EVENT, move |event| {
+            if event.payload().contains("\"opened\"") {
+                opened.send(()).unwrap();
+            }
+        });
+        let (person, keychain) = channel();
+
+        // Were the Keychain asked on this thread, as it once was, this call
+        // would not come back before the answer below.
+        open(
+            app.handle(),
+            dir.path(),
+            Box::new(Asking(Mutex::new(keychain))),
+        );
+        let desk = app.state::<Desk<MockRuntime>>();
+        let asking = desk.state();
+        assert_eq!(desk.signed().err().as_deref(), Some(OPENING));
+        assert_eq!(desk.sign_in().err().as_deref(), Some(OPENING));
+        assert!(heard.try_recv().is_err());
+
+        person.send(answer).unwrap();
+        heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        (asking, desk.state())
+    }
+
+    #[test]
+    fn the_app_starts_while_the_keychain_waits_for_the_person() {
+        let (asking, after) = opened_by(Some("tns_synthetic".into()));
+        assert!(asking.opening && !asking.signed_in);
+        assert!(!after.opening && after.signed_in);
+        assert_eq!(after.account.unwrap().id, "acct_synthetic");
+    }
+
+    #[test]
+    fn without_the_session_the_window_goes_to_the_sign_in() {
+        let (asking, after) = opened_by(None);
+        assert!(asking.opening);
+        assert!(!after.opening && !after.signed_in);
     }
 }

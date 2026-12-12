@@ -33,6 +33,8 @@ export interface MoveReport {
 }
 
 export interface AccountState {
+  /** Not known yet whether this Mac is signed in: the Keychain may be asking the person. */
+  opening: boolean;
   signedIn: boolean;
   account: AccountInfo | null;
   origin: string;
@@ -53,6 +55,8 @@ export interface AgentKey {
 export const ACCOUNT_EVENT = "tasknotes://account";
 
 export type AccountEvent =
+  /** `opening` is over: ask for the state again. */
+  | { kind: "opened" }
   | { kind: "status"; status: AccountStatus }
   | { kind: "applied"; outside: boolean }
   | { kind: "refused"; command: string; code: string; message: string }

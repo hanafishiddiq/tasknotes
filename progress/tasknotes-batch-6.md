@@ -69,12 +69,23 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [x] `/to-spec` (2026-12-12): spec di file tiket 07, status ready-for-agent. 50 user story; aturannya hidup di core dan diuji di tiga titik yang Han setujui (core di file + Durable Object, client Mac in-process dengan jam palsu, jendela), plus satu uji ujung-ke-ujung lewat Worker lokal. Schema v35
   - [x] Dibangun (2026-12-12, branch `feat/batch6-07-offline-editing`): Mac menerima semua edit saat Offline (banner "Offline — your changes are sent when you're back" + jumlah yang menunggu); field yang sama diedit di dua tempat diputus jam, versi yang kalah jadi Overwritten Version di Settings › Overwritten (Bring back, Dismiss, Show dismissed, Undismiss). Schema v35 (`field_clocks`, `overwritten_versions`). Mac yang lewat 30 hari tetap mengirim perubahannya; sesudah Restore perubahan disimpan jadi Overwritten Version. Pending Change tahan restart dan sign-out. Approve/Decline Bulk Change mati saat Offline. Admin hanya melihat jumlah. Ikut diperbaiki: bug lama di mana memilih sort lagi, menautkan Note lagi, atau menampilkan Task di List lagi gagal di dalam command (upsert vs trigger feed)
   - [x] Draft PR #75 + `/code-review` (2026-12-12): 4 temuan nyata diperbaiki dengan tes. (1) Claude/CLI yang mengaku "simpan sebagai Overwritten" bisa menulis menimpa hasil Restore; sekarang tetap ditolak `database_restored`. (2) Bring back judul/status/teks Note belum tercatat di riwayat (Audit Entry); sekarang tercatat. (3) Gambar yang menunggu saat ada Restore membuat Mac membangun ulang tanpa henti dan menahan semua perubahan di belakangnya; sekarang gambar tetap ditambahkan (tidak bisa bentrok). (4) Perubahan yang hanya mengubah tag sebelum Restore hilang tanpa jejak; sekarang disimpan utuh sebagai Overwritten Version. Semua suite hijau lokal
-  - [ ] 🔒 Merge, deploy, build install ("ya" Han)
+  - [x] PR #75 di-merge ke `main` (`a03a047`, "ya" Han 2026-12-12, CI PR hijau 16/16)
+  - [x] Deploy Worker dan build install Mac, berurutan langsung ("ya" Han 2026-12-12). Diuji 2026-12-12 dengan core app terpasang (`1c81466`) dan core baru, data sintetis: sesudah deploy, app lama menolak feed baru (`Unknown table "field_clocks"`), jadi berhenti menerima perubahan dan tampil Offline sampai app baru dipasang; perubahannya yang belum terkirim tetap sampai ke Akun. App baru membuka copy lama, mengejar feed, dan semua tabel sama dengan Akun. App baru di depan Worker lama juga tidak bisa membangun ulang copy. Urutan: build app dulu (belum dipasang), tutup app, deploy, langsung pasang
+  - [x] Live (2026-12-12): Snapshot Akun manual 13:57 dan backup `store.adamaja.tasknotes.pre-ticket07-20261212` (data + program lama, sama persis), lalu Worker `143829b5` di-deploy 14:03 dan app, CLI, MCP baru dipasang langsung sesudahnya. Dicek: `/privacy` 200, `/signin` → Google, `/admin` dan `/v1/me` 401; copy Mac naik ke schema v35 dengan 229 Task, 8 Note, 0 perubahan menunggu; Settings › Overwritten dan Snapshots tampil; CLI dan MCP membaca Akun. Tidak bisa rollback ke Worker lama (v35), perbaikan hanya maju. Belum diuji di Akun Han: edit sungguhan saat Offline
+  - [ ] Jendela putih sesudah pasang versi baru
+    - [x] Penyebab (2026-12-12): app membaca Keychain di thread utama saat start. macOS menahan jawabannya sampai Han mengklik dialog (tiap install, karena signature ad-hoc berubah), WebKit tidak bisa menyalakan halaman selama itu, prosesnya mati, lalu "no current item to reload". Log kejadian asli dan uji dengan Keychain palsu menunjukkan jejak yang sama
+    - [x] Perbaikan (Draft PR #76, branch `fix/keychain-wait-at-start`): Akun dibuka di thread sendiri; selama menunggu, jendela bilang "Opening your Account…" dan menyuruh memilih Always Allow. Dibuktikan di app debug: jendela hidup selama menunggu dan pulih walau proses halamannya dimatikan. `/code-review`: tanpa pelanggaran; ⌘Q saat menunggu kini langsung keluar (tadinya 15 detik). Dialog Keychain-nya sendiri tetap muncul tiap install
+    - [ ] Merge ke `main` ("ya" Han); ikut terpasang di build install berikutnya
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
 
-- 🔒 Tiket 07: "ya" untuk merge PR #75 ke `main`, lalu deploy Worker (schema v35, tidak bisa di-rollback ke Worker lama, hanya maju), lalu build install Mac. Selama belum, edit saat Offline belum aktif di app Han
+- [ ] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
+  - Cara: balas "ya, merge" di chat; dikerjakan agen. Belum memasang apa pun; ikut di build install berikutnya
+  - Menahan: Jendela putih sesudah pasang versi baru
+- [x] 🔒 "ya" untuk deploy Worker dan pasang app Mac baru (Tiket 07)
+  - Cara: balas "ya, deploy dan pasang" di chat; dikerjakan agen. Sesudah deploy, Worker lama menolak schema v35, jadi perbaikan hanya bisa maju
+  - Menahan: Tiket 07: edit saat Offline (keputusan Han 2026-12-11)
 
 
 ## Riwayat sesi
