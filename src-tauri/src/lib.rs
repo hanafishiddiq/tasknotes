@@ -49,7 +49,10 @@ fn shared_command(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invoke> {
                 .session
                 .create_task(&webview.state::<DraftImages>(), args)
         } else {
-            signed.session.window(command, args).unwrap_or(Ok(Value::Null))
+            signed
+                .session
+                .window(command, args)
+                .unwrap_or(Ok(Value::Null))
         }
     });
     invoke.resolver.respond(answer.map_err(Into::into));

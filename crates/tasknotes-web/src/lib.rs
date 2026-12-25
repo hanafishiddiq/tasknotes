@@ -204,9 +204,7 @@ impl Core {
     pub fn call(&self, command: &str, args: &str) -> Result<Option<String>, JsError> {
         let args: Value = serde_json::from_str(args).map_err(error)?;
         let answer = if command == "create_task" {
-            DRAFTS.with(|drafts| {
-                tasknotes_client::window::create_task(&self.engine, drafts, &args)
-            })
+            DRAFTS.with(|drafts| tasknotes_client::window::create_task(&self.engine, drafts, &args))
         } else {
             match tasknotes_client::window::call(&self.engine, command, &args) {
                 Some(answer) => answer,
