@@ -35,16 +35,20 @@ export function useOutsideChanges(
   useEffect(() => {
     let seen: number | null = null;
     let checking = false;
+    // The copy gained rows it does not count as changes: more of the Account while it is first built.
+    let filled = false;
     const check = async () => {
       if (checking) return;
       checking = true;
       try {
         const { latest, changed, createdTasks } = await invoke<OutsideChanges>("outside_changes", { seen });
-        if ((seen !== null && !changed) || await latestShow.current()) {
+        const more = filled;
+        filled = false;
+        if ((seen !== null && !changed && !more) || await latestShow.current()) {
           // Only once shown: a check that could not show them offers them again.
           if (createdTasks.length > 0) latestCreated.current?.(createdTasks);
           seen = latest;
-        }
+        } else filled = filled || more;
       } catch {
         // Asked again on the next tick.
       } finally {
@@ -58,6 +62,10 @@ export function useOutsideChanges(
     // it reaches this Mac's copy, not at the next tick.
     const stopListening = listenForAccount((event) => {
       if (event.kind === "applied" && event.outside) void check();
+      if (event.kind === "filling" || event.kind === "rebuilt") {
+        filled = true;
+        void check();
+      }
       // A refused change was taken out of the copy: the window reads again,
       // so it no longer shows what the Account would not keep.
       if (event.kind === "refused") void latestShow.current();

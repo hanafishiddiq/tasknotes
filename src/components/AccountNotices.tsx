@@ -1,4 +1,4 @@
-import { accountStore, useAccount } from "../lib/account-api";
+import { accountStore, offlineText, useAccount } from "../lib/account-api";
 
 /**
  * The Account's notices in the Task view's banner row: Offline, with the
@@ -14,7 +14,7 @@ export default function AccountNotices({ onOpenSettings }: { onOpenSettings: () 
       {state.status?.offline && (
         <div role="status" aria-label="Offline" className="notice-banner">
           <span>
-            Offline — your changes are sent when you're back.
+            {offlineText(state.status)}
             {state.status.pending > 0 && ` ${state.status.pending} waiting.`}
           </span>
         </div>

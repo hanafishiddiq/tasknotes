@@ -1,0 +1,602 @@
+/* A touch screen has no hover: a row's actions show without it. */
+@media (hover: none) {
+  .folder-row .folder-actions,
+  .subtask .subtask-remove,
+  .folder-form--new .folder-action {
+    opacity: 1;
+  }
+}
+
+/*
+ * The website on a phone (batch 6, Ticket 04; `src/lib/phone.ts` sets
+ * data-phone below 768px, never in the Mac app). One column: the sidebar is a
+ * drawer, an open Task a full-screen sheet, Notes show the list or the Note.
+ * Every control is at least 44px, and every field 16px: below that Safari
+ * zooms the page into it.
+ */
+:root[data-phone] {
+  --tap: 44px;
+  font-size: 15px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+:root[data-phone] body {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+:root[data-phone] :is(input:not([type="checkbox"], [type="radio"]), textarea, select) {
+  font-size: 16px;
+}
+:root[data-phone] .app-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: calc(100vh - var(--keyboard, 0px));
+  height: calc(100dvh - var(--keyboard, 0px));
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+:root[data-phone] .app-shell > :not(.sidebar):not(.undo-bar):not(dialog) {
+  grid-column: 1;
+  grid-row: 2;
+}
+:root[data-phone] .app-shell > .phone-bar.phone-bar:not(dialog) {
+  grid-row: 1;
+}
+:root[data-phone] .undo-bar {
+  grid-column: 1;
+  grid-row: 3;
+}
+.phone-bar {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 6px;
+}
+:root[data-phone] .icon-button {
+  flex: none;
+  width: var(--tap);
+  height: var(--tap);
+}
+:root[data-phone] :is(.button, .button-small) {
+  min-height: var(--tap);
+  padding: 0 14px;
+  font-size: 14px;
+}
+:root[data-phone] .save-shortcut {
+  display: none;
+}
+
+/* The drawer: the sidebar over the page, with a tap outside to close it. */
+.drawer {
+  width: min(320px, 100vw - 56px);
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--sep);
+  color: inherit;
+  background: var(--sidebar);
+  overscroll-behavior: contain;
+}
+.drawer::backdrop,
+.task-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.drawer .sidebar {
+  min-height: 100%;
+  padding: calc(8px + env(safe-area-inset-top)) 8px calc(12px + env(safe-area-inset-bottom))
+    calc(8px + env(safe-area-inset-left));
+  border-right: 0;
+}
+.drawer .drawer-close {
+  position: absolute;
+  z-index: 1;
+  top: calc(4px + env(safe-area-inset-top));
+  right: 6px;
+}
+.drawer .sidebar-heading {
+  padding: 14px 8px 6px;
+  font-size: 12px;
+}
+.drawer .sidebar-heading:first-child {
+  display: flex;
+  align-items: center;
+  height: var(--tap);
+  padding: 0 48px 4px 8px;
+  font-size: 17px;
+  color: var(--text);
+}
+.drawer :is(.folder, .folder-form, .folder-row--removed, .sidebar-link) {
+  height: auto;
+  min-height: var(--tap);
+}
+.drawer .folder-form input {
+  min-height: var(--tap);
+}
+.drawer .folder-count {
+  font-size: 13px;
+}
+/* At the end of its row: a finger's width before the name would push a parent in further than what it holds. */
+.drawer .folder-disclosure {
+  order: 1;
+  width: var(--tap);
+  height: var(--tap);
+}
+.drawer span.folder-disclosure {
+  display: none;
+}
+.drawer .folder-row {
+  flex-wrap: wrap;
+}
+.drawer .folder-row .folder {
+  flex: 1;
+  width: auto;
+}
+/* No hover to show a row's actions: the current place carries them on a line of their own. */
+.drawer .folder-actions {
+  order: 2;
+  position: static;
+  display: none;
+  flex-basis: 100%;
+  padding: 0;
+  background: none;
+}
+.drawer .folder[aria-current="page"] + .folder-actions {
+  display: flex;
+  background: none;
+}
+.drawer .folder-action {
+  width: var(--tap);
+  height: var(--tap);
+  color: var(--text-2);
+}
+.drawer :is(.style-swatches, .style-icons) {
+  grid-template-columns: repeat(auto-fill, minmax(var(--tap), 1fr));
+}
+.drawer .style-icons {
+  max-height: 240px;
+}
+.drawer :is(.style-swatches, .style-icons) button {
+  height: var(--tap);
+}
+.drawer .style-search,
+.drawer .folder-form select {
+  height: var(--tap);
+}
+
+/* The Task view. */
+:root[data-phone] .toolbar {
+  gap: 2px;
+  padding: 0 6px;
+}
+:root[data-phone] .toolbar-grow {
+  display: none;
+}
+:root[data-phone] .toolbar-search {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  height: var(--tap);
+  margin: 0 2px;
+}
+:root[data-phone] .toolbar-search input {
+  height: 100%;
+}
+/* The sort is its icon; the menu lies over it, unseen, and takes the tap. */
+:root[data-phone] .toolbar-sort {
+  position: relative;
+  flex: none;
+  justify-content: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+}
+:root[data-phone] .toolbar-sort select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+}
+:root[data-phone] .main-scroll {
+  overscroll-behavior: contain;
+}
+:root[data-phone] .content-wrap {
+  padding: 14px 8px 72px;
+}
+:root[data-phone] .page-title h1 {
+  font-size: 26px;
+}
+/* The filters stay one line and scroll sideways inside it. */
+:root[data-phone] .filter-chips {
+  flex-wrap: nowrap;
+  margin: -2px -8px 10px;
+  padding: 2px 18px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+:root[data-phone] .filter-chips > * {
+  flex: none;
+}
+:root[data-phone] .property {
+  min-height: var(--tap);
+  padding: 0 14px;
+  border-radius: 22px;
+}
+:root[data-phone] .property :is(select, input) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--tap);
+  font-size: 16px;
+}
+:root[data-phone] .filter-chip select {
+  field-sizing: content;
+}
+:root[data-phone] .capture {
+  margin-bottom: 10px;
+  background: var(--hover);
+}
+:root[data-phone] .capture-row {
+  gap: 0;
+  padding: 0 10px 0 0;
+}
+:root[data-phone] .capture-ring {
+  width: 22px;
+  height: 22px;
+  margin: 0 11px;
+}
+:root[data-phone] .capture-title {
+  min-height: 48px;
+}
+:root[data-phone] .capture-extra {
+  padding: 0 12px 12px 44px;
+}
+:root[data-phone] .task-group-heading {
+  font-size: 15px;
+}
+:root[data-phone] .task-row {
+  flex-wrap: wrap;
+  gap: 0;
+  padding: 4px 8px 8px 0;
+}
+:root[data-phone] .task-row .task-check {
+  width: 22px;
+  height: 22px;
+  margin: 11px;
+}
+:root[data-phone] .task-row .task-check::before {
+  inset: -12.5px;
+}
+:root[data-phone] .task-open {
+  flex: 1 1 0;
+  min-height: var(--tap);
+  padding-top: 7px;
+}
+:root[data-phone] .task-row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 16px;
+  white-space: normal;
+}
+:root[data-phone] .task-row-subtitle {
+  font-size: 14px;
+}
+:root[data-phone] .task-row-meta {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  max-width: none;
+  padding: 1px 0 0 44px;
+  font-size: 13px;
+}
+/* Priority is its symbol, at the right of the title; screen readers still hear its name. A row with
+   nothing more to say stays two lines. */
+:root[data-phone] .task-row {
+  position: relative;
+}
+:root[data-phone] .task-row .priority-pill {
+  position: absolute;
+  top: 14px;
+  right: 10px;
+  font-size: 0;
+}
+:root[data-phone] .task-row .priority-pill svg {
+  width: 16px;
+  height: 16px;
+}
+:root[data-phone] .task-row .task-open {
+  padding-right: 28px;
+}
+:root[data-phone] .task-slot + .task-slot .task-card::before {
+  left: 44px;
+}
+:root[data-phone] .completed-toggle {
+  min-height: var(--tap);
+}
+:root[data-phone] .toast-stack {
+  right: 12px;
+  left: 12px;
+}
+:root[data-phone] :is(.task-toast-open, .task-toast-close) {
+  min-width: var(--tap);
+  min-height: var(--tap);
+}
+:root[data-phone] .undo-bar {
+  padding: 4px 8px 4px 16px;
+}
+:root[data-phone] .undo-bar .button {
+  color: var(--accent-text);
+}
+:root[data-phone] .task-menu-item {
+  height: var(--tap);
+}
+:root[data-phone] :is(.error-banner, .notice-banner) {
+  flex-wrap: wrap;
+}
+
+/* An open Task: a sheet over everything, its bar held while the page scrolls. */
+.task-sheet {
+  width: 100%;
+  max-width: none;
+  height: calc(100vh - var(--keyboard, 0px));
+  height: calc(100dvh - var(--keyboard, 0px));
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: var(--bg);
+}
+.task-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+.task-sheet-bar {
+  flex: none;
+  padding: calc(4px + env(safe-area-inset-top)) 8px 4px;
+  border-bottom: 1px solid var(--sep);
+}
+:root[data-phone] .task-sheet-close {
+  gap: 2px;
+  padding: 0 12px 0 4px;
+  font-size: 16px;
+  color: var(--accent-text);
+}
+.task-sheet-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 12px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.task-sheet .task-editor {
+  padding: 0;
+  animation: none;
+}
+.task-sheet .task-page-title.task-page-title.task-page-title {
+  font-size: 22px;
+}
+.task-sheet .note-editor--task :is(.note-content, .note-placeholder) {
+  font-size: 16px;
+}
+.task-sheet .property {
+  max-width: 100%;
+}
+.task-sheet .property input[type="date"] {
+  width: 150px;
+}
+.task-sheet .property-date-empty-label {
+  font-size: 16px;
+  left: 33px;
+}
+.task-sheet .also-in-chip {
+  padding-right: 0;
+}
+.task-sheet .also-in-remove {
+  width: var(--tap);
+  height: var(--tap);
+}
+.task-sheet .subtask {
+  align-items: center;
+  gap: 0;
+  padding: 0;
+}
+/* The circle is drawn inside a 44px tap area that is the checkbox itself. */
+.task-sheet .subtask-check {
+  width: var(--tap);
+  height: var(--tap);
+  margin: 0 0 0 -11px;
+  border: 0;
+  background: none;
+}
+.task-sheet .subtask-check::before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  border: 1.5px solid var(--text-3);
+  border-radius: 50%;
+}
+.task-sheet .subtask-check:checked::before {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.task-sheet .subtask-check:checked::after {
+  top: 15px;
+  left: 19px;
+  width: 6px;
+  height: 11px;
+}
+.task-sheet :is(.subtask-text, .subtask-add) {
+  min-height: var(--tap);
+  padding-top: 11px;
+  padding-bottom: 11px;
+  font-size: 16px;
+  line-height: 22px;
+}
+.task-sheet .subtask-add {
+  padding-left: 33px;
+}
+.task-sheet .subtask-remove,
+:root[data-phone] .linked-unlink {
+  width: var(--tap);
+  height: var(--tap);
+}
+.task-sheet .progress-number {
+  padding: 0 10px;
+}
+.task-sheet .progress-number input {
+  width: 40px;
+  min-height: var(--tap);
+}
+.task-sheet :is(.next-step-input, .progress-note-input) {
+  min-height: var(--tap);
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+:root[data-phone] :is(.linked-open, .linked-add, .linked-search, .note-add-image, .history-load-more, .history-hint button,
+  .linked-picker-actions .text-link, .linked-undo .text-link) {
+  min-height: var(--tap);
+  font-size: 15px;
+}
+
+/* Notes: the list, or the Note over it. */
+:root[data-phone] .notes-workspace {
+  grid-template-columns: minmax(0, 1fr);
+  grid-row: 1 / 3;
+}
+:root[data-phone] .notes-workspace:not([data-reading]) .note-editor-pane,
+:root[data-phone] .notes-workspace[data-reading] .note-list-pane {
+  display: none;
+}
+:root[data-phone] .note-list-pane {
+  min-height: 0;
+  border-right: 0;
+}
+:root[data-phone] .note-list-header {
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 0 6px;
+}
+:root[data-phone] .note-list-header h1 {
+  flex: 1;
+}
+:root[data-phone] .note-search {
+  height: var(--tap);
+}
+:root[data-phone] .note-search input {
+  height: 100%;
+}
+:root[data-phone] .note-list-item {
+  min-height: 56px;
+  font-size: 16px;
+}
+/* The one last read is not "open" while the list is what shows. */
+:root[data-phone] .note-list-item[aria-current="true"] {
+  color: var(--text);
+  background: none;
+}
+:root[data-phone] .note-list-item[aria-current="true"] .note-list-date {
+  color: var(--text-3);
+  opacity: 1;
+}
+:root[data-phone] :is(.note-list-date, .note-list-snippet) {
+  font-size: 14px;
+}
+:root[data-phone] .note-list-item[aria-current="true"] .note-list-snippet {
+  color: var(--text-2);
+}
+:root[data-phone] .note-list-item[aria-current="true"] .note-list-snippet mark {
+  color: var(--accent-text);
+}
+:root[data-phone] .note-list-more {
+  min-height: var(--tap);
+}
+:root[data-phone] .note-toolbar {
+  gap: 0;
+  padding: 0 6px;
+}
+:root[data-phone] .note-folder-picker {
+  flex: 0 1 auto;
+  height: var(--tap);
+  border-radius: 22px;
+}
+:root[data-phone] .note-folder-picker select {
+  height: 100%;
+  max-width: 120px;
+}
+:root[data-phone] .note-sheet {
+  padding: 4px 16px 72px;
+}
+:root[data-phone] .note-editor--task .note-sheet {
+  padding: 0;
+}
+:root[data-phone] .note-editor:not(.note-editor--task) :is(.note-content, .note-placeholder) {
+  font-size: 17px;
+}
+:root[data-phone] .note-placeholder {
+  left: 16px;
+}
+:root[data-phone] .note-editor--task .note-placeholder {
+  left: 0;
+}
+:root[data-phone] .note-editor-pane :is(.linked-section, .error-banner, .notice-banner) {
+  margin: 0 16px 12px;
+}
+
+/* Settings, Removed, approvals and the focus record. */
+:root[data-phone] .content-wrap .removed-search {
+  width: auto;
+  max-width: none;
+  margin: 0 8px 12px;
+}
+:root[data-phone] .removed-hint {
+  padding: 0 10px;
+}
+/* On a computer the sidebar names this page; here nothing else does. */
+:root[data-phone] .pomo-page > h1 {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 14px 18px 0;
+  clip: auto;
+  font-size: 26px;
+}
+:root[data-phone] .settings-choice {
+  min-height: var(--tap);
+}
+:root[data-phone] .settings :is(.settings-shortcut-row, .settings-confirm) {
+  padding-left: 10px;
+}
+:root[data-phone] .settings .button {
+  white-space: nowrap;
+}
+:root[data-phone] .settings-field {
+  flex-wrap: wrap;
+}
+:root[data-phone] .settings-field input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+}
+:root[data-phone] :is(.removed-search, .palette-option) {
+  min-height: var(--tap);
+}
+:root[data-phone] .pomo-session {
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+}
+:root[data-phone] .pomo-session-time {
+  grid-column: 2;
+  grid-row: 2;
+}
+:root[data-phone] .pomo-task-link {
+  min-height: var(--tap);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drawer[open],
+  .drawer[open]::backdrop,
+  .task-sheet[open] {
+    animation: page-in 120ms ease-out;
+  }
+}

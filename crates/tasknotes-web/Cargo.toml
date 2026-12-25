@@ -1,0 +1,29 @@
+[package]
+name = "tasknotes-web"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The core in the website's Web Worker (batch 6, Ticket 04; ADR 0016): a Device Copy in the browser's own file system, kept in step by the engine the Mac uses"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tasknotes-core = { path = "../tasknotes-core", features = ["browser"] }
+tasknotes-client = { path = "../tasknotes-client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlite-wasm-rs = { version = "0.7", default-features = false }
+sqlite-wasm-vfs = { version = "0.3", features = ["sahpool"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+rsqlite-vfs = "0.2"
+uuid = { version = "1", features = ["v4", "js"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]

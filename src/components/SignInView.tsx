@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { accountApi, accountStore } from "../lib/account-api";
+import { transport } from "../lib/transport";
 import { errorMessage } from "../lib/error-message";
+
+const { website } = transport.capabilities;
 
 /**
  * Signed out: nothing to show but the way in. The browser does Google and
@@ -28,7 +31,7 @@ export default function SignInView({ canMove }: { canMove: boolean }) {
     <main className="sign-in">
       <section className="sign-in-card" aria-labelledby="sign-in-title">
         <h1 id="sign-in-title">Tasknotes</h1>
-        <p>Sign in to see your Tasks and Notes on this Mac, the website and your phone.</p>
+        <p>Sign in to see your Tasks and Notes {website ? "here, on your phone and in the Mac app" : "on this Mac, the website and your phone"}.</p>
         {canMove && (
           <p className="settings-hint">
             The Tasks and Notes already on this Mac stay here, untouched. After you sign in,
@@ -48,7 +51,7 @@ export default function SignInView({ canMove }: { canMove: boolean }) {
             Continue with Google
           </button>
         )}
-        <p className="settings-hint">Your browser opens to sign in, then brings you back here.</p>
+        {!website && <p className="settings-hint">Your browser opens to sign in, then brings you back here.</p>}
         {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
       </section>
     </main>

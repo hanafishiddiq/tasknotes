@@ -25,5 +25,5 @@ base64 = "0.22"
 
 [dev-dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 tempfile = "3"

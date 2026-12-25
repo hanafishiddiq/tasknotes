@@ -109,9 +109,4 @@ describe("sidebar width", () => {
     // The sidebar must not become the edge's containing block, or the edge would scroll away with it.
     expect(value(".sidebar", "position")).toBeNull();
   });
-
-  it("hides the edge when the sidebar becomes a top strip on narrow windows", () => {
-    const narrow = rules.filter((rule) => rule.media?.includes("max-width"));
-    expect(ruleFor(".sidebar-resizer", "display", narrow) && declared(ruleFor(".sidebar-resizer", "display", narrow)!, "display")).toBe("none");
-  });
 });

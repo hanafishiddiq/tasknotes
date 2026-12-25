@@ -95,6 +95,19 @@ struct ImageRecord {
     bytes: Vec<u8>,
 }
 
+fn summary_of(document: &Document, format: ExportFormat, destination: &Path) -> ExportSummary {
+    ExportSummary {
+        destination: destination.to_path_buf(),
+        format,
+        lists: document.lists.len(),
+        tasks: document.tasks.len(),
+        note_folders: document.note_folders.len(),
+        notes: document.notes.len(),
+        note_links: document.note_links.len(),
+        private_notes: document.notes.iter().filter(|n| n.exclude_from_ai).count(),
+    }
+}
+
 /// Writes `document` to a new file or directory at `destination`, through a
 /// hidden partial copy published in one rename.
 #[cfg(not(target_arch = "wasm32"))]
@@ -111,16 +124,7 @@ fn write_document(
     if destination.symlink_metadata().is_ok() {
         return Err(TaskError::ExportDestinationExists);
     }
-    let summary = ExportSummary {
-        destination: destination.to_path_buf(),
-        format,
-        lists: document.lists.len(),
-        tasks: document.tasks.len(),
-        note_folders: document.note_folders.len(),
-        notes: document.notes.len(),
-        note_links: document.note_links.len(),
-        private_notes: document.notes.iter().filter(|n| n.exclude_from_ai).count(),
-    };
+    let summary = summary_of(document, format, destination);
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -130,7 +134,7 @@ fn write_document(
         ExportFormat::Json => serde_json::to_vec_pretty(document)
             .map_err(std::io::Error::other)
             .and_then(|bytes| write_private(&partial, &bytes)),
-        ExportFormat::Markdown => write_markdown(document, &partial),
+        ExportFormat::Markdown => write_markdown(document, &partial, &mut OnDisk),
     };
     let finished = written
         .and_then(|()| publish(&partial, destination, format))
@@ -402,6 +406,39 @@ impl TaskStore {
         serde_json::to_vec_pretty(&document).map_err(|e| TaskError::InvalidCommand(e.to_string()))
     }
 
+    /// The Markdown export as files in memory, for a browser, and its
+    /// summary with `name` as where it goes. An image whose bytes are only
+    /// online is `TaskImageElsewhere` (`images_elsewhere` names them).
+    #[cfg(not(durable_object))]
+    pub fn export_markdown_files(
+        &self,
+        include_private_notes: bool,
+        name: &str,
+    ) -> Result<(ExportSummary, Vec<ExportedFile>), TaskError> {
+        if include_private_notes && self.hides_private() {
+            return Err(TaskError::PrivateExportDesktopOnly);
+        }
+        let conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let document = self.read_document(&tx, include_private_notes, &|_: &str| None)?;
+        tx.commit()?;
+        let mut files = InMemory::default();
+        write_markdown(&document, Path::new(""), &mut files)?;
+        Ok((
+            summary_of(&document, ExportFormat::Markdown, Path::new(name)),
+            files.0,
+        ))
+    }
+
+    /// The images this database only describes, their bytes kept elsewhere.
+    pub fn images_elsewhere(&self) -> Result<Vec<String>, TaskError> {
+        collect(
+            &*self.connect()?,
+            "SELECT id FROM task_images WHERE bytes IS NULL ORDER BY id",
+            |row| row.get(0),
+        )
+    }
+
     fn read_document(
         &self,
         conn: &Connection,
@@ -636,15 +673,66 @@ fn collect<T>(
     Ok(rows.collect::<crate::db::Result<_>>()?)
 }
 
+/// Where a Markdown export goes: a directory on disk, or files held in
+/// memory for a browser to hand over as one archive.
+#[cfg(not(durable_object))]
+trait Shelf {
+    /// A new directory; its parent is there already.
+    fn dir(&mut self, path: &Path) -> std::io::Result<()>;
+    /// A directory and any parent it lacks.
+    fn dirs(&mut self, path: &Path) -> std::io::Result<()>;
+    /// A new file.
+    fn file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+}
+
 #[cfg(not(target_arch = "wasm32"))]
+struct OnDisk;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Shelf for OnDisk {
+    fn dir(&mut self, path: &Path) -> std::io::Result<()> {
+        private_dir(path)
+    }
+    fn dirs(&mut self, path: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(path)
+    }
+    fn file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        write_private(path, bytes)
+    }
+}
+
+/// A file of an export: its path with `/` between names, and its bytes.
+pub type ExportedFile = (String, Vec<u8>);
+
+/// Files only; an empty Note Folder leaves nothing, as in any archive.
+#[cfg(not(durable_object))]
+#[derive(Default)]
+struct InMemory(Vec<ExportedFile>);
+
+#[cfg(not(durable_object))]
+impl Shelf for InMemory {
+    fn dir(&mut self, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn dirs(&mut self, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let names: Vec<_> = path.iter().map(|name| name.to_string_lossy()).collect();
+        self.0.push((names.join("/"), bytes.to_vec()));
+        Ok(())
+    }
+}
+
+#[cfg(not(durable_object))]
 /// `Tasks/<List>.md` (Inbox for Tasks in no List), `Notes/<folder tree>/
 /// <Note title>.md` with a front-matter header, and a README.
-fn write_markdown(doc: &Document, root: &Path) -> std::io::Result<()> {
-    private_dir(root)?;
-    write_private(&root.join("README.md"), readme(doc).as_bytes())?;
+fn write_markdown(doc: &Document, root: &Path, shelf: &mut dyn Shelf) -> std::io::Result<()> {
+    shelf.dir(root)?;
+    shelf.file(&root.join("README.md"), readme(doc).as_bytes())?;
 
     let tasks_dir = root.join("Tasks");
-    private_dir(&tasks_dir)?;
+    shelf.dir(&tasks_dir)?;
     let mut names = Names::default();
     let mut groups: Vec<(Option<&str>, String, PathBuf)> =
         vec![(None, "Inbox".to_owned(), names.file(&tasks_dir, "Inbox"))];
@@ -696,26 +784,26 @@ fn write_markdown(doc: &Document, root: &Path) -> std::io::Result<()> {
             text.push_str(&markdown);
         }
         if let Some(dir) = file.parent() {
-            fs::create_dir_all(dir)?;
+            shelf.dirs(dir)?;
         }
-        write_private(&file, text.as_bytes())?;
+        shelf.file(&file, text.as_bytes())?;
     }
 
     if !doc.task_images.is_empty() {
         let images = tasks_dir.join("images");
-        private_dir(&images)?;
+        shelf.dir(&images)?;
         for image in &doc.task_images {
             let name = format!(
                 "{}.{}",
                 image.id,
                 crate::task_images::extension_of(&image.media_type)
             );
-            write_private(&images.join(name), &image.bytes)?;
+            shelf.file(&images.join(name), &image.bytes)?;
         }
     }
 
     let notes_dir = root.join("Notes");
-    private_dir(&notes_dir)?;
+    shelf.dir(&notes_dir)?;
     let folders: Vec<Placed> = doc
         .note_folders
         .iter()
@@ -733,7 +821,7 @@ fn write_markdown(doc: &Document, root: &Path) -> std::io::Result<()> {
     let mut dirs: Vec<&PathBuf> = folder_dirs.values().collect();
     dirs.sort();
     for dir in dirs {
-        private_dir(dir)?;
+        shelf.dir(dir)?;
     }
     let mut linked: HashMap<&str, Vec<&str>> = HashMap::new();
     for link in doc.note_links.iter().filter(|l| l.unlinked_at.is_none()) {
@@ -746,7 +834,7 @@ fn write_markdown(doc: &Document, root: &Path) -> std::io::Result<()> {
             .and_then(|id| folder_dirs.get(id))
             .unwrap_or(&notes_dir);
         let tasks = linked.get(note.id.as_str()).cloned().unwrap_or_default();
-        write_private(
+        shelf.file(
             &names.file(dir, &note.title),
             note_markdown(note, &tasks).as_bytes(),
         )?;
@@ -923,7 +1011,7 @@ struct Placed<'a> {
     label: String,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 /// A unique `<dir>/<label>.md` for each item, its children under
 /// `<dir>/<label>/`, in the order given. Parents come before children; a
 /// damaged (cyclic) tree is cut at `root`.
@@ -957,7 +1045,7 @@ fn place_tree<'a>(items: &[Placed<'a>], root: &Path, names: &mut Names) -> Vec<(
     placed
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 /// File names unique per directory as macOS file systems compare them:
 /// ignoring case and Unicode form, so a precomposed "Café" and one with a
 /// combining accent are one name.
@@ -966,7 +1054,7 @@ struct Names {
     taken: HashMap<PathBuf, std::collections::HashSet<String>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 impl Names {
     /// A safe, unused `<dir>/<name>.md` for a title.
     fn file(&mut self, dir: &Path, title: &str) -> PathBuf {

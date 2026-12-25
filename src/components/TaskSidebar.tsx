@@ -1,4 +1,3 @@
-import { transport } from "../lib/transport";
 import {
   Fragment, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode,
 } from "react";
@@ -464,13 +463,11 @@ export default function TaskSidebar({
 
       <div className="sidebar-spacer" />
       {pomodoro}
-      {transport.capabilities.pomodoro && (
-        <button type="button" className="folder folder--quiet" disabled={busy}
-          aria-label="Pomodoro" aria-current={pomodoroPageActive ? "page" : undefined}
-          onClick={onOpenPomodoroPage}>
-          <Timer size={16} aria-hidden="true" /><span className="folder-name">Pomodoro</span>
-        </button>
-      )}
+      <button type="button" className="folder folder--quiet" disabled={busy}
+        aria-label="Pomodoro" aria-current={pomodoroPageActive ? "page" : undefined}
+        onClick={onOpenPomodoroPage}>
+        <Timer size={16} aria-hidden="true" /><span className="folder-name">Pomodoro</span>
+      </button>
       <button type="button" className="folder folder--quiet" disabled={busy}
         aria-label="Settings" aria-current={settingsActive ? "page" : undefined} onClick={onOpenSettings}>
         <Settings size={16} aria-hidden="true" /><span className="folder-name">Settings</span>

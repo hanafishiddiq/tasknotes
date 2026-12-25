@@ -56,16 +56,6 @@ describe("long names on one line", () => {
     expect(value(".undo-bar > span", "min-width")).toBe("0");
   });
 
-  it("caps a sidebar entry in the narrow window, where the sidebar becomes a sideways row", () => {
-    const narrow = rules.filter((rule) => rule.media?.includes("max-width: 720px"));
-    const cap = narrow.find((rule) => selectorsOf(rule).includes(".folder-row") && declared(rule, "max-width") !== null);
-    expect(cap && declared(cap, "max-width")).toBe("200px");
-    // The name's button shrinks inside the capped entry; otherwise names run over each other.
-    const shrink = narrow.find((rule) => selectorsOf(rule).includes(".folder-row .folder") && declared(rule, "min-width") !== null);
-    expect(shrink && declared(shrink, "min-width")).toBe("0");
-    expect(shrink && declared(shrink, "flex")).toBe("0 1 auto");
-  });
-
   it("lets the column and page titles shrink beside their buttons and counts", () => {
     // A flex item does not shrink below its text unless told, so it would push the New note button out.
     expect(value(".note-list-header h1", "min-width")).toBe("0");

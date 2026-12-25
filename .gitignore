@@ -47,3 +47,7 @@ __pycache__/
 *.dmg
 *.app/
 *.pkg
+
+# The core compiled for the website (scripts/build-web-core.mjs) and its build
+src/web/core/
+dist-web/

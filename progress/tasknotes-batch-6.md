@@ -59,7 +59,20 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Han masuk di app (2026-12-11)
     - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
-  - [ ] Tiket 04–06
+  - [ ] Tiket 04: website dan HP (`feat/batch6-04-website`)
+    - [x] Tiket dicocokkan dengan keputusan sesudahnya (2026-12-25): "Offline seperti Tiket 03" diganti aturan Tiket 07 (edit saat Offline hanya bila salinan tersimpan di browser), dan Settings memakai Snapshots (08) serta Overwritten (07)
+    - [x] Core jalan di browser dengan SQLite tersimpan (OPFS), dan salinan di memori sebagai cadangan (2026-12-25): dibuktikan di Chromium, Firefox, dan WebKit; jendela privat memakai salinan di memori
+    - [x] Mesin sinkronisasi satu untuk Mac dan website (aturan kirim, feed, Offline), tes Mac tetap hijau (2026-12-25)
+    - [x] Daftar perintah jendela satu untuk Mac dan website (2026-12-25), dijaga tes: perintah baru yang tidak dijawab website membuat tes gagal
+    - [x] Website dilayani Worker: halaman, login, keamanan (CSP), manifest dan ikon (2026-12-25, hanya `wrangler dev`; belum di-deploy)
+    - [x] Fitur setara app Mac di website (2026-12-25): Settings, Agent Key, persetujuan Bulk Change, Undo, Removed, ekspor, riwayat Pomodoro. Beda satu: New task memakai ⌥N, karena browser menahan ⌘N
+    - [x] Tampilan HP di bawah 768 px (2026-12-25): sidebar jadi drawer, Task terbuka jadi lembar penuh, tombol Kembali menutup lapisan teratas, tahan lalu seret untuk mengurutkan. Axe, tap target 44 px, dan tanpa scroll samping diuji di tiga browser
+    - [x] Pengukuran 5.000 Task (2026-12-25, lokal): Task pertama di HP yang diperlambat 3,8 detik saat belum ada salinan (seluruh Akun 11,9 detik) dan 0,25 detik dari salinan; halaman daftar p95 2,9 ms, centang p95 48 ms, perubahan dari perangkat lain p95 35 ms
+    - [x] Uji Tiket 04 di Chromium, WebKit, dan Firefox lewat `wrangler dev` hijau di CI (2026-12-25, `a1117d9`, 18/18 cek)
+    - [x] `/code-review` Tiket 04 (2026-12-25): 10 bug dari review dan tes sesudahnya diperbaiki. Terberat: ganti Akun di browser yang sama membuang perubahan yang belum terkirim; kini perubahan itu menunggu sampai Akunnya masuk lagi. Note yang diketik tepat sebelum tab ditutup juga tidak hilang
+    - [x] PR Tiket 04 ke `main` dengan CI hijau (Draft PR #77, 2026-12-25; belum di-merge)
+    - [ ] Tiket 04 live dan dicek di HP sungguhan
+  - [ ] Tiket 05–06
 - [x] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
   - [x] Dibangun (2026-12-11, branch `feat/batch6-08-snapshots-in-settings`): Settings menampilkan Snapshot Akun (terbaru dulu, jenis, waktu, ukuran; Pre-restore ditandai tidak pernah dihapus otomatis), "Take a Snapshot now", restore yang bertanya dulu dan menyebut apa yang tetap disimpan; jendela reload setelah copy Mac ini dibangun ulang lalu kembali ke Settings. Snapshot schema lama (v33) dibawa maju lewat migrasi yang sama dengan Backup file, dibuktikan dengan fixture asli dari kode v33
   - [x] Draft PR #74 + `/code-review` (2026-12-11): tidak ada pelanggaran aturan; 5 temuan diperbaiki dengan tes. Durable Object sementara untuk Snapshot lama tidak pernah menyimpan data Akun (transaksinya selalu dibatalkan); urutan tabel di Snapshot tidak lagi membuat restore ditolak; tes menjaga tiap migrasi berhenti di schema yang diminta; ukuran Snapshot ikut di jawaban; jendela tetap reload 20 detik sesudah restore walau Mac sedang offline. Semua suite hijau lokal kecuali satu tes jendela pencarian yang lolos 3/3 saat dijalankan sendiri dan tidak disentuh branch ini
@@ -75,12 +88,29 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
   - [ ] Jendela putih sesudah pasang versi baru
     - [x] Penyebab (2026-12-12): app membaca Keychain di thread utama saat start. macOS menahan jawabannya sampai Han mengklik dialog (tiap install, karena signature ad-hoc berubah), WebKit tidak bisa menyalakan halaman selama itu, prosesnya mati, lalu "no current item to reload". Log kejadian asli dan uji dengan Keychain palsu menunjukkan jejak yang sama
     - [x] Perbaikan (Draft PR #76, branch `fix/keychain-wait-at-start`): Akun dibuka di thread sendiri; selama menunggu, jendela bilang "Opening your Account…" dan menyuruh memilih Always Allow. Dibuktikan di app debug: jendela hidup selama menunggu dan pulih walau proses halamannya dimatikan. `/code-review`: tanpa pelanggaran; ⌘Q saat menunggu kini langsung keluar (tadinya 15 detik). Dialog Keychain-nya sendiri tetap muncul tiap install
-    - [ ] Merge ke `main` ("ya" Han); ikut terpasang di build install berikutnya
+    - [x] PR #76 di-merge ke `main` (`340e185`, "ya" Han 2026-12-12, CI hijau 16/16). Ikut diperbaiki: tes jam miring yang kadang merah di CI karena tidak menunggu jawaban yang mengukur jam; kode app-nya benar
+    - [ ] Terpasang lewat build install berikutnya, lalu dicek dengan dialog Keychain asli
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
 
-- [ ] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
+- [ ] 🔒 "ya" untuk merge PR #77 (website dan tampilan HP) ke `main`
+  - Cara: balas "ya, merge #77" di chat; dikerjakan agen. Merge tidak men-deploy apa pun
+  - Menahan: Tiket 04 live dan dicek di HP sungguhan
+- [ ] 🔒 "ya" untuk deploy Worker supaya website terbuka di `tasknotes.adamaja.store`
+  - Cara: sesudah merge, balas "ya, deploy website" di chat; dikerjakan agen
+  - Menahan: Tiket 04 live dan dicek di HP sungguhan
+- [ ] Cek website di HP sungguhan (Safari iPhone atau Chrome Android)
+  - Cara: sesudah deploy, buka `tasknotes.adamaja.store` di HP: tambah Task, tambah foto, ketik di Note, tahan lalu seret Task, tambahkan ke layar utama
+  - Menahan: Tiket 04 live dan dicek di HP sungguhan
+- [ ] 🔒 "ya" untuk menaikkan Sign-up Limit dari 1 ke 10
+  - Cara: sesudah website dicek, balas "ya, naikkan ke 10" di chat; dikerjakan agen lewat Admin
+  - Menahan: Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
+- [ ] 🔒 "ya" untuk pasang build baru di Mac
+  - Cara: balas "ya, pasang" di chat; dikerjakan agen dengan backup dulu. Membawa perbaikan jendela putih dan permintaan Bulk Change yang langsung muncul
+  - Menahan: Terpasang lewat build install berikutnya, lalu dicek dengan dialog Keychain asli
+
+- [x] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
   - Cara: balas "ya, merge" di chat; dikerjakan agen. Belum memasang apa pun; ikut di build install berikutnya
   - Menahan: Jendela putih sesudah pasang versi baru
 - [x] 🔒 "ya" untuk deploy Worker dan pasang app Mac baru (Tiket 07)
@@ -94,3 +124,4 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - 2026-12-09 · 97e95a1d
 - 2026-12-11 · 94ade3fe
 - 2026-12-12 · 074a97f6
+- 2026-12-25 · 746ec388

@@ -3,7 +3,7 @@ import {
 } from "react";
 import {
   ArrowDownWideNarrow, CheckCircle2, LoaderCircle, LockKeyhole, NotebookText, Search, SearchX, SquarePen,
-  Tag,
+  Tag, Menu, X,
 } from "lucide-react";
 import {
   taskApi, NO_FILTERS, TASK_PAGE_SIZE, checkActionArgs, checkActionOf, hidesCompleted, placeLocally, sortOf,
@@ -45,7 +45,7 @@ import { useBriefNotice } from "./lib/use-brief-notice";
 import { errorMessage, isListRemoved } from "./lib/error-message";
 import { listenForQuit } from "./lib/quit";
 import { listenForQuickCapture, shellApi } from "./lib/shell-api";
-import { isSaveShortcut, newTaskKeys } from "./lib/shortcuts";
+import { isSaveShortcut, saveKeys, saveKeysAria, saveKeysSpoken, newTaskKeys } from "./lib/shortcuts";
 import {
   ALL_NOTES, noteApi, type Note, type NoteFolder, type NotePage, type NoteScope,
 } from "./lib/note-api";
@@ -61,6 +61,8 @@ import { useCountPlacement } from "./lib/count-placement";
 import { useUnfinishedCounts } from "./lib/use-unfinished-counts";
 import { captureScrollAnchor, holdScrollAnchor, type ScrollAnchor } from "./lib/scroll-anchor";
 import SettingsView from "./components/SettingsView";
+import PhoneDialog from "./components/PhoneDialog";
+import { usePhone } from "./lib/phone";
 import AccountNotices from "./components/AccountNotices";
 import { transport } from "./lib/transport";
 import { takeOpenAfterReload } from "./lib/account-api";
@@ -388,7 +390,12 @@ export default function App() {
   useEffect(() => {
     // Only Notes save on a delay, so they are what can hold a quit back.
     // Showing Notes keeps the folder in view; only an unsaved Note can hold the quit back.
-    const stop = listenForQuit(() => { setNotesOpened(true); setWorkspace("notes"); });
+    const stop = listenForQuit(() => {
+      // The website asks at every change of tab, which nothing holds back: the person stays where they were.
+      if (transport.capabilities.website) return;
+      setNotesOpened(true);
+      setWorkspace("notes");
+    });
     return () => void stop.then((unlisten) => unlisten());
   }, []);
 
@@ -1412,6 +1419,9 @@ export default function App() {
     run: () => { focusInTasks("search"); setSearchDraft(text); },
   });
 
+  const phone = usePhone();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
   const keepMounted = useMemo(() => new Set(expandedId ? [expandedId] : []), [expandedId]);
 
   const pageTitle = view.kind === "all" ? "All tasks"
@@ -1448,41 +1458,64 @@ export default function App() {
   // After a refused search the rows on hand belong to the previous query.
   const countKnown = !(loadError && filtering);
 
+  const taskSheet = phone && expandedId !== null && workspace === "tasks"
+    && shownTasks.some((task) => task.id === expandedId);
+  const leaveDrawer = (go: () => void) => { setDrawerOpen(false); go(); };
+  const menuButton = phone && (
+    <button type="button" className="icon-button" aria-label="Menu" aria-haspopup="dialog" aria-expanded={drawerOpen}
+      onClick={() => setDrawerOpen(true)}>
+      <Menu size={20} aria-hidden="true" />
+    </button>
+  );
+  const sidebarView = (
+    <TaskSidebar
+      pomodoro={capabilities.pomodoro
+        ? <PomodoroControl pomodoro={pomodoro} tasks={tasks} openTaskId={expandedId} />
+        : null}
+      view={view} notesActive={workspace !== "tasks"} onOpenNotes={() => leaveDrawer(openNotes)}
+      removedActive={workspace === "removed"} onOpenRemoved={() => leaveDrawer(openRemoved)}
+      pendingApprovals={approvals.count} approvalsActive={workspace === "approvals"}
+      onOpenApprovals={() => leaveDrawer(openApprovals)}
+      allNotesCurrent={workspace === "notes" && noteScope.kind === "all"}
+      noteFolders={notesOpened && (
+        <NoteFolderTree folders={noteFolders}
+          currentId={workspace === "notes" && noteScope.kind === "folder" ? noteScope.folderId : null}
+          disabled={busy}
+          onOpen={(folder) => leaveDrawer(() => openNotes({ kind: "folder", folderId: folder.id }))}
+          onRemoved={folderRemoved} />
+      )}
+      lists={lists} counts={unfinishedCounts} countPlacement={countPlacement}
+      listError={listError}
+      hasMoreLists={Boolean(listCursor)} busy={busy}
+      theme={appearance.theme} onToggleTheme={appearance.toggle}
+      settingsActive={workspace === "settings"} onOpenSettings={() => leaveDrawer(openSettings)}
+      pomodoroPageActive={workspace === "pomodoro"} onOpenPomodoroPage={() => leaveDrawer(openPomodoroPage)}
+      onNavigate={(next) => leaveDrawer(() => navigate(next))} onCreateList={createList} onCreateSubList={createListIn} onRenameList={renameList}
+      onReorderList={reorderList} onPlaceList={placeList} onMoveList={moveList} onStyleList={styleList}
+      onRemoveList={(list) => setListRemoved(list, true)}
+      onLoadMoreLists={loadMoreLists}
+      resizer={!phone && <SidebarResizer width={sidebar.width} max={sidebar.max}
+        onPreview={sidebar.preview} onResize={sidebar.setWidth} />}
+    />
+  );
+
   return (
     <div className="app-shell" inert={paletteOpen} ref={sidebar.shellRef}
       style={{ "--sidebar-width": `${sidebar.width}px` } as CSSProperties}>
-      <TaskSidebar
-        pomodoro={capabilities.pomodoro
-          ? <PomodoroControl pomodoro={pomodoro} tasks={tasks} openTaskId={expandedId} />
-          : null}
-        view={view} notesActive={workspace !== "tasks"} onOpenNotes={() => openNotes()}
-        removedActive={workspace === "removed"} onOpenRemoved={openRemoved}
-        pendingApprovals={approvals.count} approvalsActive={workspace === "approvals"}
-        onOpenApprovals={openApprovals}
-        allNotesCurrent={workspace === "notes" && noteScope.kind === "all"}
-        noteFolders={notesOpened && (
-          <NoteFolderTree folders={noteFolders}
-            currentId={workspace === "notes" && noteScope.kind === "folder" ? noteScope.folderId : null}
-            disabled={busy}
-            onOpen={(folder) => openNotes({ kind: "folder", folderId: folder.id })}
-            onRemoved={folderRemoved} />
-        )}
-        lists={lists} counts={unfinishedCounts} countPlacement={countPlacement}
-        listError={listError}
-        hasMoreLists={Boolean(listCursor)} busy={busy}
-        theme={appearance.theme} onToggleTheme={appearance.toggle}
-        settingsActive={workspace === "settings"} onOpenSettings={openSettings}
-        pomodoroPageActive={workspace === "pomodoro"} onOpenPomodoroPage={openPomodoroPage}
-        onNavigate={navigate} onCreateList={createList} onCreateSubList={createListIn} onRenameList={renameList}
-        onReorderList={reorderList} onPlaceList={placeList} onMoveList={moveList} onStyleList={styleList}
-        onRemoveList={(list) => setListRemoved(list, true)}
-        onLoadMoreLists={loadMoreLists}
-        resizer={<SidebarResizer width={sidebar.width} max={sidebar.max}
-          onPreview={sidebar.preview} onResize={sidebar.setWidth} />}
-      />
+      {phone ? (
+        <PhoneDialog open={drawerOpen} className="drawer" label="Places" onClose={() => setDrawerOpen(false)}>
+          <button type="button" className="icon-button drawer-close" aria-label="Close menu" autoFocus
+            onClick={() => setDrawerOpen(false)}>
+            <X size={18} aria-hidden="true" />
+          </button>
+          {sidebarView}
+        </PhoneDialog>
+      ) : sidebarView}
+      {phone && !["tasks", "notes"].includes(workspace) && <header className="phone-bar">{menuButton}</header>}
 
       <main className="main-view" hidden={workspace !== "tasks"}>
         <header className="toolbar">
+          {menuButton}
           <span className="toolbar-grow" />
           <label className="toolbar-search" htmlFor="task-search">
             <Search size={15} aria-hidden="true" />
@@ -1606,13 +1639,13 @@ export default function App() {
                   </div>
                   <div className="capture-actions">
                     <span>Starts as Ready</span>
-                    <span id="add-task-shortcut" hidden>Command Return</span>
+                    <span id="add-task-shortcut" hidden>{saveKeysSpoken}</span>
                     <button className="button button-primary" type="submit"
-                      aria-keyshortcuts="Meta+Enter" aria-describedby="add-task-shortcut"
+                      aria-keyshortcuts={saveKeysAria} aria-describedby="add-task-shortcut"
                       disabled={!title.trim() || captureDisabled || composerImagesPending > 0}>
                       {creating && <LoaderCircle className="spin" size={14} aria-hidden="true" />}
                       {creating ? "Adding..." : "Add task"}
-                      {!creating && <kbd className="save-shortcut" aria-hidden="true">⌘↵</kbd>}
+                      {!creating && <kbd className="save-shortcut" aria-hidden="true">{saveKeys}</kbd>}
                     </button>
                   </div>
                 </div>
@@ -1659,9 +1692,10 @@ export default function App() {
               </div>
             )}
 
-            <AccountNotices onOpenSettings={openSettings} />
+            {/* Behind a phone's Task sheet nothing shows: there the sheet has them. */}
+            {!taskSheet && <AccountNotices onOpenSettings={openSettings} />}
 
-            {error && <div role="alert" className="error-banner">
+            {error && !taskSheet && <div role="alert" className="error-banner">
               <span>{error}</span>
               {refreshError && <button className="button button-small" type="button" onClick={retryFirstLoad}>Refresh list</button>}
             </div>}
@@ -1777,6 +1811,12 @@ export default function App() {
                         onCheck={() => checkTask(task)}
                         checkHeld={Boolean(savingId) || placingTask}
                         shown={workspace === "tasks"}
+                        sheetNotices={taskSheet && expandedId === task.id && (
+                          <>
+                            <AccountNotices onOpenSettings={openSettings} />
+                            {error && <div role="alert" className="error-banner"><span>{error}</span></div>}
+                          </>
+                        )}
                         edits={drafts.get(task.id)}
                         onEdits={(edits) => drafts.set(task.id, edits)}
                         reorderable={canPlace}
@@ -1862,11 +1902,10 @@ export default function App() {
         )}
       </SettingsView>
       <RemovedView hidden={workspace !== "removed"} refreshKey={removedKey} onRestored={restored} />
-      {capabilities.pomodoro && (
-        <PomodoroPage hidden={workspace !== "pomodoro"} refreshKey={pomodoroPageKey} pomodoro={pomodoro}
-          lists={lists} knownTitles={taskTitles}
-          onOpenTask={(taskId) => showTaskAlone(taskId, "pomodoro")} />
-      )}
+      {/* Where there is no timer (the website) the page is the focus record alone. */}
+      <PomodoroPage hidden={workspace !== "pomodoro"} refreshKey={pomodoroPageKey} pomodoro={pomodoro}
+        lists={lists} knownTitles={taskTitles}
+        onOpenTask={(taskId) => showTaskAlone(taskId, "pomodoro")} />
       <ApprovalsView hidden={workspace !== "approvals"} refreshKey={approvals.count}
         onDecided={bulkDecided} />
       {notesOpened && (
@@ -1878,7 +1917,7 @@ export default function App() {
             folders={noteFolders.options} request={notesRequest}
             onOpenTask={(taskId) => showTaskAlone(taskId, "linked")}
             refreshKey={notesRefresh} onRemoved={noteRemoved}
-            onScopeHidden={() => setNoteScope(ALL_NOTES)} />
+            onScopeHidden={() => setNoteScope(ALL_NOTES)} phone={phone} menuButton={menuButton} />
         </Suspense>
       )}
       {paletteOpen && (

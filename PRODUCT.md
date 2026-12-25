@@ -31,7 +31,7 @@ Progress is first-class (percentage, dated Progress Entries, Next Step), and hum
 - Navigation: All Tasks (default), Inbox, Lists, Notes, Removed, Settings.
 - Task: title, description, List, tags, optional date deadline with overdue indicator, work status, five priorities (Very Low…Very High, Medium default), progress 0–100, Next Step, Progress Entries.
 - Status group order In Progress → Ready → Completed under Newest and Custom; Priority and Difficulty mix In Progress and Ready by level, Completed below (ADR 0014). Removed is a separate reversible disposition, never "deleted".
-- Priority must be shown with label and symbol, not color alone.
+- Priority must be shown with label and symbol, not color alone. On a phone, a Task row shows the symbol alone (its name is read aloud); the open Task shows both.
 - Light and dark themes are both required (spec story 38); owner chose dark as the default.
 - Keyboard navigation, Cmd+K, clear focus, Undo, Reduce Motion; subtle motion only.
 - Paginated/virtualized lists; near-60 FPS scrolling target.

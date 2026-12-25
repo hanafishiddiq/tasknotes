@@ -1,11 +1,15 @@
 //! The native backend: rusqlite. Used by the desktop's Device Copy, the CLI,
-//! MCP, the tests and the one-time move into an Account (ADR 0015).
+//! MCP, the tests and the one-time move into an Account (ADR 0015), and by
+//! the website's Device Copy (ADR 0016), where each database has one
+//! connection that every operation shares: the browser's file system takes
+//! one at a time, and a Web Worker runs one operation at a time anyway.
 
 use std::cell::RefCell;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(browser))]
 use std::time::Duration;
 
 use rusqlite::limits::Limit;
@@ -66,6 +70,34 @@ impl Database {
                 .find(|(path, _)| *path == self.path)
                 .map(|(_, conn)| Conn::Shared(Rc::clone(conn)))
         })
+    }
+}
+
+#[cfg(browser)]
+thread_local! {
+    /// The one connection to each open database.
+    static SHARED: RefCell<Vec<(PathBuf, Rc<Connection>)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(browser)]
+impl Database {
+    /// This database's one connection, opened the first time.
+    pub fn shared(&self) -> Result<Conn> {
+        SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            if let Some((_, conn)) = shared.iter().find(|(path, _)| *path == self.path) {
+                return Ok(Conn::Shared(Rc::clone(conn)));
+            }
+            let conn = Rc::new(Connection::open(&self.path)?);
+            shared.push((self.path.clone(), Rc::clone(&conn)));
+            Ok(Conn::Shared(conn))
+        })
+    }
+
+    /// Closes this database's connection, so its file can be let go or
+    /// removed.
+    pub fn close(&self) {
+        SHARED.with(|shared| shared.borrow_mut().retain(|(path, _)| *path != self.path));
     }
 }
 
@@ -187,10 +219,17 @@ impl Connection {
         Self::wrap(rusqlite::Connection::open_in_memory()?)
     }
 
+    /// Whether a transaction is open on this connection.
+    #[cfg(browser)]
+    pub fn in_transaction(&self) -> bool {
+        !self.raw.is_autocommit()
+    }
+
     /// Replaces this database with a copy of `source` in one backup step,
     /// which holds the write lock on this file for the whole copy: other
     /// connections see the old data or the new, never a mix. `false` when
     /// the lock stayed taken for longer than `give_up_after`.
+    #[cfg(not(browser))]
     pub fn copy_from(&mut self, source: &Connection, give_up_after: Duration) -> Result<bool> {
         use rusqlite::backup::{Backup, StepResult};
         let copy = Backup::new(&source.raw, &mut self.raw)?;
@@ -205,6 +244,7 @@ impl Connection {
         }
     }
 
+    #[cfg(not(browser))]
     pub fn busy_timeout(&self, timeout: Duration) -> Result<()> {
         Ok(self.raw.busy_timeout(timeout)?)
     }

@@ -518,3 +518,48 @@ fn both_exports_carry_a_tasks_checklist() {
     assert!(inbox.contains("### Subtasks\n\n- [x] Book the train\n- [ ] Pack\n  the bag\n"));
     assert!(!inbox.contains("Synthetic dropped item"));
 }
+
+/// The website has no Downloads folder of its own to write in: it gets the
+/// same files in memory (batch 6, Ticket 04).
+#[test]
+fn a_markdown_export_in_memory_holds_the_files_the_one_on_disk_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::open_as(&dir.path().join("web.db"), Interface::Web).unwrap();
+    let list = store
+        .create_list(CreateList {
+            name: "Synthetic outer".into(),
+        })
+        .unwrap();
+    store
+        .create_task_in_list(
+            CreateTask {
+                title: "Synthetic".into(),
+                description: "".into(),
+            },
+            Some(&list.id),
+        )
+        .unwrap();
+    let (summary, files) = store
+        .export_markdown_files(true, "Synthetic export.zip")
+        .unwrap();
+    let on_disk = dir.path().join("out");
+    let written = store
+        .export_data(ExportRequest {
+            format: ExportFormat::Markdown,
+            destination: on_disk.clone(),
+            include_private_notes: true,
+        })
+        .unwrap();
+    assert_eq!(
+        (summary.tasks, summary.lists),
+        (written.tasks, written.lists)
+    );
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["README.md", "Tasks/Inbox.md", "Tasks/Synthetic outer.md"]
+    );
+    for (name, bytes) in files.iter().filter(|(name, _)| name != "README.md") {
+        assert_eq!(&std::fs::read(on_disk.join(name)).unwrap(), bytes, "{name}");
+    }
+}

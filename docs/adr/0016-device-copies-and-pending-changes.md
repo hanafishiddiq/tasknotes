@@ -77,3 +77,10 @@ Ticket 01, 2026-12-10: the server half, in `tasknotes-core` (`src/commands.rs`, 
 
 - **Editing while Offline (Ticket 07, 2026-12-12).** The Offline rule above now reads as ADR 0021 says; how it is built is in ADR 0021's implementation notes. The session admits every change Offline except a Bulk Change's decision; a resync keeps Pending Changes (after a Restore, as "keep as Overwritten"); a sign-out keeps a copy that still holds Pending Changes, and they are sent once this Mac signs in to the same Account again.
 
+- **The website (Ticket 04, 2026-12-25).**
+  - **One engine, one list of commands.** What the Mac's session decided (what to send next, what an answer means, Offline, the grace, resync) moved into `tasknotes_client::engine`, which does no I/O. The Mac's threads and the website's Web Worker (`crates/tasknotes-web`, `src/web/keeper.ts`) both ask it. `tasknotes_client::window` answers the window's commands for both.
+  - **Where the copy is.** SQLite in wasm (`sqlite-wasm-rs`) over synchronous access handles in the Origin Private File System. Only one tab can hold those, so a Web Lock guards them. The tab in sight has the file. A tab that goes out of sight sends what waits, closes the file and lets go of it; a tab that cannot have it within 1.5 seconds works from a copy in memory.
+  - **The copy in memory** is also what a private window gets. Such a copy goes with its tab, so past the grace the tab is read only, and the browser asks before closing it while a change waits. Where the copy is kept, editing Offline works as ADR 0021 says.
+  - **Before the whole Account is here** the window shows the first Tasks. The engine takes no change until the copy is whole, so a change made meanwhile waits for that moment.
+  - **A dead line.** A browser does not always notice that its network went away: the feed is asked for a sign of life every 20 seconds and given up after 8 without an answer. The Durable Object answers without waking.
+  - **Not there:** opening the website with no network at all (no service worker), the Pomodoro timer, sound, the menu bar and Quick Capture. The focus record is shown to read.

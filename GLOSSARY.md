@@ -160,7 +160,7 @@ The value a field held from one writer (a device, an Agent Key or a Member) that
 _Avoid_: Conflict (that is a refused change), Lost edit, Losing version.
 
 **Offline**:
-A device that has lost its connection for longer than a short grace (about 30 seconds). It keeps showing its Device Copy and takes every edit as a Pending Change, under the banner "Offline — your changes are sent when you're back" with how many wait; only approving or declining a Bulk Change waits for it to be back (ADR 0021). It sends its Pending Changes once it is back.
+A device that has lost its connection for longer than a short grace (about 30 seconds). It keeps showing its Device Copy and takes every edit as a Pending Change, under the banner "Offline — your changes are sent when you're back" with how many wait; only approving or declining a Bulk Change waits for it to be back (ADR 0021). It sends its Pending Changes once it is back. A browser tab whose copy is only in memory (a private window) takes no edit while Offline, and its banner says so.
 
 **Agent Key**:
 A secret an Account creates in Settings for one AI agent or the CLI, shown once, named, revocable, with its last use shown. Every AI request names one; it replaces the local grant of the CLI and MCP (ADR 0018).

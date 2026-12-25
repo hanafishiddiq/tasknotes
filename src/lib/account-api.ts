@@ -22,6 +22,15 @@ export interface AccountStatus {
   loading: boolean;
   /** Changes made here and not yet confirmed. */
   pending: number;
+  /** The copy outlives this window; without it, Offline is read only and a closed tab loses what waits. */
+  kept?: boolean;
+}
+
+/** What Offline means here: a copy that goes with its tab takes no change it could lose. */
+export function offlineText(status: AccountStatus): string {
+  return status.kept === false
+    ? "Offline — this browser cannot keep changes, so nothing can be changed until you're back."
+    : "Offline — your changes are sent when you're back.";
 }
 
 export type Counts = Record<string, number>;
@@ -59,6 +68,8 @@ export type AccountEvent =
   | { kind: "opened" }
   | { kind: "status"; status: AccountStatus }
   | { kind: "applied"; outside: boolean }
+  /** More of the Account is here while the copy is first built. */
+  | { kind: "filling"; table: string }
   | { kind: "refused"; command: string; code: string; message: string }
   | { kind: "overwritten"; count: number }
   | { kind: "notice"; notice: ChangeNotice }

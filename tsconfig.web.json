@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "customConditions": ["website"], "types": ["vite/client"] },
+  "include": ["src/main.tsx", "src/vite-env.d.ts", "src/web"],
+  "exclude": []
+}

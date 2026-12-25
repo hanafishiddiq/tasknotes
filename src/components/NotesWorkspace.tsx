@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Bot, BotOff, Folder as FolderIcon, LoaderCircle, Pin, PinOff, Search, SquarePen, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Bot, BotOff, ChevronLeft, Folder as FolderIcon, LoaderCircle, Pin, PinOff, Search, SquarePen, Trash2 } from "lucide-react";
 import { errorMessage, isFolderRemoved } from "../lib/error-message";
 import { ALL_NOTES, noteApi, type Note, type NoteScope, type NoteSummary } from "../lib/note-api";
 import type { FolderOption } from "../lib/use-note-folders";
@@ -7,6 +7,7 @@ import { saveBeforeQuit } from "../lib/quit";
 import { removedApi } from "../lib/removed-api";
 import NoteEditor, { type NoteEditorHandle } from "./NoteEditor";
 import NoteSnippet from "./NoteSnippet";
+import { useBackCloses } from "../lib/phone";
 import NoteLinkedTasks from "./NoteLinkedTasks";
 
 // Typing settles before an autosave reaches the core.
@@ -80,6 +81,10 @@ interface NotesWorkspaceProps {
   onRemoved: (note: Note) => void;
   /** Called when the core says the open folder is now hidden by Removed. */
   onScopeHidden: () => void;
+  /** A phone shows the list or the open Note, never both. */
+  phone?: boolean;
+  /** Opens the phone's drawer. */
+  menuButton?: ReactNode;
 }
 
 /** Arrow keys move focus between the Notes in the list. */
@@ -103,8 +108,11 @@ function placeEdited(list: NoteSummary[], item: NoteSummary): NoteSummary[] {
 /** The Notes list beside one open Note, as in Apple Notes. */
 export default function NotesWorkspace({
   hidden, scope, scopeName, folders, request, onOpenTask, refreshKey, onRemoved, onScopeHidden,
+  phone = false, menuButton,
 }: NotesWorkspaceProps) {
   const [notes, setNotes] = useState<NoteSummary[]>([]);
+  // An empty list says so only once it has been read.
+  const [listed, setListed] = useState(false);
   // Where the next page of older Notes starts; null once every Note is listed.
   const [moreCursor, setMoreCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -114,6 +122,11 @@ export default function NotesWorkspace({
     { folderId: null, pinned: false, excludeFromAi: false },
   );
   const [placing, setPlacing] = useState(false);
+  // On a phone: the Note covers the list once the person opens or starts one.
+  const [reading, setReading] = useState(false);
+  const openScope = scopeKey(scope);
+  useEffect(() => setReading(false), [openScope]);
+  useBackCloses(phone && reading && !hidden, () => setReading(false));
   const [searchDraft, setSearchDraft] = useState("");
   // The search the list shows; empty means the scope's Notes.
   const [searchText, setSearchText] = useState("");
@@ -177,6 +190,7 @@ export default function NotesWorkspace({
       const page = await noteApi.list(null, scope);
       if (!active || generation !== listGeneration.current) return;
       setNotes(page.items);
+      setListed(true);
       setMoreCursor(page.nextCursor);
       if (!left || (first && pickedByPerson.current)) return;
       const next = await firstOf(page.items);
@@ -204,6 +218,7 @@ export default function NotesWorkspace({
       .then((page) => {
         if (generation !== listGeneration.current) return;
         setNotes(page.items);
+        setListed(true);
         setMoreCursor(page.nextCursor);
         setError(null);
       })
@@ -226,11 +241,14 @@ export default function NotesWorkspace({
       .then(async (page) => {
         if (generation !== listGeneration.current) return;
         setNotes(page.items);
+        setListed(true);
         setMoreCursor(page.nextCursor);
         // Without a chosen Note, the first match opens unless something is already open.
         const target = request.openId ??
           (saved.current.id === null && !dirty.current ? page.items[0]?.id : undefined);
         if (target) await openNote(target);
+        // Only the Note asked for covers a phone's list; a first match does not.
+        if (!request.openId) setReading(false);
       })
       .catch((reason) => {
         if (generation === listGeneration.current) setError("Search couldn't run: " + errorMessage(reason));
@@ -305,6 +323,7 @@ export default function NotesWorkspace({
 
   async function openNote(id: string) {
     pickedByPerson.current = true;
+    if (id === saved.current.id) setReading(true);
     if (id === saved.current.id || !(await flush())) return;
     try {
       const note = await noteApi.get(id);
@@ -313,6 +332,7 @@ export default function NotesWorkspace({
         return;
       }
       show(savedFrom(note));
+      setReading(true);
     } catch (reason) {
       setError(errorMessage(reason));
     }
@@ -467,13 +487,16 @@ export default function NotesWorkspace({
 
   async function newNote() {
     pickedByPerson.current = true;
-    if (await flush()) show(draftIn(scopeRef.current));
+    if (!(await flush())) return;
+    show(draftIn(scopeRef.current));
+    setReading(true);
   }
 
   return (
-    <main className="notes-workspace" hidden={hidden}>
+    <main className="notes-workspace" hidden={hidden} data-reading={reading || undefined}>
       <section className="note-list-pane" aria-label="Notes list">
         <header className="note-list-header">
+          {menuButton}
           <h1 title={scopeName}>{scopeName}</h1>
           <button className="icon-button" type="button" aria-label="New note" onClick={() => void newNote()}>
             <SquarePen size={18} aria-hidden="true" />
@@ -485,6 +508,7 @@ export default function NotesWorkspace({
             value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} />
         </label>
         {searchText.trim() !== "" && notes.length === 0 && <p className="note-list-empty">No matching notes</p>}
+        {phone && listed && searchText.trim() === "" && notes.length === 0 && <p className="note-list-empty">No Notes here yet</p>}
         <ul className="note-list-items" aria-label="Notes" onKeyDown={moveFocus}>
           {notes.map((note, index) => (
             <li key={note.id}>
@@ -511,7 +535,15 @@ export default function NotesWorkspace({
         onBlur={() => {
           if (followOnLeave.current) followOpenNote().catch((reason) => setError(errorMessage(reason)));
         }}>
+        {/* The list's own heading is not on a phone's screen with the Note. */}
+        {phone && <h1 className="sr-only">Note</h1>}
         <div className="note-toolbar">
+          {phone && (
+            <button className="icon-button" type="button" aria-label="Back to the notes list"
+              onClick={() => setReading(false)}>
+              <ChevronLeft size={20} aria-hidden="true" />
+            </button>
+          )}
           <label className="note-folder-picker">
             <FolderIcon size={14} aria-hidden="true" />
             <select aria-label="Folder" value={placement.folderId ?? ""}

@@ -3,10 +3,11 @@
 //! `SqlStorage`.
 //!
 //! Two backends sit behind one small interface:
-//! - `native` (every target but wasm32): rusqlite, for the desktop's Device
-//!   Copy, the CLI, MCP, tests and the one-time move into an Account;
-//! - `durable` (wasm32): the Durable Object's SQLite storage, for each
-//!   Account's database online.
+//! - `native`: rusqlite, for the desktop's Device Copy, the CLI, MCP, tests,
+//!   the one-time move into an Account, and (feature `browser`) the
+//!   website's Device Copy, with SQLite compiled into the wasm;
+//! - `durable` (wasm32 without `browser`): the Durable Object's SQLite
+//!   storage, for each Account's database online.
 //!
 //! The interface keeps rusqlite's shape (`Connection`, `Transaction`,
 //! `params!`, `Row::get`, `OptionalExtension`) so the core reads the same on
@@ -19,21 +20,21 @@
 
 use std::marker::PhantomData;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 mod native;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 pub use native::{Conn, Connection, Database, Transaction};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(durable_object)]
 mod durable;
-#[cfg(target_arch = "wasm32")]
+#[cfg(durable_object)]
 pub use durable::{Connection, Database, Transaction};
 /// A connection for one operation. On a Durable Object every connection
 /// already shares the one storage, so nothing needs pinning.
-#[cfg(target_arch = "wasm32")]
+#[cfg(durable_object)]
 pub struct Conn(Connection);
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(durable_object)]
 impl std::ops::Deref for Conn {
     type Target = Connection;
 
@@ -42,7 +43,7 @@ impl std::ops::Deref for Conn {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(durable_object)]
 impl From<Connection> for Conn {
     fn from(conn: Connection) -> Self {
         Conn(conn)

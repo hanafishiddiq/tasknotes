@@ -19,8 +19,8 @@ export function saveBeforeQuit(save: () => Promise<boolean>): () => void {
  */
 export function listenForQuit(onHeldBack: () => void): Promise<UnlistenFn> {
   return transport.listen<number>(QUIT_REQUESTED, async ({ payload: ticket }) => {
-    let proceed = true;
-    for (const save of savers) proceed = (await save()) && proceed;
+    // All start at once, before anything is waited for: a browser's page may have no later.
+    const proceed = (await Promise.all([...savers].map((save) => save()))).every(Boolean);
     if (!proceed) onHeldBack();
     await transport.call("quit_ready", { ticket, proceed });
   });

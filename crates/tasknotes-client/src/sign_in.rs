@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tasknotes_core::directory::AccountInfo;
 
-use crate::remote::{agent, failure, read};
+use crate::remote::{agent, read};
+use crate::wire::failure;
 
 /// A device session and the Account it opens.
 #[derive(Debug, Clone, Serialize, Deserialize)]

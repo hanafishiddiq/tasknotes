@@ -1,4 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1110,6 +1110,9 @@ pub(crate) fn migrate_to(connection: &mut Connection, target: i64) -> Result<(),
     connection.enable_foreign_keys()?;
     #[cfg(not(target_arch = "wasm32"))]
     connection.use_wal()?;
+    // The browser's file system has no shared memory for a WAL.
+    #[cfg(browser)]
+    connection.use_rollback_journal()?;
     if version < 2 && 2 <= target {
         let migration = connection.transaction()?;
         if version == 0 {
@@ -1448,7 +1451,7 @@ impl TaskStore {
     /// The database of one Account: its Durable Object's `ctx.storage`
     /// (ADR 0015). Brings the schema up to date in one transaction, so a
     /// stopped upgrade leaves the database as it was.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(durable_object)]
     pub fn on_durable_object(
         storage: wasm_bindgen::JsValue,
         interface: Interface,
@@ -1467,9 +1470,30 @@ impl TaskStore {
         })
     }
 
+    /// Opens the website's database at `path`, a name in the browser's own
+    /// file system or in memory, and brings its schema up to date.
+    #[cfg(browser)]
+    pub fn open(path: &Path) -> Result<Self, TaskError> {
+        // Migrated on a connection of its own, closed before the shared one
+        // opens: the file system takes one at a time.
+        let epoch = {
+            let mut connection = Connection::open(path)?;
+            migrate(&mut connection)?;
+            crate::backup::read_epoch(&connection)?
+        };
+        Ok(Self {
+            db: crate::db::Database::at(path),
+            interface: Interface::Web,
+            requested_by: None,
+            epoch: Arc::new(Mutex::new(epoch)),
+            account: None,
+            agent_key: None,
+        })
+    }
+
     /// Opens the database for one official interface; its changes are
     /// recorded in Audit Entries under that interface.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(durable_object))]
     pub fn open_as(path: &Path, interface: Interface) -> Result<Self, TaskError> {
         Ok(Self {
             interface,
@@ -1558,11 +1582,25 @@ impl TaskStore {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let connection = open_connection(self.path())?;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(durable_object)]
         let connection = self.db.connect()?;
+        #[cfg(browser)]
+        let connection = {
+            let shared = self.db.shared()?;
+            if shared.in_transaction() {
+                // Inside a write already: what it wrote is seen, and its
+                // own writes go on.
+                self.require_current_epoch(&shared)?;
+                return Ok(shared);
+            }
+            shared
+        };
         connection.enable_foreign_keys()?;
         connection.set_query_only(true)?;
         self.require_current_epoch(&connection)?;
+        #[cfg(browser)]
+        return Ok(connection);
+        #[cfg(not(browser))]
         Ok(connection.into())
     }
 
@@ -1574,7 +1612,7 @@ impl TaskStore {
     /// What it does not: once a `begin_write` transaction has ended, its
     /// connection stays writable; the core drops each connection at the end
     /// of the operation and does not write on it again.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(durable_object))]
     pub(crate) fn begin_write<'c>(
         &self,
         conn: &'c Connection,
@@ -1610,12 +1648,12 @@ impl TaskStore {
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
         let conn = self.connect()?;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(durable_object)]
         return conn.rehearse_transaction(|tx| {
             self.require_current_epoch(tx)?;
             body(tx)
         });
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(durable_object))]
         {
             let tx = self.begin_write(&conn)?;
             let value = body(&tx);
@@ -1630,12 +1668,12 @@ impl TaskStore {
         conn: &Connection,
         body: impl FnOnce(&Transaction) -> Result<T, TaskError>,
     ) -> Result<T, TaskError> {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(durable_object)]
         return conn.write_transaction(|tx| {
             self.require_current_epoch(tx)?;
             body(tx)
         });
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(durable_object))]
         {
             let tx = self.begin_write(conn)?;
             let value = body(&tx)?;
