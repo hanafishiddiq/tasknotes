@@ -61,15 +61,18 @@ const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.mi
 
 /** The fake Google signs in whoever is next: one at a time. */
 let door = Promise.resolve();
+function inTurn(enters) {
+  const mine = door.then(enters);
+  door = mine.catch(() => {});
+  return mine;
+}
 async function enter(page, who) {
-  const mine = door.then(async () => {
+  await inTurn(async () => {
     setNext(who);
     await page.goto(base);
     await page.getByRole("button", { name: "Continue with Google" }).click();
     await page.getByRole("textbox", { name: "Task title" }).waitFor({ timeout: 15_000 });
-  });
-  door = mine.catch(() => {});
-  await mine.catch(async (error) => {
+  }).catch(async (error) => {
     throw new Error(`${page.url()} shows: ${await page.locator("body").innerText()}`, { cause: error });
   });
 }
@@ -350,7 +353,12 @@ for (const browser of BROWSERS) {
     await page.getByRole("button", { name: "Waiting for approval, 1" }).click();
     await page.getByRole("button", { name: /^Approve: / }).click();
     await page.getByRole("heading", { name: "Nothing waiting for approval" }).waitFor();
-    const decided = await tool("bulk_status", { id: asked.item.request_id });
+    // The window shows the decision at once; the Account has it a moment later.
+    let decided;
+    for (let tries = 0; tries < 20 && (decided?.item?.status ?? "pending") === "pending"; tries++) {
+      await page.waitForTimeout(100);
+      decided = await tool("bulk_status", { id: asked.item.request_id });
+    }
     assert.equal(decided.item?.status, "applied", JSON.stringify(decided));
     await page.getByRole("button", { name: "All tasks" }).click();
     await page.getByRole("button", { name: "Show Completed (2)" }).waitFor();
@@ -368,7 +376,7 @@ for (const browser of BROWSERS) {
     await page.close();
     line.mend();
     const enterAs = async (who) => context.addCookies([
-      { name: "tn_session", value: (await signIn(who)).session.value, url: base, httpOnly: true, secure: true, sameSite: "Lax" }]);
+      { name: "tn_session", value: (await inTurn(() => signIn(who))).session.value, url: base, httpOnly: true, secure: true, sameSite: "Lax" }]);
     // This browser still remembers the first person, and opens their copy at once.
     await enterAs(second);
     const other = await context.newPage();
@@ -417,15 +425,22 @@ for (const browser of BROWSERS) {
     await tab.keyboard.type("Synthetic last words");
     // At once, as a person closes a tab.
     const closed = tab.waitForEvent("close");
-    // The browser asks, since the Note is still being saved; a person takes a moment to answer.
-    tab.on("dialog", (dialog) => setTimeout(() => void dialog.accept(), 400));
+    // Chromium asks, since the Note is still being saved; the others close without a word.
+    tab.on("dialog", (dialog) => void dialog.accept());
     await tab.close({ runBeforeUnload: true });
     await closed;
     const again = await context.newPage();
     again.setDefaultTimeout(15_000);
     await again.goto(base);
     await again.getByRole("button", { name: "All notes" }).click();
-    await again.locator(".note-list-item", { hasText: "Synthetic last words" }).waitFor();
+    const lastWords = again.locator(".note-list-item", { hasText: "Synthetic last words" });
+    await lastWords.waitFor();
+    // Once, whether or not the core had saved it before it went.
+    await allSent(again);
+    await again.reload();
+    await again.getByRole("button", { name: "All notes" }).click();
+    await lastWords.waitFor();
+    assert.equal(await lastWords.count(), 1);
     await context.close();
     rmSync(profile, { recursive: true, force: true });
   }]);

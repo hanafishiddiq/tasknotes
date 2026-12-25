@@ -4,6 +4,7 @@ import { ACCOUNT_EVENT, type AccountEvent, type AccountInfo, type AccountState, 
 import type { ExportFormat, ExportSummary, SnapshotEntry } from "../lib/data-api";
 import { QUIT_REQUESTED } from "../lib/quit";
 import { deviceName } from "./device";
+import { dropLastWords, keepLastWords, saveLastWords } from "./last-words";
 import type { Asked, Told } from "./messages";
 
 /** The Account this browser is signed in to, so a visit opens its copy without asking first. */
@@ -84,6 +85,8 @@ class Site {
   private leaving = false;
   /** Another Account is signed in: this page starts again as theirs. */
   private switching = false;
+  /** The Note the worker is saving now. */
+  private savingNote: { command: string; args: Record<string, unknown> } | null = null;
   private settled = false;
   private statusKnown: () => void = () => {};
   private hiding = 0;
@@ -100,7 +103,7 @@ class Site {
     window.addEventListener("beforeunload", (event) => {
       if (this.switching) return;
       const before = this.waiting.size;
-      this.emit(QUIT_REQUESTED, 0);
+      this.saveNotes(0);
       const saving = this.waiting.size > before;
       if (saving || (this.status && !this.status.kept && this.status.pending > 0)) event.preventDefault();
     });
@@ -122,6 +125,10 @@ class Site {
       case "opened":
         this.setStatus(told.status);
         this.emit(ACCOUNT_EVENT, { kind: "status", status: told.status } satisfies AccountEvent);
+        if (this.account && !this.savingNote) {
+          void saveLastWords(this.account.id, (command, args) => this.core(command, args),
+            (event) => this.emit(ACCOUNT_EVENT, event));
+        }
         break;
       case "event":
         // Signed out, or signed in as someone else in another tab: the Account says which.
@@ -178,8 +185,15 @@ class Site {
       return;
     }
     const ticket = this.hiding;
-    if (this.emit(QUIT_REQUESTED, ticket) === 0) this.hidden(ticket);
+    if (this.saveNotes(ticket) === 0) this.hidden(ticket);
     else window.setTimeout(() => this.hidden(ticket), SAVE_WAIT_MS);
+  }
+
+  /** Has the open Notes save, and keeps what the worker has not answered yet: the page may end here. */
+  private saveNotes(ticket: number): number {
+    const heard = this.emit(QUIT_REQUESTED, ticket);
+    if (this.account && this.savingNote) keepLastWords(this.account.id, this.savingNote.command, this.savingNote.args);
+    return heard;
   }
 
   private hidden(ticket: number) {
@@ -334,8 +348,22 @@ class Site {
       case "adopt_restored_data":
       case "take_launch_notice":
         return null;
+      case "create_note":
+      case "update_note":
+        return this.saveNote(command, args);
       default:
         return this.core(command, args, options);
+    }
+  }
+
+  private async saveNote(command: string, args: Record<string, unknown>): Promise<unknown> {
+    const saving = { command, args };
+    this.savingNote = saving;
+    try {
+      return await this.core(command, args);
+    } finally {
+      if (this.savingNote === saving) this.savingNote = null;
+      dropLastWords();
     }
   }
 

@@ -52,6 +52,10 @@ fn text(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
+/// Files kept free for the copy being opened: itself, its journal, and what
+/// SQLite sets aside while it writes.
+const SPARE_FILES: usize = 4;
+
 /// Takes the browser's file system, so copies opened after this are kept;
 /// refused where there is none (a private window) or another tab has it.
 #[wasm_bindgen]
@@ -60,21 +64,25 @@ pub async fn take_files() -> Result<(), JsError> {
     let files = match held {
         Some(files) => files,
         None => {
-            // A copy, its journal, and a few more Accounts' on this browser.
             let place = OpfsSAHPoolCfgBuilder::new()
                 .directory(".tasknotes")
-                .initial_capacity(8)
+                .initial_capacity(SPARE_FILES)
                 .build();
             install::<WasmOsCallback>(&place, true)
                 .await
                 .map_err(error)?
         }
     };
-    let resumed = if files.is_paused() {
-        files.resume().await.map_err(error)
-    } else {
-        Ok(())
-    };
+    let resumed = async {
+        if files.is_paused() {
+            files.resume().await?;
+        }
+        // Every Account that signed in here may have left a copy: there is
+        // always room for one more, or it would work from memory.
+        files.ensure_capacity(files.len()? + SPARE_FILES).await
+    }
+    .await
+    .map_err(error);
     FILES.with(|kept| *kept.borrow_mut() = Some(files));
     resumed
 }

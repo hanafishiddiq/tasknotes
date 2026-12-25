@@ -53,7 +53,7 @@
 - 1280 px: Axe, export, sign-out, Undo, Removed, an Agent Key, a Bulk Change approved.
 - In Chromium, a held finger that moves a Task.
 - Another Account signed in to the same browser: the first Account's waiting change is kept, and sent once its person is back.
-- A second tab takes over the kept copy once the first closes, and a Note typed just before closing its tab is kept if the person takes a moment to answer the browser's question.
+- A second tab takes over the kept copy once the first closes, and a Note typed just before closing its tab is kept: the page writes it to `localStorage` before the worker goes, and the next page saves it once.
 
 **Measured** (`npm run bench:website`, a synthetic 5,000-Task Account, Chromium headless on the owner's Mac against `wrangler dev`). The phone numbers slow the page's CPU 4 times and the line to 1.2 MB a second with 150 ms there and back; the Web Worker that holds the copy is not slowed, so a real phone is slower than this.
 
@@ -66,6 +66,6 @@
 | Another client's change, until it shows | p95 35 ms, without a real network | 1 s |
 | Frames while scrolling | median 16.7 ms, p95 17.3 ms (headless, scripted) | about 60 FPS |
 
-**`/code-review`** (2026-12-25): seven bugs fixed. The worst dropped waiting changes when another Account was signed in to the same browser; the Worker now answers `other_account`, and the change waits.
+**`/code-review`** and the tests written after it (2026-12-25): nine bugs fixed. The worst dropped waiting changes when another Account was signed in to the same browser; the Worker now answers `other_account`, and the change waits. Two came from the tests: leaving a page waited for the rain sound to fade before it saved the open Note, and a browser that had kept about eight Accounts' files opened the next Account in memory only.
 
 **Still needs the owner:** a deploy, then real Safari on an iPhone and Chrome on Android (files kept, the on-screen keyboard, camera, adding to the home screen), and scrolling by a real finger.
