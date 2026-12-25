@@ -22,7 +22,6 @@ use tasknotes_client::sign_in::SignIn;
 use tasknotes_client::signed::{Place, Saved};
 use tasknotes_core::device_copy::DeviceCopy;
 use tasknotes_core::directory::{AccountInfo, AgentKeyInfo};
-use tasknotes_core::tasks::{TaskError, TaskStore};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Wry};
 
 /// Where Tasknotes online is (spec Q8).
@@ -178,15 +177,6 @@ impl<R: Runtime> Desk<R> {
             SignedIn::Opening => Err(OPENING.into()),
             SignedIn::No => Err(SIGNED_OUT.into()),
         }
-    }
-
-    /// Reads from the Device Copy.
-    pub fn read<T>(
-        &self,
-        read: impl FnOnce(&TaskStore) -> Result<T, TaskError>,
-    ) -> Result<T, String> {
-        let signed = self.signed()?;
-        read(signed.session.store()).map_err(|error| error.to_string())
     }
 
     /// Makes a change on the copy at once and sends it; its answer is the
@@ -357,25 +347,12 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 
 /// What the window hears of the session.
 fn tell_windows<R: Runtime>(app: &AppHandle<R>, event: &Event) {
-    let payload = match event {
-        Event::Status(status) => json!({"kind": "status", "status": status}),
-        Event::Applied(applied) => json!({"kind": "applied", "outside": applied.outside}),
-        Event::Refused {
-            command, refusal, ..
-        } => {
-            json!({"kind": "refused", "command": command, "code": refusal.code, "message": refusal.message})
-        }
-        Event::Overwritten(count) => json!({"kind": "overwritten", "count": count}),
-        Event::Notice(notice) => json!({"kind": "notice", "notice": notice}),
-        Event::Rebuilt => json!({"kind": "rebuilt"}),
-        Event::SignedOut => {
-            if let Some(desk) = app.try_state::<Desk<R>>() {
-                desk.session_ended();
-            }
-            json!({"kind": "signedOut"})
-        }
-    };
-    let _ = app.emit(ACCOUNT_EVENT, payload);
+    if matches!(event, Event::SignedOut)
+        && let Some(desk) = app.try_state::<Desk<R>>()
+    {
+        desk.session_ended();
+    }
+    let _ = app.emit(ACCOUNT_EVENT, event.payload());
 }
 
 // --- Commands ---------------------------------------------------------------

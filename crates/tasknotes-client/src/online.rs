@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use tasknotes_core::directory::{AccountInfo, AgentKeyInfo};
 use tasknotes_core::snapshot::{Snapshot, SnapshotEntry};
 
-use crate::remote::{RemoteError, Reply, agent, failure, query_value, read};
+use crate::remote::{agent, read};
+use crate::wire::{RemoteError, Reply, failure, query_value};
 
 /// An Agent Key just made: its secret is shown this once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -131,7 +132,7 @@ impl Online {
     }
 
     fn db(&self, path: &str) -> String {
-        format!("/v1/db/{}/{path}", self.account)
+        crate::wire::db(&self.account, path)
     }
 
     fn call(&self, method: &str, path: &str, body: Option<Vec<u8>>) -> Result<Reply, RemoteError> {

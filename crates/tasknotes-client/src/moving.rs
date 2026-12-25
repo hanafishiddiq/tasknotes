@@ -177,7 +177,11 @@ pub fn prepare(old: &Path, now_ms: i64) -> Result<Prepared, MoveError> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     source.busy_timeout(std::time::Duration::from_secs(5))?;
-    source.backup(rusqlite::MAIN_DB, &backup, None)?;
+    source.backup(
+        rusqlite::MAIN_DB,
+        &backup,
+        None::<fn(rusqlite::backup::Progress)>,
+    )?;
     drop(source);
 
     let work = kept.join(format!(".moving-{now_ms}"));
