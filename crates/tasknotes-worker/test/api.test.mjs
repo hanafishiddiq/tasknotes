@@ -125,7 +125,7 @@ test("signing in is required, and only known addresses answer", async () => {
   assert.equal(wrong.status, 401);
   assert.equal((await call(`/v1/db/${db}/other`)).status, 404);
   assert.equal((await call(`/v1/db/bad.id/rows`)).status, 404);
-  assert.equal((await call(`/`)).status, 404);
+  assert.equal((await call(`/nowhere`)).status, 404);
   const unknown = await call(`/v1/db/${db}/rows`, { as: "robot" });
   assert.equal(unknown.status, 400);
 });

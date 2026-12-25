@@ -93,7 +93,7 @@ impl Step {
 #[test]
 fn the_first_tasks_show_before_the_account_has_all_arrived() {
     let step = step(3, true, Duration::from_secs(30));
-    while !step.events.lock().unwrap().contains(&Event::Filling) {
+    while !step.events.lock().unwrap().contains(&Event::Filling("tasks")) {
         assert!(step.engine.status().loading);
         step.build(1).unwrap();
     }

@@ -112,8 +112,8 @@ pub enum Event {
     /// Feed entries were applied; the window reads again.
     Applied(Applied),
     /// More of the Account arrived while the copy is being built; the
-    /// window may show what is there.
-    Filling,
+    /// window may show what is there. The table it was.
+    Filling(&'static str),
     /// A change was refused and taken out of the copy.
     Refused {
         command: String,
@@ -139,7 +139,7 @@ impl Event {
         match self {
             Self::Status(status) => json!({"kind": "status", "status": status}),
             Self::Applied(applied) => json!({"kind": "applied", "outside": applied.outside}),
-            Self::Filling => json!({"kind": "filling"}),
+            Self::Filling(table) => json!({"kind": "filling", "table": table}),
             Self::Refused {
                 command, refusal, ..
             } => {
@@ -548,7 +548,7 @@ impl Engine {
             // What a screen shows first, as soon as it is there.
             let shown = matches!(table, "lists" | "note_folders" | "tasks" | "notes");
             if shown && (first_page || building.after.is_none()) && !page.rows.is_empty() {
-                self.emit(Event::Filling);
+                self.emit(Event::Filling(table));
             }
             return Ok(());
         }

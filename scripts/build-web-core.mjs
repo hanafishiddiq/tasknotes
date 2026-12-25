@@ -90,6 +90,11 @@ async function wasmCompiler() {
   return { CC_wasm32_unknown_unknown: clang, AR_wasm32_unknown_unknown: join(dirname(clang), "llvm-ar") };
 }
 
+// What rustc uses, all in the browsers of `vite.web.config.ts`; newer
+// features (`--all-features`) make wasm that browsers still refuse.
+const FEATURES = ["bulk-memory", "bulk-memory-opt", "nontrapping-float-to-int", "sign-ext", "mutable-globals",
+  "reference-types", "multivalue"].map((feature) => `--enable-${feature}`);
+
 const dev = process.argv.includes("--dev");
 const env = { ...process.env, ...(await wasmCompiler()) };
 execFileSync("cargo", ["build", "--release", "--locked", "--target", "wasm32-unknown-unknown",
@@ -100,6 +105,6 @@ execFileSync(await tool("wasm-bindgen"), ["--target", "web", "--out-name", "task
   join(target, "wasm32-unknown-unknown/release/tasknotes_web.wasm")], { stdio: "inherit" });
 const wasm = join(out, "tasknotes_bg.wasm");
 if (!dev) {
-  execFileSync(await tool("wasm-opt"), ["-Os", "--all-features", wasm, "-o", wasm], { stdio: "inherit" });
+  execFileSync(await tool("wasm-opt"), ["-Os", ...FEATURES, wasm, "-o", wasm], { stdio: "inherit" });
 }
 console.log(`src/web/core/tasknotes_bg.wasm: ${(statSync(wasm).size / 1e6).toFixed(2)} MB`);

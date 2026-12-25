@@ -10,14 +10,19 @@ import SignInView from "./SignInView";
 /**
  * The window inside an Account (batch 6, Ticket 03): while macOS asks the
  * person about the Keychain it says what it waits for, signed out it shows
- * the sign-in, while this Mac's copy is first built it says so, and then it
- * is the app. It keeps the account store the views read, from the shell's
+ * the sign-in, until the first Tasks of a new copy are here it says so, and
+ * then it is the app. It keeps the account store the views read, from the shell's
  * answer and its events.
  */
 export default function AccountGate({ children }: { children: ReactNode }) {
   const { state } = useAccount();
   const [asked, setAsked] = useState(false);
   const appShown = useRef(false);
+  // The first Tasks are here, though the copy is still being built.
+  const [filled, setFilled] = useState(false);
+  // The copy has been whole in this window: building it again means a restore.
+  const whole = useRef(false);
+  if (state?.status && !state.status.loading) whole.current = true;
 
   useEffect(() => {
     let live = true;
@@ -45,10 +50,14 @@ export default function AccountGate({ children }: { children: ReactNode }) {
           if (text) accountStore.notice(text);
           break;
         }
+        case "filling":
+          if (event.table === "tasks" || event.table === "notes") setFilled(true);
+          break;
         // The copy was built anew (a restore): every view reads everything
-        // again. The first build happens behind the loading screen.
+        // again. The end of the first build only adds to what shows, which
+        // `useOutsideChanges` reads again in place.
         case "rebuilt":
-          if (appShown.current) accountStore.rebuilt();
+          if (appShown.current && whole.current) accountStore.rebuilt();
           break;
         case "signedOut":
           void refresh();
@@ -66,7 +75,7 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   if (!asked) return <BeforeApp />;
   if (state?.opening) return <BeforeApp><Opening /></BeforeApp>;
   if (state && !state.signedIn) return <BeforeApp><SignInView canMove={state.canMove} /></BeforeApp>;
-  if (state?.status?.loading && !appShown.current) {
+  if (state?.status?.loading && !filled && !appShown.current) {
     return <BeforeApp><Waiting>Getting your Tasks and Notes from your Account…</Waiting></BeforeApp>;
   }
   appShown.current = true;

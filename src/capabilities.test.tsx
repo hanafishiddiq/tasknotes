@@ -10,8 +10,8 @@ import App from "./App";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./lib/transport", async (original) => {
   const real = await original<typeof import("./lib/transport")>();
-  const none = { pomodoro: false, sound: false, menuBar: false, quickCapture: false, windowPlacement: false };
-  return { ...real, transport: { ...real.desktopTransport, capabilities: none } };
+  const none = { pomodoro: false, sound: false, menuBar: false, quickCapture: false, windowPlacement: false, website: true };
+  return { ...real, transport: { ...real.transport, capabilities: none } };
 });
 const call = vi.mocked(invoke);
 

@@ -15,6 +15,12 @@ compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
 
+# The website (Ticket 04): `pnpm build:web` in the repository's root makes
+# it. A file here answers its address; every other address reaches the
+# Worker. The CSP and caching are in `public-web/_headers`.
+[assets]
+directory = "../../dist-web"
+
 [build]
 # The tests add `--features panic-probe` through this variable.
 command = "worker-build --release $TASKNOTES_WORKER_BUILD_FLAGS"

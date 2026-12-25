@@ -4,7 +4,9 @@
 // Worker in `wrangler dev` pointed at it. Nothing reaches Google or
 // Cloudflare. Call `world(port, vars)` at the top of a test file; `vars`
 // adds to or overrides the Worker's variables (the rate limits default
-// high here, so only the tests that mean to reach them do).
+// high here, so only the tests that mean to reach them do). `https` serves
+// the Worker with wrangler's own local certificate: WebKit keeps the
+// session cookie (`Secure`) only over HTTPS, even on this computer.
 import { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -14,8 +16,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export function world(port, vars = {}) {
-const base = `http://127.0.0.1:${port}`;
+export function world(port, vars = {}, { https = false } = {}) {
+const base = `${https ? "https" : "http"}://127.0.0.1:${port}`;
+// Only this test process, and only for that certificate made here.
+if (https) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const clientId = "synthetic-client.apps.example.test";
 const clientSecret = randomBytes(24).toString("hex");
 const issuer = "https://fake-google.example.test";
@@ -129,7 +133,7 @@ before(async () => {
   );
   dev = spawn(
     "npx",
-    ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state],
+    ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, ...(https ? ["--local-protocol", "https"] : [])],
     { detached: true, stdio: ["ignore", "pipe", "pipe"] },
   );
   dev.stdout.on("data", (d) => (log += d));
@@ -212,6 +216,10 @@ return {
   base,
   people,
   log: () => log,
+  /** Whom the fake Google signs in next, for a browser that goes there itself. */
+  setNext: (person) => {
+    next = person;
+  },
   setTamper: (wrong) => {
     tamper = wrong;
   },

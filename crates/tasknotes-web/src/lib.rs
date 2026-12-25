@@ -39,6 +39,9 @@ extern "C" {
 thread_local! {
     /// The browser's file system, once lent.
     static FILES: RefCell<Option<OpfsSAHPoolUtil>> = const { RefCell::new(None) };
+    /// Images of a Task not yet added. The page may close its copy and open
+    /// it again meanwhile (the phone's camera hides it), so they wait here.
+    static DRAFTS: DraftImages = DraftImages::default();
 }
 
 fn error(why: impl std::fmt::Display) -> JsError {
@@ -99,7 +102,6 @@ fn place(account: &str) -> PathBuf {
 pub struct Core {
     account: String,
     engine: Engine,
-    drafts: DraftImages,
     outgoing: RefCell<Option<Outgoing>>,
 }
 
@@ -192,7 +194,6 @@ impl Core {
             engine: Engine::new(copy, kept, OFFLINE_GRACE, |event| {
                 heard(&event.payload().to_string());
             }),
-            drafts: DraftImages::default(),
             outgoing: RefCell::new(None),
         })
     }
@@ -203,7 +204,9 @@ impl Core {
     pub fn call(&self, command: &str, args: &str) -> Result<Option<String>, JsError> {
         let args: Value = serde_json::from_str(args).map_err(error)?;
         let answer = if command == "create_task" {
-            tasknotes_client::window::create_task(&self.engine, &self.drafts, &args)
+            DRAFTS.with(|drafts| {
+                tasknotes_client::window::create_task(&self.engine, drafts, &args)
+            })
         } else {
             match tasknotes_client::window::call(&self.engine, command, &args) {
                 Some(answer) => answer,
@@ -215,7 +218,9 @@ impl Core {
 
     /// Keeps an image pasted into the notes of a Task not yet added.
     pub fn stage_image(&self, media_type: String, bytes: Vec<u8>) -> Result<String, JsError> {
-        self.drafts.stage(media_type, bytes).map_err(error)
+        DRAFTS
+            .with(|drafts| drafts.stage(media_type, bytes))
+            .map_err(error)
     }
 
     pub fn add_image(
@@ -286,6 +291,15 @@ impl Core {
             summary: text(&summary),
             bytes: zip::archive(&files),
         })
+    }
+
+    /// Keeps `zone` as the Account's, for one no device told its own yet:
+    /// its calendar days (Daily Snapshots) follow it.
+    pub fn tell_time_zone(&self, zone: &str) -> Result<(), JsError> {
+        let settings = self.engine.store().account_settings().map_err(error)?;
+        let args = json!({"timeZone": zone, "expectedRevision": settings.revision});
+        self.engine.change("set_time_zone", args).map_err(error)?;
+        Ok(())
     }
 
     pub fn status(&self) -> String {
@@ -399,6 +413,7 @@ impl Core {
         drop(self);
         tasknotes_core::db::Database::at(&path).close();
         if remove && !waiting {
+            DRAFTS.with(DraftImages::clear);
             FILES.with(|files| match files.borrow().as_ref() {
                 Some(files) => files
                     .remove(&path.to_string_lossy())

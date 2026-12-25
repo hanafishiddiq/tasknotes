@@ -1357,6 +1357,12 @@ impl DurableObject for Account {
     fn new(state: State, env: Env) -> Self {
         let write_limit = directory::limit_of(&env, "WRITE_LIMIT", 600);
         let ai_limit = directory::limit_of(&env, "AI_LIMIT", 300);
+        // The website asks a quiet feed for a sign of life, since a browser
+        // is not told when the network went away. Answered without waking a
+        // sleeping object.
+        if let Ok(pair) = WebSocketRequestResponsePair::new("ping", "pong") {
+            state.set_websocket_auto_response(&pair);
+        }
         Self {
             state,
             env,
