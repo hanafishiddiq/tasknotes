@@ -540,6 +540,23 @@
 }
 
 /* Settings, Removed, approvals and the focus record. */
+:root[data-phone] .content-wrap .removed-search {
+  width: auto;
+  max-width: none;
+  margin: 0 8px 12px;
+}
+:root[data-phone] .removed-hint {
+  padding: 0 10px;
+}
+/* On a computer the sidebar names this page; here nothing else does. */
+:root[data-phone] .pomo-page > h1 {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 14px 18px 0;
+  clip: auto;
+  font-size: 26px;
+}
 :root[data-phone] .settings-choice {
   min-height: var(--tap);
 }

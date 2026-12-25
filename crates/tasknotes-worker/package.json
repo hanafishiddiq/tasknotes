@@ -7,7 +7,8 @@
     "prebench": "node test/website-folder.mjs",
     "test": "node --test --test-concurrency=1 test/api.test.mjs test/signin.test.mjs test/mcp.test.mjs test/admin.test.mjs test/limits.test.mjs test/thin.test.mjs test/desktop.test.mjs",
     "test:website": "node --test --test-timeout=300000 test/website.test.mjs",
-    "bench": "node test/bench.mjs"
+    "bench": "node test/bench.mjs",
+    "bench:website": "node test/website-bench.mjs"
   },
   "devDependencies": {
     "wrangler": "4.172.1"

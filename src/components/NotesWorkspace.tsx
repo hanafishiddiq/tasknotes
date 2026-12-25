@@ -111,6 +111,8 @@ export default function NotesWorkspace({
   phone = false, menuButton,
 }: NotesWorkspaceProps) {
   const [notes, setNotes] = useState<NoteSummary[]>([]);
+  // An empty list says so only once it has been read.
+  const [listed, setListed] = useState(false);
   // Where the next page of older Notes starts; null once every Note is listed.
   const [moreCursor, setMoreCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -188,6 +190,7 @@ export default function NotesWorkspace({
       const page = await noteApi.list(null, scope);
       if (!active || generation !== listGeneration.current) return;
       setNotes(page.items);
+      setListed(true);
       setMoreCursor(page.nextCursor);
       if (!left || (first && pickedByPerson.current)) return;
       const next = await firstOf(page.items);
@@ -215,6 +218,7 @@ export default function NotesWorkspace({
       .then((page) => {
         if (generation !== listGeneration.current) return;
         setNotes(page.items);
+        setListed(true);
         setMoreCursor(page.nextCursor);
         setError(null);
       })
@@ -237,6 +241,7 @@ export default function NotesWorkspace({
       .then(async (page) => {
         if (generation !== listGeneration.current) return;
         setNotes(page.items);
+        setListed(true);
         setMoreCursor(page.nextCursor);
         // Without a chosen Note, the first match opens unless something is already open.
         const target = request.openId ??
@@ -503,6 +508,7 @@ export default function NotesWorkspace({
             value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} />
         </label>
         {searchText.trim() !== "" && notes.length === 0 && <p className="note-list-empty">No matching notes</p>}
+        {phone && listed && searchText.trim() === "" && notes.length === 0 && <p className="note-list-empty">No Notes here yet</p>}
         <ul className="note-list-items" aria-label="Notes" onKeyDown={moveFocus}>
           {notes.map((note, index) => (
             <li key={note.id}>

@@ -1,5 +1,6 @@
 import type { FocusEvent } from "react";
 import { X } from "lucide-react";
+import { usePhone } from "../lib/phone";
 import type { NewTaskToastState } from "../lib/use-new-task-toast";
 
 interface NewTaskToastProps {
@@ -14,6 +15,7 @@ interface NewTaskToastProps {
  * politely; the toast never takes focus. The pointer or focus anywhere on it holds it.
  */
 export default function NewTaskToast({ toast, onOpen }: NewTaskToastProps) {
+  const phone = usePhone();
   // Focus moving between its two buttons stays on the toast: still held.
   const leftToast = (event: FocusEvent<HTMLDivElement>) =>
     !event.currentTarget.contains(event.relatedTarget as Node | null);
@@ -31,7 +33,7 @@ export default function NewTaskToast({ toast, onOpen }: NewTaskToastProps) {
               const taskId = toast.open();
               if (taskId) onOpen(taskId);
             }}>
-            Task added · <span className="task-toast-action">Click to edit</span>
+            Task added · <span className="task-toast-action">{phone ? "Tap" : "Click"} to edit</span>
           </button>
           <button type="button" className="task-toast-close" aria-label="Dismiss" onClick={toast.dismiss}>
             <X size={13} aria-hidden="true" />

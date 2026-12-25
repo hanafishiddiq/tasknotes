@@ -7,12 +7,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import http from "node:http";
 import { createRequire } from "node:module";
 import * as playwright from "playwright";
+import { phoneLine } from "./phone-line.mjs";
 import { world } from "./world.mjs";
 
 assert.ok(existsSync("../../dist-web/index.html"), "Build the website first: pnpm build:web");
@@ -93,49 +92,11 @@ async function visit(browser, who, screen = DESKTOP, profile = null) {
   return { context, page, said, line };
 }
 
-/**
- * A browser's own way to the network, which can be cut: every connection
- * drops and no new one is made (it goes by a name, as WebKit takes no proxy
- * to a loopback address), open WebSockets included (Playwright's
- * `setOffline` leaves those, and a Web Worker's, alone).
- */
-async function phoneLine() {
-  const open = new Set();
-  let cut = false;
-  // The fake Google speaks plain HTTP; the website never does.
-  const proxy = http.createServer((asked, answer) => {
-    if (cut) return answer.destroy();
-    asked.pipe(http.request(asked.url.replace("google.test", "127.0.0.1"), { method: asked.method, headers: asked.headers }, (found) => {
-      answer.writeHead(found.statusCode, found.headers);
-      found.pipe(answer);
-    }).on("error", () => answer.destroy()));
-  });
-  proxy.on("connect", (request, socket) => {
-    if (cut) return socket.destroy();
-    const [host, port] = request.url.split(":");
-    const far = net.connect(Number(port), host.endsWith(".test") ? "127.0.0.1" : host, () => {
-      socket.write("HTTP/1.1 200 OK\r\n\r\n");
-      far.pipe(socket).pipe(far);
-    });
-    for (const end of [socket, far]) {
-      open.add(end);
-      end.on("error", () => {});
-      end.on("close", () => { open.delete(end); socket.destroy(); far.destroy(); });
-    }
-  });
-  await new Promise((ready) => proxy.listen(0, "127.0.0.1", ready));
-  // A test that failed leaves it open: the run still ends.
-  proxy.unref();
-  return {
-    address: `http://127.0.0.1:${proxy.address().port}`,
-    cut: () => { cut = true; for (const end of open) end.destroy(); },
-    mend: () => { cut = false; },
-    close: () => { for (const end of open) end.destroy(); proxy.close(); },
-  };
-}
-
 /** What a browser complained about, but for the first visit's "not signed in". */
-const noise = ({ said }) => said.filter((line) => !/status of 401/.test(line));
+const noise = ({ said }) => said.filter((line) => !/status of 401/.test(line)
+  // Firefox about the fake Google's own address, WebKit about a viewport key only the others know.
+  && !/google\.test” has been classified as a bounce tracker/.test(line)
+  && !/"interactive-widget" not recognized/.test(line));
 
 async function addTask(page, title) {
   const field = page.getByRole("textbox", { name: "Task title" });
@@ -344,6 +305,76 @@ for (const browser of BROWSERS) {
     await context.close();
   }]);
 
+  journeys.push([`${browser}: Undo, Removed, an Agent Key and a Bulk Change`, async () => {
+    const { page, context, said } = await visit(browser, person(browser));
+    await addTask(page, "Synthetic taken away");
+    await page.getByRole("button", { name: "Open Synthetic taken away" }).click();
+    await page.getByRole("button", { name: "Move to Removed" }).click();
+    await row(page, "Synthetic taken away").waitFor({ state: "detached" });
+    // A browser is on a Mac or not, as this computer says: ⌘Z or Ctrl+Z.
+    await page.keyboard.press("ControlOrMeta+z");
+    await row(page, "Synthetic taken away").waitFor();
+    await page.getByRole("button", { name: "Open Synthetic taken away" }).click();
+    await page.getByRole("button", { name: "Move to Removed" }).click();
+    await page.getByRole("button", { name: "Removed", exact: true }).click();
+    await page.getByRole("button", { name: "Restore Synthetic taken away" }).click();
+    await page.getByRole("button", { name: "All tasks" }).click();
+    await row(page, "Synthetic taken away").waitFor();
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Synthetic agent");
+    await page.getByRole("button", { name: "Create key" }).click();
+    const secret = await page.locator(".agent-key-secret").innerText();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    const tool = async (name, args) => (await json("/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secret}`, Accept: "application/json, text/event-stream" },
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    })).json.result.structuredContent;
+    const ids = [];
+    for (const title of ["Synthetic one", "Synthetic two"]) ids.push((await tool("task_create", { title })).item.id);
+    const asked = await tool("bulk_preview", { action: "set_task_status", ids, status: "completed" });
+    assert.equal(asked.item?.status, "pending", JSON.stringify(asked));
+    await page.getByRole("button", { name: "Waiting for approval, 1" }).click();
+    await page.getByRole("button", { name: /^Approve: / }).click();
+    await page.getByRole("heading", { name: "Nothing waiting for approval" }).waitFor();
+    assert.equal((await tool("bulk_status", { id: asked.item.id })).item.status, "applied");
+    await page.getByRole("button", { name: "All tasks" }).click();
+    await page.getByRole("button", { name: "Show Completed (2)" }).waitFor();
+    assert.deepEqual(noise({ said }), []);
+    await context.close();
+  }]);
+
+  // Only Chromium takes a finger's own path from a test.
+  if (browser === "chromium") journeys.push([`${browser}: a held finger moves a Task, a swipe scrolls`, async () => {
+    const { page, context, said } = await visit(browser, person(browser), PHONE);
+    for (const title of ["Third", "Second", "First"]) await addTask(page, `${title} synthetic`);
+    await openPlace(page, "Inbox");
+    const titles = () => page.locator(".task-row-title").allInnerTexts();
+    assert.deepEqual(await titles(), ["First synthetic", "Second synthetic", "Third synthetic"]);
+    const finger = await context.newCDPSession(page);
+    const touch = (type, x, y) => finger.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const from = await row(page, "First synthetic").boundingBox();
+    const to = await row(page, "Third synthetic").boundingBox();
+    const [x, start, end] = [180, from.y + 20, to.y + to.height - 6];
+    const glide = async () => { for (let step = 1; step <= 8; step++) await touch("touchMove", x, start + ((end - start) * step) / 8); };
+    // At once: a swipe, which moves no Task and opens none.
+    await touch("touchStart", x, start);
+    await glide();
+    await touch("touchEnd");
+    assert.deepEqual(await titles(), ["First synthetic", "Second synthetic", "Third synthetic"]);
+    await page.waitForTimeout(1_000);
+    await touch("touchStart", x, start);
+    await page.waitForTimeout(600);
+    await glide();
+    await touch("touchEnd");
+    await page.waitForFunction(() => document.querySelectorAll(".task-row-title")[2]?.textContent === "First synthetic");
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.deepEqual(await titles(), ["Second synthetic", "Third synthetic", "First synthetic"]);
+    assert.deepEqual(noise({ said }), []);
+    await context.close();
+  }]);
+
   journeys.push([`${browser}: the computer's layout, an export and signing out`, async () => {
     const { page, context, said } = await visit(browser, person(browser));
     await addTask(page, "Synthetic exported task");
@@ -353,7 +384,6 @@ for (const browser of BROWSERS) {
     assert.equal(await page.locator("dialog").count(), 0);
     await assertAccessible(page, "Open Task at 1280");
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Remove Synthetic", exact: false }).count();
     await page.getByRole("button", { name: "Settings" }).click();
     await assertAccessible(page, "Settings at 1280");
     const [file] = await Promise.all([

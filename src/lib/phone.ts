@@ -88,7 +88,12 @@ function dragByTouch() {
   document.addEventListener("touchmove", (event) => {
     if (!hold) return;
     const touch = event.touches[0];
-    if (hold.held) {
+    if (hold.held && !event.cancelable) {
+      // The page is still scrolling from the swipe before: this finger only stops it.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      say("mouseup", window, touch);
+      letGo();
+    } else if (hold.held) {
       event.preventDefault();
       say("mousemove", window, touch);
     } else if (Math.hypot(touch.clientX - hold.x, touch.clientY - hold.y) > STILL_PX) letGo();
@@ -97,7 +102,7 @@ function dragByTouch() {
   const end = (event: TouchEvent) => {
     if (hold?.held) {
       // The finger's own click must not open the row it moved.
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
       if (event.type === "touchcancel") {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
       }
