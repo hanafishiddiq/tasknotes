@@ -335,6 +335,18 @@ describe("the Account in Settings", () => {
     await waitFor(() => expect(accountStore.get().state?.signedIn).toBe(false));
   });
 
+  it("promises nothing a copy in memory cannot keep", async () => {
+    accountStore.setState(state({ status: { offline: true, loading: false, pending: 1, kept: false } }));
+    call.mockResolvedValue([]);
+    render(<><AccountNotices onOpenSettings={() => {}} /><AccountSettings active /></>);
+    expect(screen.getByRole("status", { name: "Offline" })).toHaveTextContent(
+      "Offline — this browser cannot keep changes, so nothing can be changed until you're back.");
+    expect(screen.queryByText(/your changes are sent when/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out…" }));
+    expect(screen.getByRole("group", { name: "Sign out of this Mac?" })).toHaveTextContent(
+      "1 change is not yet sent and will be lost: this browser cannot keep it.");
+  });
+
   it("shows a new Agent Key once, lists keys with their last use, and revokes after asking", async () => {
     accountStore.setState(state());
     let keys = [{ id: "k1", name: "Old agent", created_at: 1, last_used_at: null as number | null }];
