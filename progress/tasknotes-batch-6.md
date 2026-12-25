@@ -67,9 +67,11 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Website dilayani Worker: halaman, login, keamanan (CSP), manifest dan ikon (2026-12-25, hanya `wrangler dev`; belum di-deploy)
     - [x] Fitur setara app Mac di website (2026-12-25): Settings, Agent Key, persetujuan Bulk Change, Undo, Removed, ekspor, riwayat Pomodoro. Beda satu: New task memakai ⌥N, karena browser menahan ⌘N
     - [x] Tampilan HP di bawah 768 px (2026-12-25): sidebar jadi drawer, Task terbuka jadi lembar penuh, tombol Kembali menutup lapisan teratas, tahan lalu seret untuk mengurutkan. Axe, tap target 44 px, dan tanpa scroll samping diuji di tiga browser
-    - [ ] Uji di browser sungguhan (Chromium, WebKit, Firefox) lewat `wrangler dev`, plus pengukuran 5.000 Task
-    - [ ] `/code-review` Tiket 04 dan temuannya diperbaiki
-    - [ ] PR Tiket 04 ke `main` dengan CI hijau
+    - [x] Pengukuran 5.000 Task (2026-12-25, lokal): Task pertama di HP yang diperlambat 3,8 detik saat belum ada salinan (seluruh Akun 11,9 detik) dan 0,25 detik dari salinan; halaman daftar p95 2,9 ms, centang p95 48 ms, perubahan dari perangkat lain p95 35 ms
+    - [ ] Uji Tiket 04 di Chromium, WebKit, dan Firefox lewat `wrangler dev` hijau di CI
+    - [x] `/code-review` Tiket 04 (2026-12-25): 9 bug dari review dan tes sesudahnya diperbaiki. Terberat: ganti Akun di browser yang sama membuang perubahan yang belum terkirim; kini perubahan itu menunggu sampai Akunnya masuk lagi. Note yang diketik tepat sebelum tab ditutup juga tidak hilang
+    - [ ] PR Tiket 04 ke `main` dengan CI hijau (Draft PR #77 dibuka 2026-12-25)
+    - [ ] Tiket 04 live dan dicek di HP sungguhan
   - [ ] Tiket 05–06
 - [x] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
   - [x] Dibangun (2026-12-11, branch `feat/batch6-08-snapshots-in-settings`): Settings menampilkan Snapshot Akun (terbaru dulu, jenis, waktu, ukuran; Pre-restore ditandai tidak pernah dihapus otomatis), "Take a Snapshot now", restore yang bertanya dulu dan menyebut apa yang tetap disimpan; jendela reload setelah copy Mac ini dibangun ulang lalu kembali ke Settings. Snapshot schema lama (v33) dibawa maju lewat migrasi yang sama dengan Backup file, dibuktikan dengan fixture asli dari kode v33
@@ -91,6 +93,22 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - [ ] Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
 
 ## Perlu Han lakukan
+
+- [ ] 🔒 "ya" untuk merge PR #77 (website dan tampilan HP) ke `main`
+  - Cara: balas "ya, merge #77" di chat; dikerjakan agen. Merge tidak men-deploy apa pun
+  - Menahan: Tiket 04 live dan dicek di HP sungguhan
+- [ ] 🔒 "ya" untuk deploy Worker supaya website terbuka di `tasknotes.adamaja.store`
+  - Cara: sesudah merge, balas "ya, deploy website" di chat; dikerjakan agen
+  - Menahan: Tiket 04 live dan dicek di HP sungguhan
+- [ ] Cek website di HP sungguhan (Safari iPhone atau Chrome Android)
+  - Cara: sesudah deploy, buka `tasknotes.adamaja.store` di HP: tambah Task, tambah foto, ketik di Note, tahan lalu seret Task, tambahkan ke layar utama
+  - Menahan: Tiket 04 live dan dicek di HP sungguhan
+- [ ] 🔒 "ya" untuk menaikkan Sign-up Limit dari 1 ke 10
+  - Cara: sesudah website dicek, balas "ya, naikkan ke 10" di chat; dikerjakan agen lewat Admin
+  - Menahan: Han memakai Tasknotes online di Mac, browser, dan Windows, dan memberi Task ke orang lain
+- [ ] 🔒 "ya" untuk pasang build baru di Mac
+  - Cara: balas "ya, pasang" di chat; dikerjakan agen dengan backup dulu. Membawa perbaikan jendela putih dan permintaan Bulk Change yang langsung muncul
+  - Menahan: Terpasang lewat build install berikutnya, lalu dicek dengan dialog Keychain asli
 
 - [x] 🔒 "ya" untuk merge perbaikan jendela putih ke `main`
   - Cara: balas "ya, merge" di chat; dikerjakan agen. Belum memasang apa pun; ikut di build install berikutnya
