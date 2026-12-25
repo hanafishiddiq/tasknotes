@@ -91,7 +91,7 @@ impl Snapshot {
 /// Account's own database cannot hold a second schema. It all runs in one
 /// transaction that is always rolled back, so the Account's rows are never
 /// stored there, even when the object stops halfway.
-#[cfg(target_arch = "wasm32")]
+#[cfg(durable_object)]
 pub fn bring_forward_on_durable_object(
     storage: wasm_bindgen::JsValue,
     snapshot: &Snapshot,
@@ -106,6 +106,7 @@ pub fn bring_forward_on_durable_object(
 
 /// Builds `snapshot`'s schema in the empty database `conn`, loads its rows,
 /// migrates them to the current schema and reads them back.
+#[cfg_attr(browser, allow(dead_code))]
 fn bring_forward_in(
     conn: &mut crate::db::Connection,
     snapshot: &Snapshot,

@@ -452,8 +452,8 @@ fn group_of(table: &str, field: &str) -> Option<&'static Group> {
 
 /// The fields that differ between a row before and after a change: what a
 /// Device Copy sends with a change, and what the Account decides. Only a
-/// Device Copy works them out, and it lives on a file.
-#[cfg(not(target_arch = "wasm32"))]
+/// Device Copy works them out, so the Account's build has no such code.
+#[cfg(not(durable_object))]
 pub(crate) fn changed_fields(
     table: &str,
     key: &Value,

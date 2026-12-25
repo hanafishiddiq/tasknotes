@@ -93,8 +93,10 @@ pub mod commands;
 pub mod conformance;
 mod custom_order;
 pub mod db;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(durable_object))]
 pub mod device_copy;
+// The Directory is the server's own; a browser never has one.
+#[cfg(not(browser))]
 pub mod directory;
 pub mod export;
 mod ids;

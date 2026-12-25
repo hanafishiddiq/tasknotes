@@ -164,7 +164,17 @@ impl DeviceCopy {
     /// Opens (or makes) the copy of Account `account` at `path`. The file is
     /// the Account's alone: the pre-Account database is never one (ADR 0015).
     pub fn open(path: &std::path::Path, account: &str) -> Result<Self, TaskError> {
-        let store = TaskStore::open_as(path, Interface::Desktop)?.acting_account(account)?;
+        Self::open_as(path, account, Interface::Desktop)
+    }
+
+    /// As `open`, for the desktop's window or the website (`Web`): its own
+    /// name in every Audit Entry the copy writes until the Account's come.
+    pub fn open_as(
+        path: &std::path::Path,
+        account: &str,
+        interface: Interface,
+    ) -> Result<Self, TaskError> {
+        let store = TaskStore::open_as(path, interface)?.acting_account(account)?;
         let device = store.write(|tx| {
             tx.execute_batch(COPY_TABLES)?;
             add_column(tx, "copy_state", "offset_ms", "INTEGER NOT NULL DEFAULT 0")?;
