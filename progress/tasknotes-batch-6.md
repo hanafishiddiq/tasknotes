@@ -59,7 +59,18 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Han masuk di app (2026-12-11)
     - [x] Agent Key untuk MCP Claude (2026-12-11): key dibuat Han di Settings dan disimpan Han di Keychain (`tasknotes`/`agent-key`); MCP lokal folder tasknotes memakai `TASKNOTES_URL=https://tasknotes.adamaja.store`. Dicek: CLI membaca Task dari Akun, MCP Connected
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
-  - [ ] Tiket 04–06
+  - [ ] Tiket 04: website dan HP (`feat/batch6-04-website`)
+    - [x] Tiket dicocokkan dengan keputusan sesudahnya (2026-12-25): "Offline seperti Tiket 03" diganti aturan Tiket 07 (edit saat Offline hanya bila salinan tersimpan di browser), dan Settings memakai Snapshots (08) serta Overwritten (07)
+    - [ ] Core jalan di browser dengan SQLite tersimpan (OPFS), dan salinan di memori sebagai cadangan
+    - [ ] Mesin sinkronisasi satu untuk Mac dan website (aturan kirim, feed, Offline), tes Mac tetap hijau
+    - [ ] Daftar perintah jendela satu untuk Mac dan website
+    - [ ] Website dilayani Worker: halaman, login, keamanan (CSP), manifest dan ikon
+    - [ ] Fitur setara app Mac di website (Settings, Agent Key, Bulk Change, riwayat Pomodoro)
+    - [ ] Tampilan HP di bawah 768 px
+    - [ ] Uji di browser sungguhan (Chromium, WebKit, Firefox) lewat `wrangler dev`, plus pengukuran 5.000 Task
+    - [ ] `/code-review` Tiket 04 dan temuannya diperbaiki
+    - [ ] PR Tiket 04 ke `main` dengan CI hijau
+  - [ ] Tiket 05–06
 - [x] Tiket 08: Snapshot Akun di Settings, dengan restore (keputusan Han 2026-12-11)
   - [x] Dibangun (2026-12-11, branch `feat/batch6-08-snapshots-in-settings`): Settings menampilkan Snapshot Akun (terbaru dulu, jenis, waktu, ukuran; Pre-restore ditandai tidak pernah dihapus otomatis), "Take a Snapshot now", restore yang bertanya dulu dan menyebut apa yang tetap disimpan; jendela reload setelah copy Mac ini dibangun ulang lalu kembali ke Settings. Snapshot schema lama (v33) dibawa maju lewat migrasi yang sama dengan Backup file, dibuktikan dengan fixture asli dari kode v33
   - [x] Draft PR #74 + `/code-review` (2026-12-11): tidak ada pelanggaran aturan; 5 temuan diperbaiki dengan tes. Durable Object sementara untuk Snapshot lama tidak pernah menyimpan data Akun (transaksinya selalu dibatalkan); urutan tabel di Snapshot tidak lagi membuat restore ditolak; tes menjaga tiap migrasi berhenti di schema yang diminta; ukuran Snapshot ikut di jawaban; jendela tetap reload 20 detik sesudah restore walau Mac sedang offline. Semua suite hijau lokal kecuali satu tes jendela pencarian yang lolos 3/3 saat dijalankan sendiri dan tidak disentuh branch ini
@@ -95,3 +106,4 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
 - 2026-12-09 · 97e95a1d
 - 2026-12-11 · 94ade3fe
 - 2026-12-12 · 074a97f6
+- 2026-12-25 · 746ec388
