@@ -1,3 +1,4 @@
+import "./phone.css";
 import type { InvokeArgs, InvokeOptions, Transport, UnlistenFn } from "../lib/transport";
 import { ACCOUNT_EVENT, type AccountEvent, type AccountInfo, type AccountState, type AccountStatus } from "../lib/account-api";
 import type { ExportFormat, ExportSummary, SnapshotEntry } from "../lib/data-api";

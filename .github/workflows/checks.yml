@@ -73,6 +73,59 @@ jobs:
         working-directory: crates/tasknotes-worker
         run: npm ci && npm test
 
+  # Batch 6, Ticket 04: the website in Chromium, Firefox and WebKit, served
+  # by `wrangler dev`. Nothing is deployed; synthetic data only.
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - run: pnpm install --frozen-lockfile
+      - run: cargo fmt --manifest-path crates/tasknotes-web/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path crates/tasknotes-web/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+      - run: pnpm build:web
+      - run: cargo install worker-build --version 0.9.0 --locked
+      - run: pnpm exec playwright install --with-deps chromium firefox webkit
+      - run: npm ci
+        working-directory: crates/tasknotes-worker
+      - name: Chromium
+        run: npm run test:website
+        working-directory: crates/tasknotes-worker
+        env:
+          WEBSITE_BROWSERS: chromium
+      - name: Firefox
+        if: "!cancelled()"
+        run: npm run test:website
+        working-directory: crates/tasknotes-worker
+        env:
+          WEBSITE_BROWSERS: firefox
+      - name: WebKit
+        if: "!cancelled()"
+        run: npm run test:website
+        working-directory: crates/tasknotes-worker
+        env:
+          WEBSITE_BROWSERS: webkit
+      - name: What the pages showed when a test failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-pages
+          path: /tmp/tasknotes-website-*.png
+          if-no-files-found: ignore
+
   desktop:
     runs-on: macos-latest
     steps:

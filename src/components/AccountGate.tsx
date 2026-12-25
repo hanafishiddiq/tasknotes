@@ -5,6 +5,7 @@ import {
   useAccount,
 } from "../lib/account-api";
 import { listenForQuit } from "../lib/quit";
+import { transport } from "../lib/transport";
 import SignInView from "./SignInView";
 
 /**
@@ -118,8 +119,10 @@ function Opening() {
   }, []);
   return (
     <Waiting
-      hint={lasting && "If macOS asks to use your keychain, enter your Mac password and choose "
-        + "Always Allow. Tasknotes keeps its sign-in there."}
+      hint={lasting && (transport.capabilities.website
+        ? "This is taking longer than usual. Check your connection to the internet."
+        : "If macOS asks to use your keychain, enter your Mac password and choose "
+          + "Always Allow. Tasknotes keeps its sign-in there.")}
     >
       Opening your Account…
     </Waiting>

@@ -6,9 +6,12 @@
 // adds to or overrides the Worker's variables (the rate limits default
 // high here, so only the tests that mean to reach them do). `https` serves
 // the Worker with wrangler's own local certificate: WebKit keeps the
-// session cookie (`Secure`) only over HTTPS, even on this computer.
+// session cookie (`Secure`) only over HTTPS, even on this computer. `host`
+// gives the Worker a name instead of the loopback address, which this
+// process finds here (and the fake Google one, google.test); a browser needs a proxy that does the same.
 import { after, before } from "node:test";
 import assert from "node:assert/strict";
+import dns from "node:dns";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -16,8 +19,12 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export function world(port, vars = {}, { https = false } = {}) {
-const base = `${https ? "https" : "http"}://127.0.0.1:${port}`;
+export function world(port, vars = {}, { https = false, host = "127.0.0.1" } = {}) {
+const base = `${https ? "https" : "http"}://${host}:${port}`;
+if (host !== "127.0.0.1") {
+  const { lookup } = dns;
+  dns.lookup = (name, ...rest) => lookup([host, "google.test"].includes(name) ? "127.0.0.1" : name, ...rest);
+}
 // Only this test process, and only for that certificate made here.
 if (https) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const clientId = "synthetic-client.apps.example.test";
@@ -117,7 +124,7 @@ before(async () => {
       `GOOGLE_CLIENT_ID=${clientId}`,
       `GOOGLE_CLIENT_SECRET=${clientSecret}`,
       `PUBLIC_ORIGIN=${base}`,
-      `GOOGLE_AUTH_URL=${fake}/auth`,
+      `GOOGLE_AUTH_URL=${host === "127.0.0.1" ? fake : fake.replace("127.0.0.1", "google.test")}/auth`,
       `GOOGLE_TOKEN_URL=${fake}/token`,
       `GOOGLE_ISSUER=${issuer}`,
       ...Object.entries({
@@ -147,6 +154,7 @@ before(async () => {
 
 after(() => {
   stopDev(dev);
+  google.closeAllConnections();
   google.close();
   rmSync(".dev.vars", { force: true });
   rmSync(state, { recursive: true, force: true });

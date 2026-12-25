@@ -45,7 +45,7 @@ export default function SettingsView({ hidden, preference, onPreference, countPl
               );
             })}
           </div>
-          <p className="settings-hint">Match system follows the macOS appearance as it changes.</p>
+          <p className="settings-hint">Match system follows {transport.capabilities.website ? "this device's" : "the macOS"} appearance as it changes.</p>
 
           <h2 className="settings-heading" id="settings-sidebar-counts">Task counts in the sidebar</h2>
           <div className="settings-choices" role="radiogroup" aria-labelledby="settings-sidebar-counts">

@@ -21,9 +21,12 @@ export function useShortcuts(handlers: ShortcutHandlers) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing) return;
-      const key = event.key.toLowerCase();
-      const command = SHORTCUTS.find((shortcut) => shortcut.command?.key === key)?.command;
+      const held = event.metaKey || event.ctrlKey;
+      if (held === event.altKey || event.shiftKey || event.isComposing) return;
+      // ⌥ makes another character of the key ("˜"), so the key itself is asked.
+      const key = event.altKey ? event.code.replace(/^Key/, "").toLowerCase() : event.key.toLowerCase();
+      const command = SHORTCUTS.find(({ command }) =>
+        command?.key === key && Boolean(command.alt) === event.altKey)?.command;
       if (!command || (command.outsideFields && isTypingTarget(event.target))) return;
       if (latest.current[command.action]() === false) return;
       event.preventDefault();

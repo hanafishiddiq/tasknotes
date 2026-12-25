@@ -476,10 +476,29 @@ export class Keeper {
       case "export_name":
         return { value: core.export_name(false, zone()) };
       default: {
-        const json = core.call(command, args);
+        const json = await this.run(core, command, args);
         if (json === undefined) throw new Error(`Tasknotes on the web has no ${command}`);
         return { json };
       }
+    }
+  }
+
+  /**
+   * The window shows the first Tasks before the last ones are here, and the
+   * engine takes no change until they are: a change made meanwhile waits for
+   * them, rather than being refused to the person.
+   */
+  private async run(core: Core, command: string, args: string): Promise<string | undefined> {
+    try {
+      return core.call(command, args);
+    } catch (error) {
+      const live = this.live;
+      if (error instanceof WebAssembly.RuntimeError || live?.core !== core || !live.status.loading) throw error;
+      while (!live.over && live.status.loading) {
+        if (live.status.offline) throw error;
+        await this.opened.wait(1_000);
+      }
+      return (await this.core()).call(command, args);
     }
   }
 

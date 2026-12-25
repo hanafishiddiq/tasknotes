@@ -3,7 +3,12 @@ import {
   accountApi, accountStore, useAccount, type AgentKey, type Counts, type MoveReport,
   type OverwrittenVersion,
 } from "../lib/account-api";
+import { transport } from "../lib/transport";
 import { errorMessage } from "../lib/error-message";
+
+/** Where the person signs out. */
+const { website } = transport.capabilities;
+const HERE = website ? "this browser" : "this Mac";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -115,11 +120,11 @@ function AccountSection({ active }: { active: boolean }) {
         <p className="settings-hint">Offline — your changes are sent when you're back.</p>
       )}
       {confirming ? (
-        <div className="settings-confirm" role="group" aria-label="Sign out of this Mac?">
+        <div className="settings-confirm" role="group" aria-label={`Sign out of ${HERE}?`}>
           <p className="settings-hint">
             {pending > 0
-              ? `Sign out of this Mac? ${pending} change${pending === 1 ? "" : "s"} not yet sent stay${pending === 1 ? "s" : ""} on this Mac and ${pending === 1 ? "is" : "are"} sent when you sign in to this Account again.`
-              : "Sign out of this Mac? Its copy of your Account is removed from this Mac."}
+              ? `Sign out of ${HERE}? ${pending} change${pending === 1 ? "" : "s"} not yet sent stay${pending === 1 ? "s" : ""} ${website ? "in" : "on"} ${HERE} and ${pending === 1 ? "is" : "are"} sent when you sign in to this Account again.`
+              : `Sign out of ${HERE}? Its copy of your Account is removed.`}
             {" "}Your Account online keeps everything else.
           </p>
           <div className="settings-shortcut-row">

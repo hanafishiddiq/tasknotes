@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { dataApi, type ExportFormat, type ExportSummary, type SnapshotEntry, type SnapshotKind } from "../lib/data-api";
+import { transport } from "../lib/transport";
 import { accountStore } from "../lib/account-api";
 import { errorMessage } from "../lib/error-message";
 
@@ -199,7 +200,7 @@ export default function DataSettings({ active }: DataSettingsProps) {
         </button>
       </div>
       <p className="settings-hint">
-        Exports go to your Downloads folder. Items in Removed are included and labeled.
+        {transport.capabilities.website ? "Exports are downloaded by your browser." : "Exports go to your Downloads folder."} Items in Removed are included and labeled.
       </p>
       {message && <p className="settings-hint" role="status">{message}</p>}
       {error && <p className="settings-hint settings-hint--error" role="alert">{error}</p>}
