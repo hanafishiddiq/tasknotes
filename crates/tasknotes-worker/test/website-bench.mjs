@@ -2,7 +2,7 @@
 // Tasks in `wrangler dev`, opened by headless Chromium with a phone's
 // screen, a slowed main thread (4x) and a phone's line (150 ms there and
 // back, 1.2 MB/s), then used on a computer. `pnpm build:web` first, then
-// `npm run bench:website`; it prints one JSON report. Nothing is deployed.
+// `npm run bench:website`; it prints each number as it has it. Nothing is deployed.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
@@ -54,6 +54,7 @@ test("measure", async () => {
     assert.equal(answer.json.ok, true, JSON.stringify(answer.json));
     return answer.json.result;
   };
+  const filling = Date.now();
   let next = 0;
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (next < TASKS) {
@@ -62,9 +63,13 @@ test("measure", async () => {
     }
   }));
 
+  console.log(`filled in ${Math.round((Date.now() - filling) / 1000)} s`);
   const browser = await chromium.launch();
   after(() => browser.close());
-  const report = { tasks: TASKS };
+  // Each number as it comes, so a run cut short still says something.
+  const report = new Proxy({ tasks: TASKS }, {
+    set(all, name, value) { console.log(`${name}: ${JSON.stringify(value)}`); all[name] = value; return true; },
+  });
   const open = async (screen, line, slowdown) => {
     const context = await browser.newContext({ ...screen, ignoreHTTPSErrors: true, proxy: { server: line.address } });
     const page = await context.newPage();
@@ -122,12 +127,16 @@ test("measure", async () => {
   const feedback = [];
   for (let i = 0; i < 40; i++) {
     feedback.push(await page.evaluate(async () => {
+      // The one before is still being saved: its row takes no press yet.
+      while (document.querySelector(".task-row .task-check[aria-disabled=true], .task-row .task-check:disabled")) {
+        await new Promise((frame) => requestAnimationFrame(frame));
+      }
       const box = document.querySelector(".task-row .task-check");
       const before = document.querySelector(".task-row .task-open").textContent;
       const looked = box.className;
       const at = performance.now();
       box.click();
-      while (box.isConnected && box.className === looked &&
+      while (performance.now() - at < 2_000 && box.isConnected && box.className === looked &&
         document.querySelector(".task-row .task-open")?.textContent === before) {
         await new Promise((frame) => requestAnimationFrame(frame));
       }
@@ -174,5 +183,4 @@ test("measure", async () => {
   report.frames_while_scrolling_headless = summary(await frames);
   await context.close();
   line.close();
-  console.log(JSON.stringify(report, null, 2));
 });

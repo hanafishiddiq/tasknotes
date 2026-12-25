@@ -246,7 +246,7 @@ Twelve named colours a person may give a List's or Note Folder's sidebar icon (`
 
 **The Split Accent Rule.** In light appearance the accent has three jobs with three values: fills and rings use the ochre accent, accent-colored text uses the darker ochre text, and anything placed on a yellow fill uses near-black accent ink. Never set small text in the fill value. Two marks take the text value instead: rings, dots and the checked box on the sidebar-gray Pomodoro sheets (the Task picker, Silent), where the ochre fill measures 2.9:1; and the Overtime lap on the Pomodoro ring, which repeats the Overtime time in its colour.
 
-**The Plain Text Status Rule.** Priority, deadline and tag metadata are colored text with an icon or `#` prefix, never filled badges. Priority always shows its icon and its label together; color is a second channel, not the only one. Difficulty is never colored: it shows signal bars (one per level, Very easy to Very hard) with its label, so it is not read as a Priority, and a Task with No Difficulty shows no pill.
+**The Plain Text Status Rule.** Priority, deadline and tag metadata are colored text with an icon or `#` prefix, never filled badges. Priority always shows its icon and its label together (but for a phone's Task row, where only the icon fits: "The website on a phone"); color is a second channel, not the only one. Difficulty is never colored: it shows signal bars (one per level, Very easy to Very hard) with its label, so it is not read as a Priority, and a Task with No Difficulty shows no pill.
 
 ## Typography
 

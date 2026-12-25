@@ -390,7 +390,12 @@ export default function App() {
   useEffect(() => {
     // Only Notes save on a delay, so they are what can hold a quit back.
     // Showing Notes keeps the folder in view; only an unsaved Note can hold the quit back.
-    const stop = listenForQuit(() => { setNotesOpened(true); setWorkspace("notes"); });
+    const stop = listenForQuit(() => {
+      // The website asks at every change of tab, which nothing holds back: the person stays where they were.
+      if (transport.capabilities.website) return;
+      setNotesOpened(true);
+      setWorkspace("notes");
+    });
     return () => void stop.then((unlisten) => unlisten());
   }, []);
 

@@ -61,12 +61,12 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [ ] Cek di jendela sesudah pindah: scroll dengan wheel asli, Pomodoro, menu bar, Quick Capture
   - [ ] Tiket 04: website dan HP (`feat/batch6-04-website`)
     - [x] Tiket dicocokkan dengan keputusan sesudahnya (2026-12-25): "Offline seperti Tiket 03" diganti aturan Tiket 07 (edit saat Offline hanya bila salinan tersimpan di browser), dan Settings memakai Snapshots (08) serta Overwritten (07)
-    - [ ] Core jalan di browser dengan SQLite tersimpan (OPFS), dan salinan di memori sebagai cadangan
-    - [ ] Mesin sinkronisasi satu untuk Mac dan website (aturan kirim, feed, Offline), tes Mac tetap hijau
-    - [ ] Daftar perintah jendela satu untuk Mac dan website
-    - [ ] Website dilayani Worker: halaman, login, keamanan (CSP), manifest dan ikon
-    - [ ] Fitur setara app Mac di website (Settings, Agent Key, Bulk Change, riwayat Pomodoro)
-    - [ ] Tampilan HP di bawah 768 px
+    - [x] Core jalan di browser dengan SQLite tersimpan (OPFS), dan salinan di memori sebagai cadangan (2026-12-25): dibuktikan di Chromium, Firefox, dan WebKit; jendela privat memakai salinan di memori
+    - [x] Mesin sinkronisasi satu untuk Mac dan website (aturan kirim, feed, Offline), tes Mac tetap hijau (2026-12-25)
+    - [x] Daftar perintah jendela satu untuk Mac dan website (2026-12-25), dijaga tes: perintah baru yang tidak dijawab website membuat tes gagal
+    - [x] Website dilayani Worker: halaman, login, keamanan (CSP), manifest dan ikon (2026-12-25, hanya `wrangler dev`; belum di-deploy)
+    - [x] Fitur setara app Mac di website (2026-12-25): Settings, Agent Key, persetujuan Bulk Change, Undo, Removed, ekspor, riwayat Pomodoro. Beda satu: New task memakai ⌥N, karena browser menahan ⌘N
+    - [x] Tampilan HP di bawah 768 px (2026-12-25): sidebar jadi drawer, Task terbuka jadi lembar penuh, tombol Kembali menutup lapisan teratas, tahan lalu seret untuk mengurutkan. Axe, tap target 44 px, dan tanpa scroll samping diuji di tiga browser
     - [ ] Uji di browser sungguhan (Chromium, WebKit, Firefox) lewat `wrangler dev`, plus pengukuran 5.000 Task
     - [ ] `/code-review` Tiket 04 dan temuannya diperbaiki
     - [ ] PR Tiket 04 ke `main` dengan CI hijau

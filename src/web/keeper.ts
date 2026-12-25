@@ -67,6 +67,7 @@ class Live {
   readonly kept: boolean;
   status: AccountStatus;
   over = false;
+  private readonly ended: (() => void)[] = [];
   /** A change waits to be sent. */
   private readonly changed = new Bell();
   /** Try the Account again now. */
@@ -91,6 +92,10 @@ class Live {
     if (more) this.changed.fire();
   }
 
+  whenOver(call: () => void) {
+    this.ended.push(call);
+  }
+
   poke() {
     this.poked.fire();
     this.changed.fire();
@@ -105,6 +110,7 @@ class Live {
   /** Ends both jobs and closes the copy. */
   close(remove: boolean) {
     this.over = true;
+    for (const call of this.ended) call();
     clearInterval(this.lost);
     this.poke();
     this.core.close(remove);
@@ -262,12 +268,14 @@ class Live {
 export class Keeper {
   private readonly tell: (told: Told, transfer?: Transferable[]) => void;
   private loading: Promise<unknown> | null = null;
-  private want: { account: string; device: string; timeZone: string | null } | null = null;
+  private want: { account: string; device: string } | null = null;
   private shown = true;
   private live: Live | null = null;
   private readonly opened = new Bell();
   private adjusting: Promise<void> | null = null;
   private letGo: (() => void) | null = null;
+  /** Another tab held the file when this one last asked for it. */
+  private busy = false;
   /** The window has shown this Account: a copy built anew must be whole before it answers. */
   private wasWhole = false;
 
@@ -306,8 +314,9 @@ export class Keeper {
   async take(asked: Asked) {
     switch (asked.do) {
       case "open":
-        this.want = { account: asked.account, device: asked.device, timeZone: asked.timeZone };
+        this.want = { account: asked.account, device: asked.device };
         await this.adjust();
+        if (asked.timeZone && this.live) void this.tellTimeZone(this.live, asked.timeZone);
         break;
       case "shown":
         this.shown = asked.shown;
@@ -382,7 +391,27 @@ export class Keeper {
     this.opened.fire();
     this.tell({ tell: "opened", status });
     live.start();
-    if (want.timeZone) void this.tellTimeZone(live, want.timeZone);
+    if (!live.kept) void this.takeOver(live);
+  }
+
+  /**
+   * A copy in memory because another tab held the file: once that tab lets
+   * go, this one works from the file as well, or it would be read only
+   * Offline for as long as it is open.
+   */
+  private async takeOver(live: Live) {
+    if (!navigator.locks || !this.busy) return;
+    const giveUp = new AbortController();
+    live.whenOver(() => giveUp.abort());
+    const held = await this.lock(giveUp.signal);
+    if (!held) return;
+    // What this tab changed goes to the Account first: it is only here.
+    while (this.live === live && this.shown && live.status.pending > 0) await sleep(200);
+    held();
+    // `adjust` opens the copy again, now with the file free.
+    if (this.live !== live || !this.shown) return;
+    this.close(false);
+    await this.adjust();
   }
 
   private close(remove: boolean) {
@@ -392,14 +421,23 @@ export class Keeper {
     this.giveFile();
   }
 
-  /** The browser's file system, once no other tab holds it; false where there is none. */
-  private async takeFile(): Promise<boolean> {
-    if (!navigator.locks || !navigator.storage?.getDirectory) return false;
-    const held = await new Promise<(() => void) | null>((resolve) => {
-      navigator.locks.request(LOCK, { signal: AbortSignal.timeout(LOCK_WAIT_MS) },
+  /** Holds the lock on the file until the answer is called; null when `signal` came first. */
+  private lock(signal: AbortSignal): Promise<(() => void) | null> {
+    return new Promise((resolve) => {
+      navigator.locks.request(LOCK, { signal },
         () => new Promise<void>((release) => { resolve(release); })).catch(() => resolve(null));
     });
-    if (!held) return false;
+  }
+
+  /** The browser's file system, once no other tab holds it; false where there is none. */
+  private async takeFile(): Promise<boolean> {
+    this.busy = false;
+    if (!navigator.locks || !navigator.storage?.getDirectory) return false;
+    const held = await this.lock(AbortSignal.timeout(LOCK_WAIT_MS));
+    if (!held) {
+      this.busy = true;
+      return false;
+    }
     try {
       await take_files();
       this.letGo = held;
@@ -426,11 +464,7 @@ export class Keeper {
     if (this.want?.account === account) this.want = null;
     await this.adjusting;
     const had = this.live;
-    if (had) {
-      this.live = null;
-      had.close(true);
-      this.giveFile();
-    }
+    if (had) this.close(true);
     // This tab worked from memory: the kept file may still be there.
     if (!had?.kept) {
       await this.loaded();
@@ -467,9 +501,11 @@ export class Keeper {
         return { value: (await this.image(core, (JSON.parse(args) as { id: string }).id)).buffer as ArrayBuffer };
       case "export_markdown": {
         const { includePrivateNotes } = JSON.parse(args) as { includePrivateNotes: boolean };
-        for (const id of core.images_elsewhere()) await this.image(core, id);
-        const name = core.export_name(true, zone());
-        const exported = core.export_markdown(name, includePrivateNotes);
+        // The copy may close and open again while an image is on its way.
+        for (const id of core.images_elsewhere()) await this.image(await this.core(), id);
+        const whole = await this.core();
+        const name = whole.export_name(true, zone());
+        const exported = whole.export_markdown(name, includePrivateNotes);
         const summary = JSON.parse(exported.summary) as object;
         return { value: { name, summary, file: new Blob([exported.bytes() as Uint8Array<ArrayBuffer>], { type: "application/zip" }) } };
       }

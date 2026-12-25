@@ -1,9 +1,9 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { deviceName } from "./device";
+import { deviceName } from "./web/device";
 
-const root = resolve(__dirname, "../..");
+const root = resolve(__dirname, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 /** Asked only where the capability is there: the Mac's shell answers these. */

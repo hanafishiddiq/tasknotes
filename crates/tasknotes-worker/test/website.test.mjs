@@ -23,6 +23,8 @@ const PHONE = { viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, has
 
 const running = new Map();
 const servers = [];
+/** Browsers with a profile on disk, open now. */
+const profiles = new Set();
 let ready;
 const setUp = () => (ready ??= start());
 async function start() {
@@ -44,7 +46,10 @@ async function browserOf(name) {
   return running.get(name);
 }
 // Killed, not closed: WebKit's own way out can hang, and the run with it.
-after(() => Promise.all(servers.map((server) => server.kill())));
+after(() => Promise.all([
+  ...servers.map((server) => server.kill()),
+  ...[...profiles].map((context) => Promise.race([context.close(), new Promise((late) => { setTimeout(late, 5_000).unref(); })])),
+]));
 
 let nextPerson = 0;
 function person(name) {
@@ -88,7 +93,8 @@ async function visit(browser, who, screen = DESKTOP, profile = null) {
   page.setDefaultTimeout(10_000);
   const said = listen(page);
   await enter(page, who);
-  context.on("close", () => line.close());
+  if (profile) profiles.add(context);
+  context.on("close", () => { line.close(); profiles.delete(context); });
   return { context, page, said, line };
 }
 
@@ -338,11 +344,84 @@ for (const browser of BROWSERS) {
     await page.getByRole("button", { name: "Waiting for approval, 1" }).click();
     await page.getByRole("button", { name: /^Approve: / }).click();
     await page.getByRole("heading", { name: "Nothing waiting for approval" }).waitFor();
-    assert.equal((await tool("bulk_status", { id: asked.item.id })).item.status, "applied");
+    const decided = await tool("bulk_status", { id: asked.item.request_id });
+    assert.equal(decided.item?.status, "applied", JSON.stringify(decided));
     await page.getByRole("button", { name: "All tasks" }).click();
     await page.getByRole("button", { name: "Show Completed (2)" }).waitFor();
     assert.deepEqual(noise({ said }), []);
     await context.close();
+  }]);
+
+  journeys.push([`${browser}: a change waits for its own Account while another is signed in`, async () => {
+    const [first, second] = [person(browser), person(browser)];
+    const profile = mkdtempSync(join(tmpdir(), "tasknotes-website-"));
+    const { page, context, line } = await visit(browser, first, DESKTOP, profile);
+    await addTask(page, "Synthetic first person's");
+    line.cut();
+    await addTask(page, "Synthetic waiting");
+    await page.close();
+    line.mend();
+    const enterAs = async (who) => context.addCookies([
+      { name: "tn_session", value: (await signIn(who)).session.value, url: base, httpOnly: true, secure: true, sameSite: "Lax" }]);
+    // This browser still remembers the first person, and opens their copy at once.
+    await enterAs(second);
+    const other = await context.newPage();
+    other.setDefaultTimeout(15_000);
+    await other.goto(base);
+    await other.waitForFunction((email) => localStorage.getItem("tasknotes.account")?.includes(email), second.email);
+    await other.getByRole("textbox", { name: "Task title" }).waitFor();
+    assert.equal(await other.locator(".task-row").count(), 0, "the first person's Tasks on the second's page");
+    await addTask(other, "Synthetic second person's");
+    await other.close();
+
+    await enterAs(first);
+    const back = await context.newPage();
+    back.setDefaultTimeout(15_000);
+    await back.goto(base);
+    await row(back, "Synthetic waiting").waitFor();
+    // Sent at last: a browser that never saw it has it.
+    const elsewhere = await visit(browser, first);
+    await row(elsewhere.page, "Synthetic waiting").waitFor();
+    assert.equal(await row(elsewhere.page, "Synthetic second person's").count(), 0);
+    await elsewhere.context.close();
+    await context.close();
+    rmSync(profile, { recursive: true, force: true });
+  }]);
+
+  journeys.push([`${browser}: a second tab takes over the kept copy, and a Note typed last is kept`, async () => {
+    const who = person(browser);
+    const profile = mkdtempSync(join(tmpdir(), "tasknotes-website-"));
+    const { page, context, line } = await visit(browser, who, DESKTOP, profile);
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(15_000);
+    await tab.goto(base);
+    await addTask(tab, "From a copy in memory");
+    await page.close();
+    await addTask(tab, "After taking over");
+    // Offline, a copy in memory would refuse this.
+    await tab.waitForTimeout(3_000);
+    line.cut();
+    await tab.getByRole("status", { name: "Offline" }).waitFor({ timeout: 40_000 });
+    await addTask(tab, "Kept while Offline");
+    line.mend();
+    await tab.getByRole("status", { name: "Offline" }).waitFor({ state: "detached", timeout: 40_000 });
+    await tab.getByRole("button", { name: "All notes" }).click();
+    await tab.getByRole("button", { name: "New note" }).click();
+    await tab.locator(".note-editor:visible .note-content").click();
+    await tab.keyboard.type("Synthetic last words");
+    // At once, as a person closes a tab.
+    const closed = tab.waitForEvent("close");
+    // The browser asks, since the Note is still being saved; a person takes a moment to answer.
+    tab.on("dialog", (dialog) => setTimeout(() => void dialog.accept(), 400));
+    await tab.close({ runBeforeUnload: true });
+    await closed;
+    const again = await context.newPage();
+    again.setDefaultTimeout(15_000);
+    await again.goto(base);
+    await again.getByRole("button", { name: "All notes" }).click();
+    await again.locator(".note-list-item", { hasText: "Synthetic last words" }).waitFor();
+    await context.close();
+    rmSync(profile, { recursive: true, force: true });
   }]);
 
   // Only Chromium takes a finger's own path from a test.
@@ -350,6 +429,7 @@ for (const browser of BROWSERS) {
     const { page, context, said } = await visit(browser, person(browser), PHONE);
     for (const title of ["Third", "Second", "First"]) await addTask(page, `${title} synthetic`);
     await openPlace(page, "Inbox");
+    await row(page, "Third synthetic").waitFor();
     const titles = () => page.locator(".task-row-title").allInnerTexts();
     assert.deepEqual(await titles(), ["First synthetic", "Second synthetic", "Third synthetic"]);
     const finger = await context.newCDPSession(page);
@@ -428,7 +508,7 @@ test("the website", { concurrency: 4 }, async (t) => {
   const picked = journeys.filter(([name]) => new RegExp(process.env.WEBSITE_JOURNEYS ?? "").test(name));
   await Promise.all(picked.map(([name, run]) => t.test(name, () => run().catch(async (error) => {
     // What each of this browser's pages showed when it went wrong.
-    const pages = (await running.get(name.split(":")[0]))?.contexts().flatMap((context) => context.pages()) ?? [];
+    const pages = (await running.get(name.split(":")[0]))?.contexts().concat([...profiles]).flatMap((context) => context.pages()) ?? [];
     for (const [at, page] of pages.entries()) {
       await page.screenshot({ path: join(tmpdir(), `tasknotes-website-${name.split(":")[0]}-${at}.png`) }).catch(() => {});
     }

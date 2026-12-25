@@ -118,7 +118,7 @@
   font-size: 13px;
 }
 .drawer .folder-disclosure {
-  width: 32px;
+  width: var(--tap);
   height: var(--tap);
 }
 .drawer .folder-row {

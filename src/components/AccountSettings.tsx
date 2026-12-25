@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  accountApi, accountStore, useAccount, type AgentKey, type Counts, type MoveReport,
+  accountApi, accountStore, offlineText, useAccount, type AgentKey, type Counts, type MoveReport,
   type OverwrittenVersion,
 } from "../lib/account-api";
 import { transport } from "../lib/transport";
@@ -117,12 +117,14 @@ function AccountSection({ active }: { active: boolean }) {
       </form>
       {saved && <p className="settings-hint" role="status">Display name saved.</p>}
       {state.status?.offline && (
-        <p className="settings-hint">Offline — your changes are sent when you're back.</p>
+        <p className="settings-hint">{offlineText(state.status)}</p>
       )}
       {confirming ? (
         <div className="settings-confirm" role="group" aria-label={`Sign out of ${HERE}?`}>
           <p className="settings-hint">
-            {pending > 0
+            {pending > 0 && state.status?.kept === false
+              ? `Sign out of ${HERE}? ${pending} change${pending === 1 ? " is" : "s are"} not yet sent and will be lost: this browser cannot keep ${pending === 1 ? "it" : "them"}.`
+              : pending > 0
               ? `Sign out of ${HERE}? ${pending} change${pending === 1 ? "" : "s"} not yet sent stay${pending === 1 ? "s" : ""} ${website ? "in" : "on"} ${HERE} and ${pending === 1 ? "is" : "are"} sent when you sign in to this Account again.`
               : `Sign out of ${HERE}? Its copy of your Account is removed.`}
             {" "}Your Account online keeps everything else.

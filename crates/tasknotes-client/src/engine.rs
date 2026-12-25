@@ -384,16 +384,24 @@ impl Engine {
         (self.listener)(event);
     }
 
-    /// What a failed try means for its job.
-    fn failed(&self, error: RemoteError, retry: &Mutex<Backoff>) -> Then {
+    /// What an answer that is not about the line means, whichever job got it.
+    fn told_to_stop_or_wait(&self, error: &RemoteError) -> Option<Then> {
         match error {
             RemoteError::SignedOut => {
                 self.stop();
                 self.emit(Event::SignedOut);
-                Then::Stop
+                Some(Then::Stop)
             }
-            RemoteError::RateLimited(wait) => Then::Pause(wait),
-            _ => {
+            RemoteError::RateLimited(wait) => Some(Then::Pause(*wait)),
+            _ => None,
+        }
+    }
+
+    /// What a failed try means for its job.
+    fn failed(&self, error: RemoteError, retry: &Mutex<Backoff>) -> Then {
+        match self.told_to_stop_or_wait(&error) {
+            Some(then) => then,
+            None => {
                 lock(&self.connection)
                     .lost_since
                     .get_or_insert_with(Instant::now);
@@ -617,16 +625,10 @@ impl Engine {
                 lock(&self.follow_state).retry.reset();
                 Then::Now
             }
-            Err(RemoteError::SignedOut) => {
-                self.stop();
-                self.emit(Event::SignedOut);
-                Then::Stop
-            }
-            Err(RemoteError::RateLimited(wait)) => Then::Pause(wait),
-            Err(_) => {
+            Err(error) => self.told_to_stop_or_wait(&error).unwrap_or_else(|| {
                 self.publish_status();
                 Then::Pause(lock(&self.follow_state).retry.next())
-            }
+            }),
         }
     }
 

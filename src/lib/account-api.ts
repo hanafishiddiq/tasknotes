@@ -26,6 +26,13 @@ export interface AccountStatus {
   kept?: boolean;
 }
 
+/** What Offline means here: a copy that goes with its tab takes no change it could lose. */
+export function offlineText(status: AccountStatus): string {
+  return status.kept === false
+    ? "Offline — this browser cannot keep changes, so nothing can be changed until you're back."
+    : "Offline — your changes are sent when you're back.";
+}
+
 export type Counts = Record<string, number>;
 
 export interface MoveReport {

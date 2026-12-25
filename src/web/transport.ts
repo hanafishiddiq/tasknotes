@@ -82,6 +82,8 @@ class Site {
   private known: Promise<void> | null = null;
   /** On the way to Google: a reload would call that off. */
   private leaving = false;
+  /** Another Account is signed in: this page starts again as theirs. */
+  private switching = false;
   private settled = false;
   private statusKnown: () => void = () => {};
   private hiding = 0;
@@ -94,8 +96,13 @@ class Site {
     window.addEventListener("pageshow", () => this.shownChanged());
     window.addEventListener("online", () => this.ask({ do: "online" }));
     // Changes that live only in this tab would go with it.
+    // A Note still being typed saves first: the worker may be gone before it could.
     window.addEventListener("beforeunload", (event) => {
-      if (this.status && !this.status.kept && this.status.pending > 0) event.preventDefault();
+      if (this.switching) return;
+      const before = this.waiting.size;
+      this.emit(QUIT_REQUESTED, 0);
+      const saving = this.waiting.size > before;
+      if (saving || (this.status && !this.status.kept && this.status.pending > 0)) event.preventDefault();
     });
   }
 
@@ -117,7 +124,8 @@ class Site {
         this.emit(ACCOUNT_EVENT, { kind: "status", status: told.status } satisfies AccountEvent);
         break;
       case "event":
-        if (told.event.kind === "signedOut") void this.signedOut();
+        // Signed out, or signed in as someone else in another tab: the Account says which.
+        if (told.event.kind === "signedOut") void this.askWho();
         else {
           if (told.event.kind === "status") this.setStatus(told.event.status);
           this.emit(ACCOUNT_EVENT, told.event);
@@ -180,13 +188,14 @@ class Site {
 
   // --- The Account ----------------------------------------------------------
 
-  private open(account: AccountInfo) {
+  /** `asked`: the Account itself said this just now, so what it lacks may be told to it. */
+  private open(account: AccountInfo, asked: boolean) {
     this.account = account;
     keepAccount(account);
     const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
     this.ask({
       do: "open", account: account.id, device: deviceName(navigator.userAgent, navigator.maxTouchPoints),
-      timeZone: account.time_zone === null ? timeZone : null,
+      timeZone: asked && account.time_zone === null ? timeZone : null,
     });
   }
 
@@ -196,12 +205,15 @@ class Site {
       try {
         const account = await field<AccountInfo>(online("GET", "/v1/me"), "account");
         const other = this.account && this.account.id !== account.id ? this.account : null;
-        if (other) await this.forget(other.id);
-        if (this.account?.id !== account.id) this.open(account);
-        else {
-          this.account = account;
+        if (other) {
+          // All that shows is the other Account's: nothing of it may stay beside this one's.
+          this.switching = true;
+          await this.forget(other.id);
           keepAccount(account);
+          window.location.reload();
+          return new Promise(() => {});
         }
+        this.open(account, true);
         return;
       } catch (error) {
         if (error instanceof SignedOut) {
@@ -231,7 +243,7 @@ class Site {
     const status = new Promise<void>((resolve) => { this.statusKnown = resolve; });
     // This browser knows its Account: its copy opens while the Account is asked.
     const kept = keptAccount();
-    if (kept) this.open(kept);
+    if (kept) this.open(kept, false);
     const who = this.askWho().then(() => (this.account ? status : undefined));
     await (kept ? Promise.race([status, who]) : who);
     this.settled = true;

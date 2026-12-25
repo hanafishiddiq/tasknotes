@@ -120,8 +120,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         None => return refuse(401, "not_signed_in", "Sign in to continue"),
     };
     // A session opens its own Account's database only.
+    // Named as such: a browser signed in to another Account since must not
+    // take this for the Account refusing a change it still has to send.
     if signed.account_id != *id {
-        return refuse(404, "not_found", "No such database");
+        return refuse(404, "other_account", "No such database");
     }
     // A feed socket with the website's cookie must come from the website.
     if signed.by_cookie && route == Route::Feed && !sign_in::same_origin(&req, &env) {

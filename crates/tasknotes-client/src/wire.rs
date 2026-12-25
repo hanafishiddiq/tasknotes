@@ -158,7 +158,7 @@ pub fn failure(reply: &Reply) -> RemoteError {
             message: format!("Tasknotes online answered {}", reply.status),
         });
     match (reply.status, refusal.code.as_str()) {
-        (401, _) => RemoteError::SignedOut,
+        (401, _) | (404, "other_account") => RemoteError::SignedOut,
         (_, "database_restored") => RemoteError::Restored,
         (429, _) => RemoteError::RateLimited(Duration::from_secs(reply.retry_after.unwrap_or(5))),
         (500..=599, code) if code != "quota_exceeded" => RemoteError::Unreachable(refusal.message),

@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tasknotes_client::engine::{ChangeError, Engine, Event, Follow, Then};
 use tasknotes_client::remote::{FeedMessage, Remote, RemoteError};
+use tasknotes_client::wire;
 use tasknotes_core::commands::FeedRead;
 use tasknotes_core::device_copy::DeviceCopy;
 use tasknotes_core::tasks::TaskQuery;
@@ -189,4 +190,23 @@ fn an_absence_is_applied_in_large_steps_and_live_changes_at_once() {
     assert_eq!((applied(), step.shown()), (1, 5));
     step.engine.heard(FeedMessage::Entry(entry(5))).unwrap();
     assert_eq!((applied(), step.shown()), (2, 6));
+}
+
+#[test]
+fn another_accounts_session_drops_no_change() {
+    let step = step(1, true, Duration::ZERO);
+    step.build(usize::MAX).unwrap();
+    step.change().unwrap();
+    // Someone else signed in to this browser since: the Worker says whose
+    // database it is not, and the change waits for its own Account.
+    let answer = wire::outcome(&wire::Reply {
+        status: 404,
+        retry_after: None,
+        body: br#"{"ok":false,"error":{"code":"other_account","message":"No such database"}}"#
+            .to_vec(),
+    });
+    let outgoing = step.engine.outgoing().unwrap();
+    assert_eq!(step.engine.sent(&outgoing, answer), Then::Stop);
+    assert_eq!(step.engine.copy().pending().unwrap().len(), 1);
+    assert!(step.events.lock().unwrap().contains(&Event::SignedOut));
 }

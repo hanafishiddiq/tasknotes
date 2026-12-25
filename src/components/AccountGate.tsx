@@ -52,7 +52,8 @@ export default function AccountGate({ children }: { children: ReactNode }) {
           break;
         }
         case "filling":
-          if (event.table === "tasks" || event.table === "notes") setFilled(true);
+          // The Mac shows the app once its copy is whole; there it is built only once.
+          if (transport.capabilities.website && (event.table === "tasks" || event.table === "notes")) setFilled(true);
           break;
         // The copy was built anew (a restore): every view reads everything
         // again. The end of the first build only adds to what shows, which
