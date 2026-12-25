@@ -276,6 +276,12 @@ for (const browser of BROWSERS) {
     await page.getByRole("textbox", { name: "New list name" }).fill("Synthetic garden");
     await page.getByRole("textbox", { name: "New list name" }).press("Enter");
     await page.getByRole("button", { name: "Rename Synthetic garden" }).waitFor();
+    // A List inside it, for the arrow that opens and closes it.
+    await page.getByRole("button", { name: "New List inside Synthetic garden" }).tap();
+    await page.getByRole("textbox", { name: "New List name in Synthetic garden" }).fill("Synthetic beds");
+    await page.getByRole("textbox", { name: "New List name in Synthetic garden" }).press("Enter");
+    await page.getByRole("button", { name: "Collapse Synthetic garden" }).waitFor();
+    await page.getByRole("button", { name: "Synthetic beds", exact: true }).waitFor();
     await assertFitsAFinger(page, "Drawer");
     await assertAccessible(page, "Drawer");
     await page.goBack();

@@ -40,7 +40,7 @@ export async function phoneLine({ delay = 0, bytesPerSecond = Infinity } = {}) {
     if (cut) return answer.destroy();
     asked.pipe(http.request(asked.url.replace("google.test", "127.0.0.1"), { method: asked.method, headers: asked.headers }, (found) => {
       answer.writeHead(found.statusCode, found.headers);
-      found.pipe(answer);
+      (delay === 0 ? found : found.pipe(slow(delay, bytesPerSecond))).pipe(answer);
     }).on("error", () => answer.destroy()));
   });
   proxy.on("connect", (request, socket) => {

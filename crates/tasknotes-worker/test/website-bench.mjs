@@ -11,7 +11,8 @@ import { world } from "./world.mjs";
 
 const TASKS = Number(process.env.BENCH_TASKS ?? 5000);
 const { base, people, signIn, withSession, json, myId, setNext } =
-  world(8804, { OPERATOR_EMAIL: "operator@example.test" }, { https: true, host: "website.test" });
+  // Plain HTTP on this computer: Chromium caches nothing that came with a certificate made here.
+  world(8804, { OPERATOR_EMAIL: "operator@example.test" });
 
 function summary(ms) {
   const sorted = [...ms].sort((a, b) => a - b);
@@ -71,7 +72,7 @@ test("measure", async () => {
     set(all, name, value) { console.log(`${name}: ${JSON.stringify(value)}`); all[name] = value; return true; },
   });
   const open = async (screen, line, slowdown) => {
-    const context = await browser.newContext({ ...screen, ignoreHTTPSErrors: true, proxy: { server: line.address } });
+    const context = await browser.newContext({ ...screen, proxy: { server: line.address } });
     const page = await context.newPage();
     page.setDefaultTimeout(60_000);
     await page.addInitScript(watchCommands);
@@ -131,18 +132,18 @@ test("measure", async () => {
       while (document.querySelector(".task-row .task-check[aria-disabled=true], .task-row .task-check:disabled")) {
         await new Promise((frame) => requestAnimationFrame(frame));
       }
-      const box = document.querySelector(".task-row .task-check");
-      const before = document.querySelector(".task-row .task-open").textContent;
-      const looked = box.className;
+      const box = document.querySelector(".task-row button.task-check");
+      // Done when no check offers what this one did: "Complete …" became "Reopen …".
+      const offered = CSS.escape(box.getAttribute("aria-label"));
       const at = performance.now();
       box.click();
-      while (performance.now() - at < 2_000 && box.isConnected && box.className === looked &&
-        document.querySelector(".task-row .task-open")?.textContent === before) {
+      while (performance.now() - at < 2_000 && document.querySelector(`.task-row button.task-check[aria-label="${offered}"]`)) {
         await new Promise((frame) => requestAnimationFrame(frame));
       }
       return performance.now() - at;
     }));
-    await page.waitForTimeout(60);
+    // Longer than the pause in which a second check is taken for a double click.
+    await page.waitForTimeout(500);
   }
   report.feedback_after_a_check = summary(feedback);
 

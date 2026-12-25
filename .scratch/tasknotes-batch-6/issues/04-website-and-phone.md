@@ -30,7 +30,7 @@
   - Axe checks pass at 375 px and 1280 px.
 - [x] **Installable.** A manifest and icons make it installable to a home screen.
 - [x] **Security headers.** A content security policy as strict as the desktop one except for what the web build needs and nothing more: `'wasm-unsafe-eval'` for the core, `connect-src` to its own origin and `wss:` to its own host, `blob:` images. No inline scripts.
-- [ ] **Measured and recorded:** first screen time on a mid-range phone, list page and feedback from the Device Copy, and remote change latency, all within the spec budget.
+- [x] **Measured and recorded** (locally; a real phone is still to be measured after a deploy)**:** first screen time on a mid-range phone, list page and feedback from the Device Copy, and remote change latency, all within the spec budget.
 - [ ] **Real browsers.** Checked on a real phone browser and a desktop browser against a preview deployment, with screenshots of synthetic data only.
 
 ## Comments
@@ -52,5 +52,20 @@
 - The phone layout at 375 px, dark and light: Axe with contrast, 44 px targets, no sideways scroll, Back, a photo into a Task's notes and back after a reload.
 - 1280 px: Axe, export, sign-out, Undo, Removed, an Agent Key, a Bulk Change approved.
 - In Chromium, a held finger that moves a Task.
+- Another Account signed in to the same browser: the first Account's waiting change is kept, and sent once its person is back.
+- A second tab takes over the kept copy once the first closes, and a Note typed just before closing its tab is kept if the person takes a moment to answer the browser's question.
+
+**Measured** (`npm run bench:website`, a synthetic 5,000-Task Account, Chromium headless on the owner's Mac against `wrangler dev`). The phone numbers slow the page's CPU 4 times and the line to 1.2 MB a second with 150 ms there and back; the Web Worker that holds the copy is not slowed, so a real phone is slower than this.
+
+| What | Measured | Budget |
+| --- | --- | --- |
+| First Tasks on a phone, nothing kept | 3.8 s, while the whole Account takes 11.9 s | shown before it has all arrived |
+| First Tasks on a phone, from the kept copy | median 252 ms, highest 271 ms | |
+| A page of the list | p95 2.9 ms | 50 ms |
+| A check, until its row shows it | p95 48 ms, highest 113 ms | 100 ms |
+| Another client's change, until it shows | p95 35 ms, without a real network | 1 s |
+| Frames while scrolling | median 16.7 ms, p95 17.3 ms (headless, scripted) | about 60 FPS |
+
+**`/code-review`** (2026-12-25): seven bugs fixed. The worst dropped waiting changes when another Account was signed in to the same browser; the Worker now answers `other_account`, and the change waits.
 
 **Still needs the owner:** a deploy, then real Safari on an iPhone and Chrome on Android (files kept, the on-screen keyboard, camera, adding to the home screen), and scrolling by a real finger.

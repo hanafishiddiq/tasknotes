@@ -117,9 +117,14 @@
 .drawer .folder-count {
   font-size: 13px;
 }
+/* At the end of its row: a finger's width before the name would push a parent in further than what it holds. */
 .drawer .folder-disclosure {
+  order: 1;
   width: var(--tap);
   height: var(--tap);
+}
+.drawer span.folder-disclosure {
+  display: none;
 }
 .drawer .folder-row {
   flex-wrap: wrap;
@@ -130,6 +135,7 @@
 }
 /* No hover to show a row's actions: the current place carries them on a line of their own. */
 .drawer .folder-actions {
+  order: 2;
   position: static;
   display: none;
   flex-basis: 100%;

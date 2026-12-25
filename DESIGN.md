@@ -281,7 +281,7 @@ Below 768px the website has a layout of its own (batch 6, Ticket 04): `src/lib/p
 - **One column.** The sidebar is a drawer (up to 320px, leaving at least 56px of the page) behind a Menu button at the left of every bar. An open Task is a sheet over the whole screen, with "‹ Tasks" held at the top. Notes show the list or the Note.
 - **Closing.** The phone's Back, Escape, a tap outside and the control's own button all close what is on top; Back never leaves Tasknotes while something is open.
 - **Fingers.** Every control answers within at least 44px, even where it is drawn smaller (a status ring is 22px in a 44px area). Fields are 16px, since Safari zooms the page into anything smaller. Task titles are 16px and wrap to two lines.
-- **A Task row** keeps its check, title and Progress; Priority is its symbol alone, at the right of the title, still named for screen readers. What a row or a folder shows under the pointer is on the sheet, or on a line under the current folder.
+- **A Task row** keeps its check, title and Progress; Priority is its symbol alone, at the right of the title, still named for screen readers. What a row or a folder shows under the pointer is on the sheet, or on a line under the current folder. The arrow that opens a List or Note Folder is at the end of its row, so what is inside stays the further in.
 - **Moving.** Hold a Task, List or folder for 0.4s, then drag it. A plain swipe scrolls.
 - **The keyboard** shortens the page, so the line being written stays in view.
 - **The dimmed page.** The drawer and the sheet are the one place with a dimmed backdrop (black at 45%): the page beside the drawer cannot be used, and says so. The No-Lift Rule still holds: no shadow.
