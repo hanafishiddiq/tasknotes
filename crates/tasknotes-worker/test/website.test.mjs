@@ -85,8 +85,8 @@ function listen(page) {
 }
 
 /** A browser of its own for `who`, signed in through the website's own button. */
-async function visit(browser, who, screen = DESKTOP, profile = null) {
-  const line = await phoneLine();
+async function visit(browser, who, screen = DESKTOP, profile = null, speed = {}) {
+  const line = await phoneLine(speed);
   const options = {
     ...screen, ignoreHTTPSErrors: true, reducedMotion: "reduce", proxy: { server: line.address },
   };
@@ -234,7 +234,8 @@ for (const browser of BROWSERS) {
   }]);
 
   journeys.push([`${browser}: the phone layout at 375 px`, async () => {
-    const { page, context, said } = await visit(browser, person(browser), PHONE);
+    const who = person(browser);
+    const { page, context, said } = await visit(browser, who, PHONE);
     await addTask(page, "A synthetic Task with a title long enough to need two lines on a phone");
     await addTask(page, "Call the synthetic plumber");
     await assertFitsAFinger(page, "Tasks");
@@ -273,6 +274,11 @@ for (const browser of BROWSERS) {
     await row(page, "Call the synthetic plumber").locator(".task-open").tap();
     await page.locator("dialog.task-sheet[open] img.task-image").waitFor();
     assert.ok(await page.locator("img.task-image").evaluate((image) => image.decode().then(() => image.naturalWidth)) > 0);
+    // Nor "not found" where the Task is here before what the Account says of its photo.
+    const slow = await visit(browser, who, PHONE, null, { delay: 150, bytesPerSecond: 1_200_000 });
+    await row(slow.page, "Call the synthetic plumber").locator(".task-open").tap();
+    await slow.page.locator("dialog.task-sheet[open] img.task-image").waitFor();
+    await slow.context.close();
     await page.getByRole("button", { name: "Tasks", exact: true }).tap();
 
     await page.getByRole("button", { name: "Menu" }).tap();

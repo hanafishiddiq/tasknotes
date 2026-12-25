@@ -512,7 +512,7 @@ export class Keeper {
       case "export_name":
         return { value: core.export_name(false, zone()) };
       default: {
-        const json = await this.run(core, command, args);
+        const json = await this.onceWhole(core, (open) => open.call(command, args));
         if (json === undefined) throw new Error(`Tasknotes on the web has no ${command}`);
         return { json };
       }
@@ -524,9 +524,9 @@ export class Keeper {
    * engine takes no change until they are: a change made meanwhile waits for
    * them, rather than being refused to the person.
    */
-  private async run(core: Core, command: string, args: string): Promise<string | undefined> {
+  private async onceWhole<T>(core: Core, ask: (core: Core) => T): Promise<T> {
     try {
-      return core.call(command, args);
+      return ask(core);
     } catch (error) {
       const live = this.live;
       if (error instanceof WebAssembly.RuntimeError || live?.core !== core || !live.status.loading) throw error;
@@ -534,15 +534,15 @@ export class Keeper {
         if (live.status.offline) throw error;
         await this.opened.wait(1_000);
       }
-      return (await this.core()).call(command, args);
+      return ask(await this.core());
     }
   }
 
   /** An image's bytes, fetched and kept when the copy has only described it. */
   private async image(core: Core, id: string): Promise<Uint8Array> {
-    const bytes = core.image(id);
+    const bytes = await this.onceWhole(core, (open) => open.image(id));
     if (bytes) return bytes;
-    const reply = await send(core.image_ask(id));
+    const reply = await send((await this.core()).image_ask(id));
     return (await this.core()).keep_image(id, reply.status, reply.body);
   }
 

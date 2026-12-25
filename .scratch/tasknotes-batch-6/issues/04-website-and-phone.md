@@ -66,6 +66,6 @@
 | Another client's change, until it shows | p95 35 ms, without a real network | 1 s |
 | Frames while scrolling | median 16.7 ms, p95 17.3 ms (headless, scripted) | about 60 FPS |
 
-**`/code-review`** and the tests written after it (2026-12-25): nine bugs fixed. The worst dropped waiting changes when another Account was signed in to the same browser; the Worker now answers `other_account`, and the change waits. Two came from the tests: leaving a page waited for the rain sound to fade before it saved the open Note, and a browser that had kept about eight Accounts' files opened the next Account in memory only.
+**`/code-review`** and the tests written after it (2026-12-25): ten bugs fixed. The worst dropped waiting changes when another Account was signed in to the same browser; the Worker now answers `other_account`, and the change waits. Three came from the tests: a Task opened while the Account was still arriving said "Image not found" for its photo; leaving a page waited for the rain sound to fade before it saved the open Note, and a browser that had kept about eight Accounts' files opened the next Account in memory only.
 
 **Still needs the owner:** a deploy, then real Safari on an iPhone and Chrome on Android (files kept, the on-screen keyboard, camera, adding to the home screen), and scrolling by a real finger.

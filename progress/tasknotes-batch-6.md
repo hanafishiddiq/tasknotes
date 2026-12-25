@@ -69,7 +69,7 @@ Keputusan Han (2026-12-09, putaran 1): login hanya dengan Google, tiap akun mema
     - [x] Tampilan HP di bawah 768 px (2026-12-25): sidebar jadi drawer, Task terbuka jadi lembar penuh, tombol Kembali menutup lapisan teratas, tahan lalu seret untuk mengurutkan. Axe, tap target 44 px, dan tanpa scroll samping diuji di tiga browser
     - [x] Pengukuran 5.000 Task (2026-12-25, lokal): Task pertama di HP yang diperlambat 3,8 detik saat belum ada salinan (seluruh Akun 11,9 detik) dan 0,25 detik dari salinan; halaman daftar p95 2,9 ms, centang p95 48 ms, perubahan dari perangkat lain p95 35 ms
     - [ ] Uji Tiket 04 di Chromium, WebKit, dan Firefox lewat `wrangler dev` hijau di CI
-    - [x] `/code-review` Tiket 04 (2026-12-25): 9 bug dari review dan tes sesudahnya diperbaiki. Terberat: ganti Akun di browser yang sama membuang perubahan yang belum terkirim; kini perubahan itu menunggu sampai Akunnya masuk lagi. Note yang diketik tepat sebelum tab ditutup juga tidak hilang
+    - [x] `/code-review` Tiket 04 (2026-12-25): 10 bug dari review dan tes sesudahnya diperbaiki. Terberat: ganti Akun di browser yang sama membuang perubahan yang belum terkirim; kini perubahan itu menunggu sampai Akunnya masuk lagi. Note yang diketik tepat sebelum tab ditutup juga tidak hilang
     - [ ] PR Tiket 04 ke `main` dengan CI hijau (Draft PR #77 dibuka 2026-12-25)
     - [ ] Tiket 04 live dan dicek di HP sungguhan
   - [ ] Tiket 05–06
